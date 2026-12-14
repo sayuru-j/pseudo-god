@@ -218,14 +218,16 @@ function biomeWeights(
       r = 0.3
       break
     case 'sand':
+      // Beaches only — inland dry sand pits are remapped to grass in writeTextures.
       s = 1
       break
     case 'stone':
       r = 1
       break
     case 'freshwater':
-      d = 0.55
-      s = 0.45
+      // Pond bed stays dark rock; the water plane draws the surface colour.
+      r = 0.65
+      d = 0.35
       break
     case 'sea':
       s = 1
@@ -639,6 +641,20 @@ export class IslandTerrain {
     const heights = this.heights
     heights.set(blurHeight(blurHeight(raw)))
 
+    // Keep sea / ponds below the water plane after blur (small basins otherwise
+    // fill in and read as dry sand pits with a pink shore halo).
+    for (let gz = 0; gz < grid; gz++) {
+      for (let gx = 0; gx < grid; gx++) {
+        const tx = Math.min(size - 1, Math.max(0, Math.floor(gx / TERRAIN_RES)))
+        const tz = Math.min(size - 1, Math.max(0, Math.floor(gz / TERRAIN_RES)))
+        const type = world.get(tx, tz)
+        if (type !== 'sea' && type !== 'freshwater') continue
+        const bed = type === 'freshwater' ? POND_BED : SEA_BED
+        const i = gz * grid + gx
+        heights[i] = Math.min(heights[i]!, bed + 0.02)
+      }
+    }
+
     const elevationData = this.elevationTexture.image.data as Uint16Array
     for (let i = 0; i < heights.length; i++) {
       elevationData[i] = THREE.DataUtils.toHalfFloat(heights[i]!)
@@ -678,11 +694,20 @@ export class IslandTerrain {
         data[i4 + 3] = type === 'freshwater' ? 255 : 0
 
         const bare = bareGroundMask(world, x, y, type)
-        biomeWeights(type, landT(world, x, y, type), bare, weights)
+        // Inland sand (no water neighbour) → grass meadow, not dry pits.
+        let biomeType = type
+        if (type === 'sand' && !adjacentToWater(world, x, y)) biomeType = 'grass'
+        biomeWeights(biomeType, landT(world, x, y, biomeType), bare, weights)
         biome[i4] = Math.round(weights[0] * 255)
         biome[i4 + 1] = Math.round(weights[1] * 255)
         biome[i4 + 2] = Math.round(weights[2] * 255)
         biome[i4 + 3] = Math.round(weights[3] * 255)
+        // Inland remapped sand still gets meadow grass density.
+        if (biomeType === 'grass' && type === 'sand') {
+          data[i4 + 1] = Math.round(
+            grassDensity(world, x, y, 'grass', spawn.x, spawn.y) * 255,
+          )
+        }
       }
     }
 
