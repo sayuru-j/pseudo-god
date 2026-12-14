@@ -146,8 +146,6 @@ export class Environment {
   private pipelineFailed = false
   private bloomStrength = 0.25
   private dofStrength = 1.5
-  /** Optional man X-ray outline (composited after DOF/bloom). */
-  private manOutline: ManOutline | null = null
 
   private readonly ticker = new Ticker()
   private elapsedMs = 0
@@ -294,16 +292,12 @@ export class Environment {
     this.burningTrees?.leaves.setNearManFade(on)
   }
 
-  /** Attach the man outline so the post graph can composite it after DOF/bloom. */
+  /**
+   * Outline is in-scene (GreaterDepth); kept so Renderer3D can attach the
+   * toggle callback without rebuilding the beauty pipeline.
+   */
   setManOutline(outline: ManOutline | null): void {
-    this.manOutline = outline
-    outline?.setOnEnabledChange(() => this.invalidatePipeline())
-    this.invalidatePipeline()
-  }
-
-  /** Drop the cached RenderPipeline so the next frame rebuilds it. */
-  invalidatePipeline(): void {
-    this.releasePipeline()
+    outline?.setOnEnabledChange(null)
   }
 
   setWorld(world: World, seed: number): void {
