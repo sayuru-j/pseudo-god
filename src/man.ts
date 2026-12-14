@@ -1,6 +1,16 @@
 import type { GridPos } from './iso';
+import type { ItemId } from './recipes';
+import { ITEM_LABELS } from './recipes';
 
-export type ManAction = 'idle' | 'walk' | 'drink' | 'eat' | 'sleep' | 'dead';
+export type ManAction =
+  | 'idle'
+  | 'walk'
+  | 'drink'
+  | 'eat'
+  | 'sleep'
+  | 'craft'
+  | 'gather'
+  | 'dead';
 
 export interface ManStats {
   thirst: number;
@@ -23,12 +33,21 @@ export const RATES = {
   /** Drinking sea water makes thirst worse. */
   seaThirstHit: 15,
   berryHungerRelief: 30,
+  crushedBerryHungerRelief: 18,
   poisonEnergyDrain: 35,
   poisonThirstHit: 25,
   sleepUntil: 95,
   sickDurationHours: 6,
   sickWalkFactor: 0.45,
-  maxIntelligence: 5,
+} as const;
+
+export const INVENTORY_SIZE = 6;
+
+/** Comfortable / curiosity: needs satisfied past ~60%. */
+export const COMFORT = {
+  maxThirst: 40,
+  maxHunger: 40,
+  minEnergy: 60,
 } as const;
 
 export type DeathCause = 'thirst' | 'hunger';
@@ -49,6 +68,16 @@ export class Man {
   moveT = 1;
   fromX: number;
   fromY: number;
+
+  /** Carried items (max INVENTORY_SIZE). */
+  inventory: ItemId[] = [];
+  /** Item kinds seen at least once (discovery). */
+  readonly seenItems = new Set<ItemId>();
+  /** Recipe ids successfully crafted. */
+  readonly foundRecipes = new Set<string>();
+  /** Failed unordered pair keys remembered at INT >= 3. */
+  readonly failedCombos = new Set<string>();
+  private failedComboCount = 0;
 
   constructor(spawn: GridPos) {
     this.x = spawn.x;
@@ -82,6 +111,106 @@ export class Man {
     return this.isSick ? RATES.sickWalkFactor : 1;
   }
 
+  get isComfortable(): boolean {
+    return (
+      this.thirst <= COMFORT.maxThirst &&
+      this.hunger <= COMFORT.maxHunger &&
+      this.energy >= COMFORT.minEnergy
+    );
+  }
+
+  get inventorySpace(): number {
+    return INVENTORY_SIZE - this.inventory.length;
+  }
+
+  hasInventorySpace(): boolean {
+    return this.inventory.length < INVENTORY_SIZE;
+  }
+
+  countItem(id: ItemId): number {
+    let n = 0;
+    for (const it of this.inventory) if (it === id) n += 1;
+    return n;
+  }
+
+  hasItem(id: ItemId): boolean {
+    return this.inventory.includes(id);
+  }
+
+  /**
+   * Combo attempts per idle hour: 1 at INT 1, +1 per 3 INT, max 4.
+   */
+  comboAttemptsPerHour(): number {
+    return Math.min(4, 1 + Math.floor(this.intelligence / 3));
+  }
+
+  /** At INT >= 3, skip remembered failed pairs. */
+  remembersFailures(): boolean {
+    return this.intelligence >= 3;
+  }
+
+  /** At INT >= 5, gather toward unknown recipe inputs. */
+  plansGathering(): boolean {
+    return this.intelligence >= 5;
+  }
+
+  /** +1 INT (discoveries, recipes, sickness milestones, failed-combo batches). */
+  gainIntelligence(): boolean {
+    this.intelligence += 1;
+    return true;
+  }
+
+  /**
+   * Add item; returns whether it was a first-time item discovery.
+   */
+  addItem(id: ItemId): { ok: boolean; newDiscovery: boolean } {
+    if (!this.hasInventorySpace()) return { ok: false, newDiscovery: false };
+    this.inventory.push(id);
+    let newDiscovery = false;
+    if (!this.seenItems.has(id)) {
+      this.seenItems.add(id);
+      newDiscovery = true;
+      this.gainIntelligence();
+    }
+    return { ok: true, newDiscovery };
+  }
+
+  removeOne(id: ItemId): boolean {
+    const i = this.inventory.indexOf(id);
+    if (i < 0) return false;
+    this.inventory.splice(i, 1);
+    return true;
+  }
+
+  /** Remove two items by id (same id twice for duplicates). */
+  removePair(a: ItemId, b: ItemId): boolean {
+    if (a === b) {
+      if (this.countItem(a) < 2) return false;
+      this.removeOne(a);
+      this.removeOne(a);
+      return true;
+    }
+    if (!this.hasItem(a) || !this.hasItem(b)) return false;
+    this.removeOne(a);
+    this.removeOne(b);
+    return true;
+  }
+
+  markRecipeFound(recipeId: string): boolean {
+    if (this.foundRecipes.has(recipeId)) return false;
+    this.foundRecipes.add(recipeId);
+    this.gainIntelligence();
+    return true;
+  }
+
+  recordFailedCombo(key: string): void {
+    this.failedCombos.add(key);
+    this.failedComboCount += 1;
+    if (this.failedComboCount % 5 === 0) {
+      this.gainIntelligence();
+    }
+  }
+
   advanceNeeds(gameHours: number, sleeping: boolean): void {
     if (!this.alive || gameHours <= 0) return;
 
@@ -98,7 +227,12 @@ export class Man {
     } else {
       this.energy = Math.max(0, this.energy - RATES.energyDrainPerHour * gameHours);
       if (this.moving) this.action = 'walk';
-      else if (this.action === 'drink' || this.action === 'eat') {
+      else if (
+        this.action === 'drink' ||
+        this.action === 'eat' ||
+        this.action === 'craft' ||
+        this.action === 'gather'
+      ) {
         /* keep brief pose */
       } else if (this.action !== 'sleep') {
         this.action = 'idle';
@@ -145,9 +279,7 @@ export class Man {
     this.thirst = Math.min(100, this.thirst + RATES.seaThirstHit);
     this.sickRemainingHours = RATES.sickDurationHours;
     this.knowsSeaIsSalty = true;
-    if (this.intelligence < RATES.maxIntelligence) {
-      this.intelligence += 1;
-    }
+    this.gainIntelligence();
     this.action = 'drink';
     this.checkDeath();
   }
@@ -157,19 +289,32 @@ export class Man {
     this.action = 'eat';
   }
 
+  eatCrushedBerry(): void {
+    this.hunger = Math.max(0, this.hunger - RATES.crushedBerryHungerRelief);
+    this.action = 'eat';
+  }
+
+  /** Eat a carried berry / crushed berry. */
+  eatFromInventory(): ItemId | null {
+    if (this.removeOne('crushed berry')) {
+      this.eatCrushedBerry();
+      return 'crushed berry';
+    }
+    if (this.removeOne('berry')) {
+      this.eatBerry();
+      return 'berry';
+    }
+    return null;
+  }
+
   eatPoisonBerry(): boolean {
     this.energy = Math.max(0, this.energy - RATES.poisonEnergyDrain);
     this.thirst = Math.min(100, this.thirst + RATES.poisonThirstHit);
     this.sickRemainingHours = RATES.sickDurationHours;
     this.action = 'eat';
-
-    let raised = false;
-    if (this.intelligence < RATES.maxIntelligence) {
-      this.intelligence += 1;
-      raised = true;
-    }
+    this.gainIntelligence();
     this.checkDeath();
-    return raised;
+    return true;
   }
 
   startSleep(): void {
@@ -180,11 +325,14 @@ export class Man {
     return this.energy >= RATES.sleepUntil;
   }
 
+  itemLabel(id: ItemId): string {
+    return ITEM_LABELS[id];
+  }
+
   private checkDeath(): void {
     if (this.thirst >= 100) {
       this.alive = false;
       this.action = 'dead';
-      // Log text refined in main using world knowledge (freshwater found or not).
       this.deathCause = 'thirst';
     } else if (this.hunger >= 100) {
       this.alive = false;

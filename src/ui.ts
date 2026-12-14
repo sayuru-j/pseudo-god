@@ -1,4 +1,6 @@
 import type { ManStats } from './man';
+import { INVENTORY_SIZE } from './man';
+import { ITEM_LABELS, TOTAL_RECIPES, type ItemId } from './recipes';
 import type { TileType } from './world';
 import { DEFAULT_SEED, TILE_LABELS } from './world';
 
@@ -26,6 +28,8 @@ export class Ui {
   private hungerFill: HTMLElement;
   private energyFill: HTMLElement;
   private intelEl: HTMLElement;
+  private recipesEl: HTMLElement;
+  private inventoryEl: HTMLElement;
   private actionEl: HTMLElement;
   private clockEl: HTMLElement;
   private seedEl: HTMLElement;
@@ -69,6 +73,14 @@ export class Ui {
           <label>Intelligence</label>
           <span data-intel>1</span>
         </div>
+        <div class="stat recipes">
+          <label>Recipes</label>
+          <span data-recipes>0 / ${TOTAL_RECIPES}</span>
+        </div>
+        <div class="inventory" aria-label="Inventory">
+          <label>Inventory</label>
+          <ul data-inventory class="inv-slots"></ul>
+        </div>
         <p class="action" data-action>idle</p>
       </section>
       <section class="controls" aria-label="Simulation controls">
@@ -108,6 +120,8 @@ export class Ui {
     this.hungerFill = this.root.querySelector('[data-hunger]')!;
     this.energyFill = this.root.querySelector('[data-energy]')!;
     this.intelEl = this.root.querySelector('[data-intel]')!;
+    this.recipesEl = this.root.querySelector('[data-recipes]')!;
+    this.inventoryEl = this.root.querySelector('[data-inventory]')!;
     this.actionEl = this.root.querySelector('[data-action]')!;
     this.clockEl = this.root.querySelector('[data-clock]')!;
     this.seedEl = this.root.querySelector('[data-seed]')!;
@@ -116,6 +130,7 @@ export class Ui {
     this.speedInput = this.root.querySelector('[data-god-speed]');
     this.seedInput = this.root.querySelector('[data-god-seed]');
 
+    this.renderInventorySlots([]);
     this.setSeed(seed);
 
     this.pauseBtn.addEventListener('click', () => {
@@ -205,14 +220,41 @@ export class Ui {
     action: string,
     clockLabel: string,
     alive: boolean,
+    inventory: readonly ItemId[] = [],
+    recipesFound = 0,
   ): void {
     this.thirstFill.style.width = `${stats.thirst}%`;
     this.hungerFill.style.width = `${stats.hunger}%`;
     this.energyFill.style.width = `${stats.energy}%`;
     this.intelEl.textContent = String(stats.intelligence);
+    this.recipesEl.textContent = `${recipesFound} / ${TOTAL_RECIPES}`;
+    this.renderInventorySlots(inventory);
     this.clockEl.textContent = clockLabel;
     this.actionEl.textContent = alive ? action : 'DEAD';
     this.actionEl.classList.toggle('dead', !alive);
+  }
+
+  private renderInventorySlots(inventory: readonly ItemId[]): void {
+    this.inventoryEl.replaceChildren();
+    for (let i = 0; i < INVENTORY_SIZE; i++) {
+      const li = document.createElement('li');
+      const item = inventory[i];
+      if (item) {
+        li.textContent = ITEM_LABELS[item];
+        li.className = 'filled';
+        li.title = ITEM_LABELS[item];
+      } else {
+        li.className = 'empty';
+        li.textContent = '·';
+      }
+      this.inventoryEl.appendChild(li);
+    }
+  }
+
+  /** Set speed from outside (e.g. ?fast=1). */
+  setSpeedExternal(speed: number, callbacks: UiCallbacks): void {
+    this.applySpeed(speed, callbacks, { fromPreset: false });
+    if (this.speedInput) this.speedInput.value = String(speed);
   }
 
   setSeed(seed: number): void {

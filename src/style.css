@@ -124,8 +124,52 @@ body {
   font-size: 0.8rem;
 }
 
-.stat.intel {
+.stat.intel,
+.stat.recipes {
   grid-template-columns: 72px auto;
+}
+
+.inventory {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.inventory > label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.inv-slots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.inv-slots li {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: #0d1116;
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.2;
+}
+
+.inv-slots li.filled {
+  color: var(--text);
+  border-color: #3d4f5f;
+  background: #141a20;
 }
 
 .stat label {

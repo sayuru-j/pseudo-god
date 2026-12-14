@@ -1,5 +1,5 @@
-import { Application, Container, Graphics } from 'pixi.js';
-import { Brain } from './brain';
+import { Application, Container, Graphics, Text } from 'pixi.js';
+import { Brain, type FloatingText } from './brain';
 import {
   formatGameClock,
   gridToScreen,
@@ -25,6 +25,11 @@ import './style.css';
 /** Start just after dawn. */
 const START_GAME_HOURS = 6;
 
+interface ActiveFloat {
+  text: Text;
+  life: number;
+}
+
 interface Sim {
   world: World;
   man: Man;
@@ -45,7 +50,7 @@ async function boot(): Promise<void> {
   appRoot.appendChild(canvasHost);
 
   let paused = false;
-  let speed = 1;
+  let speed = readFastFlag() ? 10 : 1;
 
   const initialSeed = readSeedFromUrl() ?? DEFAULT_SEED;
   const sim: Sim = createSim(initialSeed);
@@ -62,44 +67,55 @@ async function boot(): Promise<void> {
   const worldLayer = new Container();
   const tileLayer = new Container();
   const entityLayer = new Container();
-  worldLayer.addChild(tileLayer, entityLayer);
+  const floatLayer = new Container();
+  worldLayer.addChild(tileLayer, entityLayer, floatLayer);
   pixi.stage.addChild(worldLayer);
 
   const manGfx = drawMan();
   entityLayer.addChild(manGfx);
+  const floats: ActiveFloat[] = [];
+
+  const uiCallbacks = {
+    onPauseToggle: () => {
+      paused = !paused;
+    },
+    onSpeedChange: (s: number) => {
+      speed = Math.max(0, s);
+    },
+    onLoadSeed: (seed: number) => {
+      loadWorld(seed);
+    },
+    onNewWorld: (seedFromInput: number | null) => {
+      const next = seedFromInput !== null ? seedFromInput : rollRandomSeed();
+      loadWorld(next);
+    },
+  };
+
+  const ui = new Ui(appRoot, sim.seed, uiCallbacks);
+  const clock = () => formatGameClock(sim.gameHours);
 
   const loadWorld = (seed: number): void => {
     Object.assign(sim, createSim(seed >>> 0));
     writeSeedToUrl(sim.seed);
     ui.setSeed(sim.seed);
     ui.clearLog();
+    clearFloats(floats, floatLayer);
     recenterCamera(worldLayer, pixi, sim.world);
     revealStart(sim, ui);
     redrawTiles(tileLayer, sim.world);
     updateManSprite(manGfx, sim.man);
+    pushHud(ui, sim, clock());
   };
 
-  const ui = new Ui(appRoot, sim.seed, {
-    onPauseToggle: () => {
-      paused = !paused;
-    },
-    onSpeedChange: (s) => {
-      speed = Math.max(0, s);
-    },
-    onLoadSeed: (seed) => {
-      loadWorld(seed);
-    },
-    onNewWorld: (seedFromInput) => {
-      const next = seedFromInput !== null ? seedFromInput : rollRandomSeed();
-      loadWorld(next);
-    },
-  });
+  if (readFastFlag()) {
+    ui.setSpeedExternal(10, uiCallbacks);
+  }
 
-  const clock = () => formatGameClock(sim.gameHours);
   revealStart(sim, ui);
   recenterCamera(worldLayer, pixi, sim.world);
   redrawTiles(tileLayer, sim.world);
   updateManSprite(manGfx, sim.man);
+  pushHud(ui, sim, clock());
 
   setupCamera(worldLayer, canvasHost);
   setupHoverLabels(worldLayer, canvasHost, () => sim, ui);
@@ -107,18 +123,19 @@ async function boot(): Promise<void> {
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
     updateManSprite(manGfx, sim.man);
+    tickFloats(floats, floatLayer, sim.man, dt / 1000);
 
     if (!sim.man.alive) {
       if (!sim.diedLogged) {
         sim.diedLogged = true;
         ui.logMessage(clock(), deathMessage(sim));
       }
-      ui.updateStats(sim.man.stats, 'dead', clock(), false);
+      pushHud(ui, sim, clock());
       return;
     }
 
     if (paused || speed === 0) {
-      ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), true);
+      pushHud(ui, sim, clock());
       return;
     }
 
@@ -132,33 +149,42 @@ async function boot(): Promise<void> {
 
     const sleeping = sim.man.action === 'sleep';
     sim.man.advanceNeeds(hoursDelta, sleeping);
+    sim.brain.noteIdleTime(sim.man, hoursDelta);
 
     if (!sim.man.alive) {
-      ui.updateStats(sim.man.stats, 'dead', clock(), false);
+      pushHud(ui, sim, clock());
       return;
     }
 
     if (sim.man.moving) {
       sim.man.advanceMove((simMs / TILE_WALK_MS) * sim.man.walkSpeedFactor);
       if (sim.man.moving) {
-        ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), true);
+        pushHud(ui, sim, clock());
         return;
       }
       revealAndLog(sim, ui, clock(), tileLayer);
     }
 
+    const beforeTiles = sim.man.action;
     sim.brain.decide(sim.man, sim.world);
     flushBrainLogs(sim.brain, ui, clock());
+    spawnFloats(sim.brain.takePendingFloats(), floats, floatLayer, sim.man);
     revealAndLog(sim, ui, clock(), tileLayer);
-    if (sim.man.action === 'eat') redrawTiles(tileLayer, sim.world);
-    ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), sim.man.alive);
+    if (
+      sim.man.action === 'eat' ||
+      sim.man.action === 'gather' ||
+      beforeTiles === 'gather'
+    ) {
+      redrawTiles(tileLayer, sim.world);
+    }
+    pushHud(ui, sim, clock());
   });
 }
 
 function createSim(seed: number): Sim {
   const world = new World(seed);
   const man = new Man(world.findSpawn());
-  const brain = new Brain();
+  const brain = new Brain(world.seed);
   const sim: Sim = {
     world,
     man,
@@ -170,6 +196,23 @@ function createSim(seed: number): Sim {
   };
   world.advanceTime(sim.gameHours);
   return sim;
+}
+
+function pushHud(ui: Ui, sim: Sim, clockLabel: string): void {
+  ui.updateStats(
+    sim.man.stats,
+    sim.man.alive ? sim.brain.lastDecision.detail : 'dead',
+    clockLabel,
+    sim.man.alive,
+    sim.man.inventory,
+    sim.man.foundRecipes.size,
+  );
+}
+
+/** `?fast=1` → 10× speed for recipe testing. */
+function readFastFlag(): boolean {
+  const raw = new URLSearchParams(window.location.search).get('fast');
+  return raw === '1' || raw === 'true';
 }
 
 /** URL seed for shareable worlds — `?seed=69`. */
@@ -200,6 +243,7 @@ function revealStart(sim: Sim, ui: Ui): void {
     sim.seenTypes,
     ui,
     formatGameClock(sim.gameHours),
+    sim.man,
   );
 }
 
@@ -227,7 +271,7 @@ function revealAndLog(
   tileLayer: Container,
 ): void {
   const discovered = sim.world.revealAround(sim.man.pos);
-  logNewTypes(discovered, sim.seenTypes, ui, clockLabel);
+  logNewTypes(discovered, sim.seenTypes, ui, clockLabel, sim.man);
   if (discovered.length) redrawTiles(tileLayer, sim.world);
 }
 
@@ -236,12 +280,71 @@ function logNewTypes(
   seenTypes: Set<TileType>,
   ui: Ui,
   clockLabel: string,
+  man?: Man,
 ): void {
   for (const d of discovered) {
     if (seenTypes.has(d.type)) continue;
     seenTypes.add(d.type);
+    man?.gainIntelligence();
     ui.logDiscovery(clockLabel, d.type);
   }
+}
+
+function spawnFloats(
+  pending: FloatingText[],
+  floats: ActiveFloat[],
+  layer: Container,
+  man: Man,
+): void {
+  const p = man.renderPos();
+  const s = gridToScreen(p.x, p.y);
+  for (const f of pending) {
+    const text = new Text({
+      text: f.text,
+      style: {
+        fontFamily: 'Cascadia Code, Consolas, monospace',
+        fontSize: 11,
+        fill: 0xffe6a8,
+        stroke: { color: 0x1a1f24, width: 3 },
+      },
+    });
+    text.anchor.set(0.5, 1);
+    text.x = s.x;
+    text.y = s.y - 36;
+    layer.addChild(text);
+    floats.push({ text, life: f.life });
+  }
+}
+
+function tickFloats(
+  floats: ActiveFloat[],
+  layer: Container,
+  man: Man,
+  dtSec: number,
+): void {
+  const p = man.renderPos();
+  const s = gridToScreen(p.x, p.y);
+  for (let i = floats.length - 1; i >= 0; i--) {
+    const f = floats[i]!;
+    f.life -= dtSec;
+    f.text.y -= 18 * dtSec;
+    f.text.alpha = Math.max(0, Math.min(1, f.life));
+    // Drift slightly above current man position horizontally.
+    f.text.x = s.x;
+    if (f.life <= 0) {
+      layer.removeChild(f.text);
+      f.text.destroy();
+      floats.splice(i, 1);
+    }
+  }
+}
+
+function clearFloats(floats: ActiveFloat[], layer: Container): void {
+  for (const f of floats) {
+    layer.removeChild(f.text);
+    f.text.destroy();
+  }
+  floats.length = 0;
 }
 
 function redrawTiles(layer: Container, world: World): void {
@@ -292,6 +395,9 @@ function redrawTiles(layer: Container, world: World): void {
     if (t.type === 'tree') {
       g.rect(sx - 2, sy - 4, 4, 10).fill({ color: 0x5c3a21 });
       g.circle(sx, sy - 12, 8).fill({ color: 0x1e4d2b });
+    } else if (t.type === 'stump') {
+      g.rect(sx - 4, sy - 2, 8, 5).fill({ color: 0x5c3a21 });
+      g.circle(sx, sy - 2, 5).fill({ color: 0x6b4423 });
     } else if (t.type === 'stone') {
       g.ellipse(sx, sy - 2, 10, 5).fill({ color: 0x6e6e6e });
     } else if (isBerryTile(t.type)) {
@@ -346,6 +452,8 @@ function updateManSprite(gfx: Graphics, man: Man): void {
   else if (man.isSick) gfx.tint = 0x3dcc6a; // green while sick
   else if (man.action === 'drink') gfx.tint = 0x88ccff;
   else if (man.action === 'eat') gfx.tint = 0xb8e986;
+  else if (man.action === 'craft') gfx.tint = 0xffd27a;
+  else if (man.action === 'gather') gfx.tint = 0xd4c4a8;
   else gfx.tint = 0xffffff;
 }
 

@@ -12,6 +12,7 @@ export type TileType =
   | 'freshwater'
   | 'stone'
   | 'tree'
+  | 'stump'
   | 'berry'
   | 'poisonBerry';
 
@@ -21,6 +22,7 @@ export const TILE_COLORS: Record<TileType, number> = {
   freshwater: 0x4fa3d1,
   stone: 0x8a8a8a,
   tree: 0x2d6a3e,
+  stump: 0x5a9e4b,
   berry: 0x4a8f45,
   poisonBerry: 0x4a8f45,
 };
@@ -31,6 +33,7 @@ export const TILE_LABELS: Record<TileType, string> = {
   freshwater: 'freshwater',
   stone: 'stone',
   tree: 'tree',
+  stump: 'stump',
   berry: 'berry bush',
   poisonBerry: 'red berry bush',
 };
@@ -94,6 +97,81 @@ export class World {
     if (!this.inBounds(x, y)) return false;
     const t = this.get(x, y);
     return !isWaterTile(t) && t !== 'tree';
+  }
+
+  /** Orthogonal neighbours that are known and match `type`. */
+  adjacentKnownOf(pos: GridPos, type: TileType): GridPos | null {
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const x = pos.x + d.x;
+      const y = pos.y + d.y;
+      if (!this.inBounds(x, y)) continue;
+      if (this.known[y]![x] !== type) continue;
+      if (this.get(x, y) !== type) continue;
+      return { x, y };
+    }
+    return null;
+  }
+
+  /** Chop a tree into a stump. */
+  chopTree(x: number, y: number): boolean {
+    if (!this.inBounds(x, y) || this.get(x, y) !== 'tree') return false;
+    this.tiles[y]![x] = 'stump';
+    if (this.known[y]![x] !== null) this.known[y]![x] = 'stump';
+    return true;
+  }
+
+  /**
+   * Nearest known tile of any listed type (Manhattan).
+   * Prefers types earlier in `types` when distances tie.
+   */
+  nearestKnownAny(from: GridPos, types: readonly TileType[]): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    let bestPri = Infinity;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        const k = this.known[y]![x];
+        if (!k) continue;
+        const pri = types.indexOf(k);
+        if (pri < 0) continue;
+        // Approach tile: stand on walkable neighbour, or on bush itself.
+        const d = Math.abs(from.x - x) + Math.abs(from.y - y);
+        if (d < bestDist || (d === bestDist && pri < bestPri)) {
+          bestDist = d;
+          bestPri = pri;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Walkable bank next to a blocking tile (e.g. tree), or the tile if walkable. */
+  approachTile(from: GridPos, target: GridPos): GridPos | null {
+    if (this.isWalkable(target.x, target.y)) return target;
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const ax = target.x + d.x;
+      const ay = target.y + d.y;
+      if (!this.isWalkable(ax, ay)) continue;
+      const dist = Math.abs(from.x - ax) + Math.abs(from.y - ay);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { x: ax, y: ay };
+      }
+    }
+    return best;
   }
 
   /**
