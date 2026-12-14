@@ -2,8 +2,9 @@ import type { Application, Container } from 'pixi.js';
 import { gridToScreen } from './iso';
 import type { Man } from './man';
 
-export const ZOOM_MIN = 0.5;
-export const ZOOM_MAX = 2;
+/** Wheel zoom limits — wide range for surveying the island vs close detail. */
+export const ZOOM_MIN = 0.2;
+export const ZOOM_MAX = 4;
 const FOLLOW_LERP = 0.12;
 
 export interface CameraController {
