@@ -402,8 +402,20 @@ body {
 }
 
 .view-grid input[type='range'],
+.view-grid input[type='time'],
 .view-grid select {
   width: 100%;
+}
+
+.view-grid input[type='time'] {
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
 }
 
 .view-grid button {

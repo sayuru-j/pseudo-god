@@ -220,6 +220,9 @@ export class Ui {
                     </select>
                   </label>
                   <label class="view-check"><input type="checkbox" data-view-freeze /> Lock time of day</label>
+                  <label>Custom time
+                    <input type="time" data-view-clock step="60" value="12:00" title="HH:MM — locks lighting to this clock" />
+                  </label>
                   <label>Locked time
                     <input type="range" data-view-progress min="0" max="1" step="0.01" value="0" title="Cycle progress while locked (0 = noon)" />
                   </label>
@@ -448,6 +451,7 @@ export class Ui {
       callbacks.onViewSettingsChange?.(patch);
     };
     const time = panel.querySelector<HTMLSelectElement>('[data-view-time]');
+    const clock = panel.querySelector<HTMLInputElement>('[data-view-clock]');
     const progress = panel.querySelector<HTMLInputElement>('[data-view-progress]');
     const freeze = panel.querySelector<HTMLInputElement>('[data-view-freeze]');
     const weather = panel.querySelector<HTMLSelectElement>('[data-view-weather]');
@@ -464,29 +468,69 @@ export class Ui {
     const fadeTrees = panel.querySelector<HTMLInputElement>('[data-view-fade-trees]');
     const reset = panel.querySelector<HTMLButtonElement>('[data-view-reset]');
 
+    const syncClockFromProgress = (p: number): void => {
+      if (clock) clock.value = hoursToClockValue(progressToHours(p));
+    };
+    const syncProgressFromHours = (hours: number): void => {
+      if (progress) progress.value = String(hoursToProgress(hours));
+    };
+
     time?.addEventListener('change', () => {
       const mode = time.value;
       if (mode === 'auto') {
         emit({ timeMode: 'auto', freezeTime: false });
         return;
       }
-      // Named presets + manual lock lighting; sim clock keeps running.
-      emit({ timeMode: mode, freezeTime: true });
+      if (mode === 'manual') {
+        const hours = parseClockValue(clock?.value ?? '12:00') ?? 12;
+        syncProgressFromHours(hours);
+        emit({
+          timeMode: 'manual',
+          dayProgress: hoursToProgress(hours),
+          freezeTime: true,
+        });
+        return;
+      }
+      // Named presets lock lighting to fixed clock hours.
+      const hours = PRESET_CLOCK_HOURS[mode] ?? 12;
+      syncProgressFromHours(hours);
+      syncClockFromProgress(hoursToProgress(hours));
+      emit({ timeMode: mode, dayProgress: hoursToProgress(hours), freezeTime: true });
     });
-    progress?.addEventListener('input', () =>
+    clock?.addEventListener('change', () => {
+      const hours = parseClockValue(clock.value);
+      if (hours === null) return;
+      if (time) time.value = 'manual';
+      if (freeze) freeze.checked = true;
+      syncProgressFromHours(hours);
       emit({
         timeMode: 'manual',
-        dayProgress: Number(progress.value),
+        dayProgress: hoursToProgress(hours),
         freezeTime: true,
-      }),
-    );
+      });
+    });
+    progress?.addEventListener('input', () => {
+      const p = Number(progress.value);
+      syncClockFromProgress(p);
+      if (time) time.value = 'manual';
+      if (freeze) freeze.checked = true;
+      emit({
+        timeMode: 'manual',
+        dayProgress: p,
+        freezeTime: true,
+      });
+    });
     freeze?.addEventListener('change', () => {
       if (freeze.checked) {
+        const hours = parseClockValue(clock?.value ?? '') ?? progressToHours(Number(progress?.value ?? 0));
+        syncProgressFromHours(hours);
+        syncClockFromProgress(hoursToProgress(hours));
         emit({
           freezeTime: true,
           timeMode: time?.value === 'auto' ? 'manual' : (time?.value ?? 'manual'),
-          dayProgress: Number(progress?.value ?? 0),
+          dayProgress: hoursToProgress(hours),
         });
+        if (time && time.value === 'auto') time.value = 'manual';
       } else {
         if (time) time.value = 'auto';
         emit({ freezeTime: false, timeMode: 'auto' });
@@ -532,6 +576,18 @@ export class Ui {
     setSelect('[data-view-time]', s.timeMode);
     setRange('[data-view-progress]', s.dayProgress);
     setCheck('[data-view-freeze]', s.freezeTime);
+    const clockEl = panel.querySelector<HTMLInputElement>('[data-view-clock]');
+    if (clockEl) {
+      const mode = typeof s.timeMode === 'string' ? s.timeMode : 'auto';
+      const presetH = PRESET_CLOCK_HOURS[mode];
+      const hours =
+        presetH !== undefined
+          ? presetH
+          : typeof s.dayProgress === 'number'
+            ? progressToHours(s.dayProgress)
+            : 12;
+      clockEl.value = hoursToClockValue(hours);
+    }
     setSelect('[data-view-weather]', s.weather);
     setRange('[data-view-zoom]', s.baseRatio);
     setCheck('[data-view-overview]', s.overview);
@@ -833,6 +889,42 @@ export class Ui {
   get currentSpeed(): number {
     return this.speed;
   }
+}
+
+/** View-panel preset clock hours (matches DayCycles PRESET_HOURS). */
+const PRESET_CLOCK_HOURS: Record<string, number> = {
+  day: 12,
+  dusk: 18,
+  night: 0,
+  dawn: 5,
+};
+
+/** Progress 0 = noon → hours in [0, 24). */
+function progressToHours(progress: number): number {
+  const p = ((progress % 1) + 1) % 1;
+  return (p * 24 + 12) % 24;
+}
+
+/** Hours in [0, 24) → progress with 0 = noon. */
+function hoursToProgress(hours: number): number {
+  const h = ((hours % 24) + 24) % 24;
+  return (((h - 12) / 24) + 1) % 1;
+}
+
+function hoursToClockValue(hours: number): string {
+  const h = Math.floor(((hours % 24) + 24) % 24);
+  const m = Math.round((hours - Math.floor(hours)) * 60) % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/** Parse `HH:MM` / `H:MM` → hours, or null. */
+function parseClockValue(raw: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
+  return h + min / 60;
 }
 
 /** CSS sprite from public/sprites/icons.png atlas (16×16 cells). */

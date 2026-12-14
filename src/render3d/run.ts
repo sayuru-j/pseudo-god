@@ -16,7 +16,12 @@ import { DEFAULT_SEED } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
 import type { EnvQuality, EnvSyncExtras } from './env';
 import { switchRenderer } from './flags';
-import { gameHoursToProgress } from './env/dayCycles';
+import {
+  gameHoursToProgress,
+  progressToGameHours,
+  PRESET_HOURS,
+  type DayPresetName,
+} from './env/dayCycles';
 import {
   DEFAULT_VIEW_SETTINGS,
   loadViewSettings,
@@ -126,6 +131,13 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     viewSettings = { ...viewSettings, ...patch };
     saveViewSettings(viewSettings);
     view.applyViewSettings(viewSettings);
+    if (
+      patch.freezeTime !== undefined ||
+      patch.timeMode !== undefined ||
+      patch.dayProgress !== undefined
+    ) {
+      applyTimeLock();
+    }
     if (patch.grassQuality) {
       quality = patch.grassQuality;
       view.setQuality(quality);
@@ -245,15 +257,29 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   view.applyViewSettings(viewSettings);
   ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
 
+  /** Hours to freeze the sim HUD clock, if any (URL wins over View panel). */
+  const lockedClockHours = (): number | null => {
+    if (timeLockHours !== null) return timeLockHours;
+    if (!viewSettings.freezeTime || viewSettings.timeMode === 'auto') return null;
+    const mode = viewSettings.timeMode;
+    if (mode === 'day' || mode === 'dusk' || mode === 'night' || mode === 'dawn') {
+      return PRESET_HOURS[mode as DayPresetName];
+    }
+    return progressToGameHours(viewSettings.dayProgress);
+  };
+
   const applyTimeLock = (): void => {
-    if (timeLockHours === null) return;
+    const hours = lockedClockHours();
+    if (hours === null) return;
     const day = Math.floor(sim.gameHours / 24);
-    sim.gameHours = day * 24 + timeLockHours;
-    view.applyViewSettings({
-      timeMode: 'manual',
-      dayProgress: gameHoursToProgress(timeLockHours),
-      freezeTime: true,
-    });
+    sim.gameHours = day * 24 + hours;
+    if (timeLockHours !== null) {
+      view.applyViewSettings({
+        timeMode: 'manual',
+        dayProgress: gameHoursToProgress(timeLockHours),
+        freezeTime: true,
+      });
+    }
   };
 
   const load = (seed: number): void => {
@@ -443,8 +469,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         sim.brain.takePendingFloats();
       }
       // Snap the displayed / lighting clock back after sim minutes advance.
-      if (timeLockHours !== null) applyTimeLock();
-    } else if (timeLockHours !== null) {
+      if (lockedClockHours() !== null) applyTimeLock();
+    } else if (lockedClockHours() !== null) {
       applyTimeLock();
     }
 

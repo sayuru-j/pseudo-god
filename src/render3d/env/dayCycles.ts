@@ -101,6 +101,12 @@ export function gameHoursToProgress(gameHours: number): number {
   return (((hours - NOON_HOURS) / 24) + 1) % 1
 }
 
+/** Cycle progress [0,1) → clock hours in [0, 24), with 0 = noon. */
+export function progressToGameHours(progress: number): number {
+  const p = ((progress % 1) + 1) % 1
+  return (p * 24 + NOON_HOURS) % 24
+}
+
 export class DayCycles {
   /** 0..1, 0 = noon. Exposed for chronicle / view panel. */
   progress = 0
