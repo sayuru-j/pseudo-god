@@ -1,12 +1,24 @@
 import * as THREE from 'three/webgpu'
-import { Fn, abs, float, fract, mix, positionWorld, sin, smoothstep, texture, uniform, vec2 } from 'three/tsl'
+import {
+  Fn,
+  abs,
+  float,
+  fract,
+  mix,
+  positionWorld,
+  smoothstep,
+  texture,
+  uniform,
+} from 'three/tsl'
 import { Palette } from '../palette'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import type { Water } from './water'
 
 /** Metres of water column that map to full deep colour. */
-const DEEP_METRES = 1.35
+const DEEP_METRES = 1.5
+/** Shallow band stays turquoise and lets the sand show through. */
+const SHALLOW_METRES = 0.15
 
 /** NDC corners used to measure the ground footprint of the camera frustum. */
 const FRUSTUM_CORNERS = [
@@ -18,8 +30,9 @@ const FRUSTUM_CORNERS = [
 
 /**
  * Infinite sea plane: scaled to the camera ground footprint, xz snapped each
- * tick. Depth colour uses the palette; foam and fine noise stay in the shallow
- * band only — deep water is a smooth gradient with subtle large ripples.
+ * tick. Colour from depth (sea level − terrain height): shallow #5bc2b9 with
+ * sand showing through, fading to deep #13375f at 1.5 m+. Thin foam only at
+ * the waterline. Sea and inland ponds share this material.
  */
 export class WaterSurface {
   readonly geometry: THREE.PlaneGeometry
@@ -28,7 +41,6 @@ export class WaterSurface {
 
   readonly time = uniform(0)
   readonly manPosition = uniform(new THREE.Vector3(0, 100, 0))
-  readonly rippleStrength = uniform(1)
   readonly foamColor = uniform(new THREE.Color(Palette.foam))
   readonly seaShallow = uniform(new THREE.Color(Palette.seaShallow))
   readonly seaDeep = uniform(new THREE.Color(Palette.seaDeep))
@@ -54,71 +66,62 @@ export class WaterSurface {
     const perlin = ctx.noises.perlin
     const wind = ctx.wind
 
+    // Shared depth for colour + alpha (same continuous heightfield as the mesh).
+    const localDepthNode = Fn(() => {
+      const elev = terrain.elevationNode(positionWorld.xz)
+      return water.surfaceElevationUniform.sub(elev)
+    })()
+
     const colorNode = Fn(() => {
       const xz = positionWorld.xz
+      const localDepth = localDepthNode
+      localDepth.lessThan(0.004).discard()
 
-      // Water column from elevation: shore (thin) → offshore (deep). Never inverted.
-      const elev = terrain.elevationNode(xz)
-      const localDepth = water.surfaceElevationUniform.sub(elev)
-      // Hide the sheet over land (and dry filled-in pits).
-      localDepth.lessThan(0.008).discard()
+      // 0..1 depth mix: turquoise through ~0.15 m, deep navy by 1.5 m.
+      const depth01 = localDepth.div(DEEP_METRES).clamp(0, 1)
+      const depthMix = smoothstep(SHALLOW_METRES / DEEP_METRES, 0.85, depth01)
+      const rgb = mix(this.seaShallow, this.seaDeep, depthMix).toVar()
 
-      const depthSlow = texture(perlin, xz.mul(0.012)).r.sub(0.5)
-      // Metres → 0..1, biased so the waterline stays #5bc2b9 (no dark shore band).
-      const depth = localDepth
-        .div(DEEP_METRES)
-        .add(depthSlow.mul(0.03))
-        .clamp(0, 1)
-      const depthMix = smoothstep(0.04, 0.85, depth)
-      // Shallow #5bc2b9 → deep #13375f (sea and freshwater share the same stops).
-      const base = mix(this.seaShallow, this.seaDeep, depthMix).toVar()
+      // Large soft ripples only — no white glint blobs on open water.
+      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.4))
+      const deepRipple = texture(perlin, xz.mul(0.022).add(scrollSlow)).r
+      rgb.addAssign(deepRipple.sub(0.5).mul(0.028).mul(depthMix.add(0.25)))
 
-      // Foam / fine noise only in the shallow band.
-      const shallow = float(1).sub(smoothstep(0.12, 0.38, depth))
+      // Thin soft foam line where depth ≈ 0 (shore / pond edge only).
+      const depthNoise = texture(perlin, xz.mul(0.05)).r.sub(0.5)
+      const edge = localDepth.add(depthNoise.mul(0.04))
+      const foamBand = smoothstep(0.07, 0.012, edge)
+      const phase = fract(this.time.mul(0.1).add(depthNoise.mul(0.5)))
+      const pulseCentre = phase.mul(0.12).add(0.04)
+      const pulse = smoothstep(0.025, 0.0, abs(edge.sub(pulseCentre)))
+        .mul(float(1).sub(phase))
+        .mul(0.55)
+      const foam = foamBand.add(pulse).clamp(0, 1)
+      rgb.assign(mix(rgb, this.foamColor, foam.mul(0.85)))
 
-      // Deep: subtle large-scale ripples only.
-      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.55))
-      const deepRipple = texture(perlin, xz.mul(0.028).add(scrollSlow)).r
-      base.addAssign(deepRipple.sub(0.5).mul(0.035).mul(this.rippleStrength).mul(float(1).sub(shallow.mul(0.5))))
+      // Stay ≤ 1 so bloom ignores the sheet.
+      return rgb
+    })()
 
-      // Shallow: finer ripples + foam glints.
-      const amplitude = this.rippleStrength.mul(shallow)
-      const scroll = wind.direction.mul(wind.localTime.mul(2.2))
-      const ripple1 = texture(perlin, xz.mul(0.14).add(scroll)).r
-      const ripple2 = texture(perlin, xz.mul(0.32).sub(scroll.mul(0.7)).add(vec2(0.5, 0.25))).r
-      const ripples = ripple1.mul(0.6).add(ripple2.mul(0.4))
-      base.addAssign(ripples.sub(0.5).mul(0.1).mul(amplitude))
-      const glint = smoothstep(0.66, 0.78, ripples).mul(amplitude)
-      base.assign(mix(base, this.foamColor, glint.mul(0.16)))
-
-      // Rings around the man when he is at the water's edge.
-      const toMan = xz.sub(this.manPosition.xz).length()
-      const manNearWater = smoothstep(1.0, 0.25, this.manPosition.y.sub(water.surfaceElevationUniform))
-      const manFalloff = smoothstep(1.7, 0.2, toMan)
-      const ringWave = sin(toMan.mul(15).sub(this.time.mul(4.5))).mul(0.5).add(0.5)
-      const ring = smoothstep(0.72, 0.9, ringWave).mul(manFalloff).mul(manNearWater).mul(shallow)
-      base.assign(mix(base, this.foamColor, ring.mul(0.55)))
-
-      // Shore foam line — waterline band + slow outward pulse, shallow only.
-      const depthNoise = texture(perlin, xz.mul(0.045)).r.sub(0.5)
-      const edge = localDepth.add(depthNoise.mul(0.05))
-      const foamBand = smoothstep(0.08, 0.02, edge)
-      const phase = fract(this.time.mul(0.11).add(depthNoise.mul(0.6)))
-      const pulseCentre = phase.mul(0.16).add(0.05)
-      const pulse = smoothstep(0.03, 0.0, abs(edge.sub(pulseCentre))).mul(float(1).sub(phase)).mul(0.7)
-      const foam = foamBand.add(pulse).clamp(0, 1).mul(shallow)
-      base.assign(mix(base, this.foamColor, foam))
-
-      return base
+    const alphaNode = Fn(() => {
+      const localDepth = localDepthNode
+      const depth01 = localDepth.div(DEEP_METRES).clamp(0, 1)
+      const depthMix = smoothstep(SHALLOW_METRES / DEEP_METRES, 0.85, depth01)
+      // Shallow alpha lets sand show through; deep stays mostly opaque.
+      return mix(float(0.55), float(0.92), depthMix)
     })()
 
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode,
+      alphaNode,
+      transparent: true,
       hasCoreShadows: false,
       hasDropShadows: false,
       hasLightBounce: false,
       hasFog: true,
-      depthWrite: true,
+      depthWrite: false,
+      depthTest: true,
+      alphaTest: 0.02,
     })
 
     this.mesh = new THREE.Mesh(this.geometry, this.material)
