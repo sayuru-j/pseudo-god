@@ -92,13 +92,13 @@ export class ManController {
   }
 
   /**
-   * After AnimationMixer.update: kill hip translation (root motion) and
-   * keep feet on the terrain sample.
+   * After AnimationMixer.update: kill horizontal hip root motion only.
+   * Leave hips.y to the clip so sleep/die can lie down.
    */
   endFrame(dt: number): void {
     if (this.hips) {
-      // Disable hip translation from clips (Y especially — stops floating).
-      this.hips.position.copy(this.hipsRest)
+      this.hips.position.x = this.hipsRest.x
+      this.hips.position.z = this.hipsRest.z
     }
     if (!this.grounded) this.groundFeetOnce()
     this.logFeetVsTerrain(dt)
@@ -130,20 +130,15 @@ export class ManController {
     if (this.heightLogAcc < 1) return
     this.heightLogAcc = 0
     this.group.updateMatrixWorld(true)
-    let minFoot = this.group.position.y
+    // Lowest mesh point (works for standing feet and lying torso).
+    let lowest = this.group.position.y
     if (this.model) {
-      let found = Infinity
-      for (const name of FOOT_BONES) {
-        const bone = this.model.getObjectByName(name)
-        if (!bone) continue
-        bone.getWorldPosition(this._footWorld)
-        found = Math.min(found, this._footWorld.y)
-      }
-      if (Number.isFinite(found)) minFoot = found
+      const box = new THREE.Box3().setFromObject(this.model)
+      if (Number.isFinite(box.min.y)) lowest = box.min.y
     }
-    const dy = minFoot - this.terrainY
+    const dy = lowest - this.terrainY
     console.info(
-      `[render3d] feetY=${minFoot.toFixed(3)} terrainY=${this.terrainY.toFixed(3)} dy=${dy.toFixed(3)} (want |dy|<0.02)`,
+      `[render3d] meshMinY=${lowest.toFixed(3)} terrainY=${this.terrainY.toFixed(3)} dy=${dy.toFixed(3)} (sleep want |dy|<0.08)`,
     )
   }
 }

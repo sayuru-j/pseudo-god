@@ -1233,13 +1233,17 @@ export class Renderer3D {
     }
 
     const locked = rootMotionLocks(model);
+    const hipsBone = model.getObjectByName('mixamorigHips');
+    const hipsBindXZ = hipsBone
+      ? { x: hipsBone.position.x, z: hipsBone.position.z }
+      : null;
     this.mixer = new THREE.AnimationMixer(model);
     this.manActions.clear();
 
     for (const key of Object.keys(clips) as ManAnimKey[]) {
       const src = clips[key];
       if (!src) continue;
-      const clip = inplaceClip(src, locked);
+      const clip = inplaceClip(src, locked, hipsBindXZ);
       const action = this.mixer.clipAction(clip);
       if (key === 'die') {
         action.setLoop(THREE.LoopOnce, 1);
@@ -1832,15 +1836,40 @@ function fitManHeight(model: THREE.Object3D, targetHeight: number): void {
 }
 
 /**
- * Drop translation on locked roots/hips so the clip cannot lift or slide the
- * man; ManController also re-pins hips after every mixer update.
+ * Strip horizontal root motion: drop Armature/root position tracks; keep hips
+ * position but pin every key's x/z to bind (preserve clip Y for sleep/die).
  */
-function inplaceClip(clip: THREE.AnimationClip, locked: Set<string>): THREE.AnimationClip {
-  const tracks = clip.tracks.filter((track) => {
-    if (!track.name.endsWith('.position')) return true;
+function inplaceClip(
+  clip: THREE.AnimationClip,
+  locked: Set<string>,
+  hipsBindXZ: { x: number; z: number } | null,
+): THREE.AnimationClip {
+  const tracks: THREE.KeyframeTrack[] = [];
+  let changed = false;
+  for (const track of clip.tracks) {
+    if (!track.name.endsWith('.position')) {
+      tracks.push(track);
+      continue;
+    }
     const node = track.name.slice(0, track.name.lastIndexOf('.'));
-    return !locked.has(node);
-  });
-  if (!tracks.length || tracks.length === clip.tracks.length) return clip;
+    if (/hips$/i.test(node) && hipsBindXZ) {
+      const next = track.clone();
+      const values = next.values;
+      for (let i = 0; i < values.length; i += 3) {
+        values[i] = hipsBindXZ.x;
+        values[i + 2] = hipsBindXZ.z;
+        // values[i + 1] = clip Y (lying / bob)
+      }
+      tracks.push(next);
+      changed = true;
+      continue;
+    }
+    if (locked.has(node)) {
+      changed = true;
+      continue;
+    }
+    tracks.push(track);
+  }
+  if (!changed) return clip;
   return new THREE.AnimationClip(clip.name, clip.duration, tracks);
 }
