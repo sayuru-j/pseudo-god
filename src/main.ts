@@ -1,0 +1,275 @@
+import { Application, Container, Graphics } from 'pixi.js';
+import { Brain } from './brain';
+import {
+  formatGameClock,
+  gridToScreen,
+  realMsToGameHours,
+  TILE_H,
+  TILE_W,
+  TILE_WALK_MS,
+} from './iso';
+import { Man } from './man';
+import { Ui, type SpeedMode } from './ui';
+import { TILE_COLORS, World, type TileType } from './world';
+import './style.css';
+
+const SEED = 42;
+/** Start just after dawn. */
+const START_GAME_HOURS = 6;
+
+async function boot(): Promise<void> {
+  const appRoot = document.querySelector<HTMLElement>('#app');
+  if (!appRoot) throw new Error('#app missing');
+
+  appRoot.innerHTML = '';
+  const canvasHost = document.createElement('div');
+  canvasHost.id = 'stage';
+  appRoot.appendChild(canvasHost);
+
+  const world = new World(SEED);
+  const man = new Man(world.findSpawn());
+  const brain = new Brain();
+
+  let paused = false;
+  let speed: SpeedMode = 1;
+  let gameHours = START_GAME_HOURS;
+  let diedLogged = false;
+  const seenTypes = new Set<TileType>();
+
+  const ui = new Ui(appRoot, SEED, {
+    onPauseToggle: () => {
+      paused = !paused;
+    },
+    onSpeedChange: (s) => {
+      speed = s;
+    },
+  });
+
+  const clock = () => formatGameClock(gameHours);
+  logNewTypes(world.revealAround(man.pos), seenTypes, ui, clock());
+
+  const pixi = new Application();
+  await pixi.init({
+    background: 0x1a1f24,
+    resizeTo: canvasHost,
+    antialias: true,
+  });
+  canvasHost.appendChild(pixi.canvas);
+
+  const worldLayer = new Container();
+  const tileLayer = new Container();
+  const entityLayer = new Container();
+  worldLayer.addChild(tileLayer, entityLayer);
+  pixi.stage.addChild(worldLayer);
+
+  const mapCentre = gridToScreen(world.size / 2, world.size / 2);
+  worldLayer.x = pixi.screen.width / 2 - mapCentre.x;
+  worldLayer.y = pixi.screen.height / 2 - mapCentre.y * 0.55;
+  worldLayer.scale.set(0.85);
+
+  redrawTiles(tileLayer, world);
+  const manGfx = drawMan();
+  entityLayer.addChild(manGfx);
+  updateManSprite(manGfx, man);
+
+  setupCamera(worldLayer, canvasHost);
+
+  pixi.ticker.add((ticker) => {
+    const dt = ticker.deltaMS;
+    updateManSprite(manGfx, man);
+
+    if (!man.alive) {
+      if (!diedLogged) {
+        diedLogged = true;
+        const cause =
+          man.deathCause === 'hunger' ? 'Died of hunger' : 'Died of thirst';
+        ui.logMessage(clock(), cause);
+      }
+      ui.updateStats(man.stats, 'dead', clock(), false);
+      return;
+    }
+
+    if (paused || speed === 0) {
+      ui.updateStats(man.stats, brain.lastDecision.detail, clock(), true);
+      return;
+    }
+
+    const simMs = dt * speed;
+    const hoursDelta = realMsToGameHours(simMs);
+    gameHours += hoursDelta;
+
+    const sleeping = man.action === 'sleep';
+    man.advanceNeeds(hoursDelta, sleeping);
+
+    if (!man.alive) {
+      ui.updateStats(man.stats, 'dead', clock(), false);
+      return;
+    }
+
+    // Smooth tile-to-tile walk (no snap).
+    if (man.moving) {
+      man.advanceMove(simMs / TILE_WALK_MS);
+      if (man.moving) {
+        ui.updateStats(man.stats, brain.lastDecision.detail, clock(), true);
+        return;
+      }
+      // Arrived on the new tile.
+      revealAndLog(world, man, ui, clock(), tileLayer, seenTypes);
+    }
+
+    // Decide next action when standing still.
+    brain.decide(man, world);
+    revealAndLog(world, man, ui, clock(), tileLayer, seenTypes);
+    ui.updateStats(man.stats, brain.lastDecision.detail, clock(), man.alive);
+  });
+}
+
+function revealAndLog(
+  world: World,
+  man: Man,
+  ui: Ui,
+  clockLabel: string,
+  tileLayer: Container,
+  seenTypes: Set<TileType>,
+): void {
+  const discovered = world.revealAround(man.pos);
+  logNewTypes(discovered, seenTypes, ui, clockLabel);
+  if (discovered.length) redrawTiles(tileLayer, world);
+}
+
+function logNewTypes(
+  discovered: { x: number; y: number; type: TileType }[],
+  seenTypes: Set<TileType>,
+  ui: Ui,
+  clockLabel: string,
+): void {
+  for (const d of discovered) {
+    if (seenTypes.has(d.type)) continue;
+    seenTypes.add(d.type);
+    ui.logDiscovery(clockLabel, d.type);
+  }
+}
+
+function redrawTiles(layer: Container, world: World): void {
+  layer.removeChildren().forEach((c) => c.destroy());
+
+  const order: { x: number; y: number; type: TileType; known: boolean }[] = [];
+  for (let y = 0; y < world.size; y++) {
+    for (let x = 0; x < world.size; x++) {
+      order.push({
+        x,
+        y,
+        type: world.get(x, y),
+        known: world.known[y]![x] !== null,
+      });
+    }
+  }
+  order.sort((a, b) => a.x + a.y - (b.x + b.y));
+
+  for (const t of order) {
+    const { x: sx, y: sy } = gridToScreen(t.x, t.y);
+    const g = new Graphics();
+
+    if (!t.known) {
+      g.poly(diamondPoints(sx, sy)).fill({ color: 0x2a3138, alpha: 1 });
+      g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.25 });
+      layer.addChild(g);
+      continue;
+    }
+
+    const color = TILE_COLORS[t.type];
+    g.poly(diamondPoints(sx, sy)).fill({ color });
+    g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.18 });
+
+    if (t.type === 'tree') {
+      g.rect(sx - 2, sy - 4, 4, 10).fill({ color: 0x5c3a21 });
+      g.circle(sx, sy - 12, 8).fill({ color: 0x1e4d2b });
+    } else if (t.type === 'stone') {
+      g.ellipse(sx, sy - 2, 10, 5).fill({ color: 0x6e6e6e });
+    } else if (t.type === 'water') {
+      g.poly(diamondPoints(sx, sy, TILE_W * 0.65, TILE_H * 0.65)).fill({
+        color: 0x5eb0d4,
+        alpha: 0.4,
+      });
+    }
+
+    layer.addChild(g);
+  }
+}
+
+function diamondPoints(cx: number, cy: number, w = TILE_W, h = TILE_H): number[] {
+  const hw = w / 2;
+  const hh = h / 2;
+  return [cx, cy - hh, cx + hw, cy, cx, cy + hh, cx - hw, cy];
+}
+
+function drawMan(): Graphics {
+  const g = new Graphics();
+  g.roundRect(-6, -18, 12, 16, 3).fill({ color: 0xc45c26 });
+  g.circle(0, -24, 6).fill({ color: 0xe8b89a });
+  g.circle(-2, -25, 1.2).fill({ color: 0x222222 });
+  g.circle(2, -25, 1.2).fill({ color: 0x222222 });
+  return g;
+}
+
+function updateManSprite(gfx: Graphics, man: Man): void {
+  const p = man.renderPos();
+  const s = gridToScreen(p.x, p.y);
+  gfx.x = s.x;
+  gfx.y = s.y;
+  gfx.zIndex = Math.floor(p.x + p.y);
+  gfx.alpha = man.alive ? 1 : 0.4;
+  gfx.rotation = man.action === 'sleep' ? 0.45 : 0;
+  gfx.tint = man.action === 'drink' ? 0x88ccff : 0xffffff;
+}
+
+function setupCamera(worldLayer: Container, host: HTMLElement): void {
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  host.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    host.setPointerCapture(e.pointerId);
+  });
+  host.addEventListener('pointerup', () => {
+    dragging = false;
+  });
+  host.addEventListener('pointercancel', () => {
+    dragging = false;
+  });
+  host.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    worldLayer.x += e.clientX - lastX;
+    worldLayer.y += e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+
+  host.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const factor = e.deltaY > 0 ? 0.9 : 1.1;
+      const prev = worldLayer.scale.x;
+      const next = Math.min(2.5, Math.max(0.35, prev * factor));
+      const rect = host.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const wx = (mx - worldLayer.x) / prev;
+      const wy = (my - worldLayer.y) / prev;
+      worldLayer.scale.set(next);
+      worldLayer.x = mx - wx * next;
+      worldLayer.y = my - wy * next;
+    },
+    { passive: false },
+  );
+}
+
+boot().catch((err) => {
+  console.error(err);
+  document.body.textContent = String(err);
+});
