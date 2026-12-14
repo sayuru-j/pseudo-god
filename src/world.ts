@@ -94,9 +94,92 @@ export function isTreeBlocker(type: TileType): boolean {
   return type === 'tree' || type === 'burningTree';
 }
 
-/** Solid props the man cannot stand on (trunks + rocks). Bushes stay walkable. */
+/** Solid tile types the man cannot stand on (trunks + stone cells). Bushes stay walkable. */
 export function isSolidBlocker(type: TileType): boolean {
   return isTreeBlocker(type) || type === 'stone';
+}
+
+/**
+ * Seeded rock instances (sim source of truth). Renderer must place meshes from
+ * this list — do not re-scatter in the client or visuals drift from collision.
+ * RNG stream matches the former Renderer3D.rebuildStoneProps loop.
+ */
+export interface RockPlacement {
+  tileX: number;
+  tileY: number;
+  /** World XZ in tile space (tile centre + jitter). */
+  x: number;
+  z: number;
+  variant: number;
+  seed: number;
+  scaleMul: number;
+  flat: boolean;
+}
+
+/** Keep in sync with Renderer3D / world_assets rock variant count. */
+export const ROCK_VARIANT_COUNT = 4;
+
+/** Build rock instances for every `stone` tile (deterministic from world seed). */
+export function generateRockPlacements(
+  worldSeed: number,
+  size: number,
+  tiles: TileType[][],
+): RockPlacement[] {
+  const rocks: RockPlacement[] = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'stone') continue;
+      const rng = createRng((worldSeed ^ x ^ y) >>> 0);
+      const count = 1 + Math.floor(rng() * 3); // 1–3
+      for (let n = 0; n < count; n++) {
+        const variant =
+          Math.floor(rng() * ROCK_VARIANT_COUNT) % ROCK_VARIANT_COUNT;
+        const ox = (rng() - 0.5) * 0.55;
+        const oz = (rng() - 0.5) * 0.55;
+        rocks.push({
+          tileX: x,
+          tileY: y,
+          x: x + 0.5 + ox,
+          z: y + 0.5 + oz,
+          variant,
+          seed: (worldSeed ^ x ^ Math.imul(y, n + 1)) >>> 0,
+          scaleMul: 1,
+          // Procedural every-3rd + rock_flat GLB index 3 when assets load.
+          flat: variant % 3 === 0 || variant === 3,
+        });
+      }
+    }
+  }
+  return rocks;
+}
+
+/**
+ * Mark tiles whose centres fall under a rock footprint (tile units).
+ * Stone tiles are already solid; this catches mesh overhang onto grass.
+ */
+export function stampRockFootprints(
+  size: number,
+  rocks: readonly RockPlacement[],
+): boolean[][] {
+  const blocked = Array.from({ length: size }, () =>
+    Array.from({ length: size }, () => false),
+  );
+  for (const rock of rocks) {
+    // Cover mesh overhang onto neighbour grass (ROCK_MAX_WIDTH≈0.8 tiles × scale).
+    const r = rock.flat ? 0.9 : 0.75;
+    const minX = Math.max(0, Math.floor(rock.x - r));
+    const maxX = Math.min(size - 1, Math.ceil(rock.x + r) - 1);
+    const minY = Math.max(0, Math.floor(rock.z - r));
+    const maxY = Math.min(size - 1, Math.ceil(rock.z + r) - 1);
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        const dx = rock.x - (tx + 0.5);
+        const dz = rock.z - (ty + 0.5);
+        if (dx * dx + dz * dz <= r * r) blocked[ty]![tx] = true;
+      }
+    }
+  }
+  return blocked;
 }
 
 export class World {
@@ -111,6 +194,10 @@ export class World {
   readonly known: (TileType | null)[][];
   /** Whether a bush currently has fruit (only meaningful for berry tiles). */
   readonly hasBerries: boolean[][];
+  /** Seeded rock meshes — collision + renderer share this list. */
+  readonly rocks: readonly RockPlacement[];
+  /** Extra blocked tiles under rock footprints (not tree/stone tile types). */
+  private readonly rockBlocked: boolean[][];
   /** In-game hour when an empty bush will regrow; -1 if full / not a bush. */
   private readonly regrowAt: number[][];
   /** Game-hour when a fire started; -1 if not burning. */
@@ -152,6 +239,16 @@ export class World {
       Array.from({ length: this.size }, () => 0),
     );
 
+    this.rocks = generateRockPlacements(this.seed, this.size, this.tiles);
+    this.rockBlocked = stampRockFootprints(this.size, this.rocks);
+    // Never seal the spawn tile under a rock overhang.
+    if (this.rockBlocked[this.spawn.y]![this.spawn.x]) {
+      this.rockBlocked[this.spawn.y]![this.spawn.x] = false;
+      console.warn(
+        `[world] rock footprint cleared on spawn (${this.spawn.x},${this.spawn.y})`,
+      );
+    }
+
     let hMin = Infinity;
     let hMax = -Infinity;
     for (let y = 0; y < this.size; y++) {
@@ -164,6 +261,8 @@ export class World {
     }
     this.landHMin = Number.isFinite(hMin) ? hMin : 0;
     this.landHMax = Number.isFinite(hMax) ? hMax : 1;
+
+    this.warnRockAccess();
   }
 
   inBounds(x: number, y: number): boolean {
@@ -174,10 +273,84 @@ export class World {
     return this.tiles[y]![x]!;
   }
 
+  /** True when a rock mesh footprint covers this tile (may be grass under overhang). */
+  isRockBlocked(x: number, y: number): boolean {
+    return this.inBounds(x, y) && this.rockBlocked[y]![x] === true;
+  }
+
   isWalkable(x: number, y: number): boolean {
     if (!this.inBounds(x, y)) return false;
     const t = this.get(x, y);
-    return !isWaterTile(t) && !isSolidBlocker(t);
+    if (isWaterTile(t) || isSolidBlocker(t)) return false;
+    if (this.rockBlocked[y]![x]) return false;
+    return true;
+  }
+
+  /**
+   * Warn when rocks seal spawn or the only bank onto a freshwater tile.
+   * Tree blockers are unchanged — this only checks rock footprints + stone.
+   */
+  private warnRockAccess(): void {
+    if (!this.isWalkable(this.spawn.x, this.spawn.y)) {
+      console.warn(
+        `[world] spawn (${this.spawn.x},${this.spawn.y}) is not walkable after rock blocking`,
+      );
+    }
+
+    const reachable = this.walkableReachableFrom(this.spawn);
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.get(x, y) !== 'freshwater') continue;
+        const banks: GridPos[] = [];
+        for (const d of [
+          { x: 1, y: 0 },
+          { x: -1, y: 0 },
+          { x: 0, y: 1 },
+          { x: 0, y: -1 },
+        ]) {
+          const bx = x + d.x;
+          const by = y + d.y;
+          if (!this.inBounds(bx, by)) continue;
+          const t = this.get(bx, by);
+          if (isWaterTile(t) || isTreeBlocker(t)) continue;
+          banks.push({ x: bx, y: by });
+        }
+        if (banks.length === 0) continue;
+        const openBanks = banks.filter((b) => this.isWalkable(b.x, b.y));
+        if (openBanks.length > 0) {
+          const anyReachable = openBanks.some((b) =>
+            reachable.has(b.y * this.size + b.x),
+          );
+          if (!anyReachable) {
+            console.warn(
+              `[world] rock blocks all reachable drinking access to freshwater (${x},${y})`,
+            );
+          }
+          continue;
+        }
+        console.warn(
+          `[world] rock blocks the only access to freshwater (${x},${y})`,
+        );
+      }
+    }
+  }
+
+  private walkableReachableFrom(start: GridPos): Set<number> {
+    const key = (x: number, y: number) => y * this.size + x;
+    const seen = new Set<number>();
+    if (!this.isWalkable(start.x, start.y)) return seen;
+    const queue: GridPos[] = [{ x: start.x, y: start.y }];
+    seen.add(key(start.x, start.y));
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const n of this.walkableNeighbours(cur)) {
+        const k = key(n.x, n.y);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        queue.push(n);
+      }
+    }
+    return seen;
   }
 
   get gameTime(): number {

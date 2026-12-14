@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TILE_METERS, WALK_SPEED_MPS } from '../iso';
 import type { Man } from '../man';
 import type { TileType, World } from '../world';
-import { isSolidBlocker, isWaterTile } from '../world';
+import { isWaterTile, ROCK_VARIANT_COUNT } from '../world';
 import { createRng } from '../worldgen';
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
@@ -33,8 +33,7 @@ const SCARE_LIGHTNING_RADIUS = 14;
 const SCARE_FIRE_RADIUS = 7;
 const YAW_SMOOTH = 9;
 const LOCO_FADE = 0.38;
-/** How many procedural rock meshes to bake (picked per stone tile). */
-const ROCK_VARIANT_COUNT = 4;
+/** Procedural rock geo bake count — must match `ROCK_VARIANT_COUNT` in world.ts. */
 const ROCK_GEO_SEED = 0x70c5;
 
 /**
@@ -911,11 +910,13 @@ export class Renderer3D {
         list.push({ x, y, top: this.env.sampleSurfaceY(x + 0.5, y + 0.5) });
       }
     }
+    // Rocks: always from sim `world.rocks` (seeded) so collision matches meshes.
+    if (this.useProceduralRocks && this.stoneGeometries.length && world.rocks.length) {
+      this.rebuildStoneProps(world);
+    }
+
     for (const [kind, list] of buckets) {
-      if (kind === 'stone' && this.useProceduralRocks && this.stoneGeometries.length) {
-        this.rebuildStoneProps(world, list);
-        continue;
-      }
+      if (kind === 'stone') continue; // handled via world.rocks
       const geo = this.propGeometry.get(kind);
       const mat = this.propMaterial.get(kind);
       if (!geo || !mat || !list.length) continue;
@@ -935,43 +936,66 @@ export class Renderer3D {
       this.propRoot.add(mesh);
       this.propMeshes.push(mesh);
     }
+
+    // Fallback: single stone geo path when procedural/GLB variants unavailable.
+    if (
+      (!this.useProceduralRocks || !this.stoneGeometries.length) &&
+      world.rocks.length
+    ) {
+      const geo = this.propGeometry.get('stone');
+      const mat = this.propMaterial.get('stone');
+      if (geo && mat) {
+        const mesh = new THREE.InstancedMesh(geo, mat, world.rocks.length);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        for (let i = 0; i < world.rocks.length; i++) {
+          const rock = world.rocks[i]!;
+          const rng = createRng(rock.seed);
+          const top = this.env.sampleSurfaceY(rock.x, rock.z);
+          this.placePropInstance(mesh, i, rock.x, rock.z, top, rng, rock.scaleMul, {
+            flat: rock.flat,
+          });
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+        this.propRoot.add(mesh);
+        this.propMeshes.push(mesh);
+      }
+    }
   }
 
   /**
-   * Scatter rock variants inside stone tiles (seeded). Path: `rebuildStoneProps`
-   * ← stone tiles / world_assets rock GLBs (not bushes). Clusters are 1–3
-   * grey stones; flat variants are stepping-stone discs (shallower sink).
+   * Place rock meshes from sim `world.rocks` (not a client-side re-scatter).
+   * Positions / variants are seeded in World so walkability matches visuals.
    */
-  private rebuildStoneProps(
-    world: World,
-    list: { x: number; y: number; top: number }[],
-  ): void {
+  private rebuildStoneProps(world: World): void {
     if (import.meta.env.DEV) {
       console.info(
-        `[render3d] rocks path: rebuildStoneProps (${this.useProceduralRocks ? 'procedural/GLB stone geos' : 'propGeometry stone'}, ${list.length} stone tiles)`,
+        `[render3d] rocks path: world.rocks ×${world.rocks.length} (${this.useProceduralRocks ? 'procedural/GLB stone geos' : 'propGeometry stone'})`,
       );
     }
-    type RockInst = { x: number; z: number; top: number; seed: number; scaleMul: number; flat: boolean };
-    const byVariant: RockInst[][] = Array.from({ length: this.stoneGeometries.length }, () => []);
-    for (const cell of list) {
-      const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
-      const count = 1 + Math.floor(rng() * 3); // 1–3
-      for (let n = 0; n < count; n++) {
-        const variant = Math.floor(rng() * this.stoneGeometries.length) % this.stoneGeometries.length;
-        const ox = (rng() - 0.5) * 0.55;
-        const oz = (rng() - 0.5) * 0.55;
-        const px = cell.x + 0.5 + ox;
-        const pz = cell.y + 0.5 + oz;
-        byVariant[variant]!.push({
-          x: px,
-          z: pz,
-          top: this.env.sampleSurfaceY(px, pz),
-          seed: (world.seed ^ cell.x ^ Math.imul(cell.y, n + 1)) >>> 0,
-          scaleMul: 1,
-          // Procedural flat variants (every 3rd) + rock_flat GLB index if present.
-          flat: variant % 3 === 0 || /flat/i.test(this.stoneGeometries[variant]?.name ?? ''),
-        });
-      }
+    type RockInst = {
+      x: number;
+      z: number;
+      top: number;
+      seed: number;
+      scaleMul: number;
+      flat: boolean;
+    };
+    const nGeo = this.stoneGeometries.length;
+    const byVariant: RockInst[][] = Array.from({ length: nGeo }, () => []);
+    for (const rock of world.rocks) {
+      const variant = rock.variant % nGeo;
+      const flat =
+        rock.flat || /flat/i.test(this.stoneGeometries[variant]?.name ?? '');
+      byVariant[variant]!.push({
+        x: rock.x,
+        z: rock.z,
+        top: this.env.sampleSurfaceY(rock.x, rock.z),
+        seed: rock.seed,
+        scaleMul: rock.scaleMul,
+        flat,
+      });
     }
     for (let v = 0; v < byVariant.length; v++) {
       const rocks = byVariant[v]!;
@@ -1300,12 +1324,18 @@ export class Renderer3D {
       transparent: true,
       opacity: 0.55,
       depthWrite: false,
+      // Draw above rock meshes so clusters are visible in the overlay.
+      depthTest: false,
     });
     let count = 0;
+    let rockTiles = 0;
     for (let y = 0; y < world.size; y++) {
       for (let x = 0; x < world.size; x++) {
         const t = world.get(x, y);
-        if (isWaterTile(t) || !isSolidBlocker(t)) continue;
+        if (isWaterTile(t)) continue;
+        // Same walkability grid: anything the man cannot stand on (trees, stone, rock footprint).
+        if (world.isWalkable(x, y)) continue;
+        if (t === 'stone' || world.isRockBlocked(x, y)) rockTiles += 1;
         const mesh = new THREE.Mesh(geo, mat);
         const fy = this.env.sampleSurfaceY(x + 0.5, y + 0.5) + 0.04;
         mesh.position.set(x + 0.5, fy, y + 0.5);
@@ -1314,7 +1344,7 @@ export class Renderer3D {
       }
     }
     console.info(
-      `[render3d] collision debug (?debugCollision=1): ${count} blocked tiles (tree/rock)`,
+      `[render3d] collision debug (?debugCollision=1): ${count} blocked tiles (${rockTiles} rock/stone, ${world.rocks.length} rock meshes)`,
     );
   }
 
