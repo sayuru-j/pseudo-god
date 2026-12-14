@@ -248,6 +248,7 @@ export class Ui {
                   <label>Wind
                     <input type="range" data-view-wind min="0.05" max="1" step="0.01" value="0.5" />
                   </label>
+                  <label class="view-check"><input type="checkbox" data-view-wind-lines checked /> Wind lines</label>
                   <button type="button" data-view-reset>Reset to default</button>
                 </div>
               </details>`
@@ -456,6 +457,7 @@ export class Ui {
     const fog = panel.querySelector<HTMLInputElement>('[data-view-fog]');
     const shadows = panel.querySelector<HTMLInputElement>('[data-view-shadows]');
     const wind = panel.querySelector<HTMLInputElement>('[data-view-wind]');
+    const windLines = panel.querySelector<HTMLInputElement>('[data-view-wind-lines]');
     const reset = panel.querySelector<HTMLButtonElement>('[data-view-reset]');
 
     time?.addEventListener('change', () => {
@@ -495,6 +497,9 @@ export class Ui {
     fog?.addEventListener('change', () => emit({ fogEnabled: fog.checked }));
     shadows?.addEventListener('change', () => emit({ shadowsEnabled: shadows.checked }));
     wind?.addEventListener('input', () => emit({ windStrength: Number(wind.value) }));
+    windLines?.addEventListener('change', () =>
+      emit({ windLinesEnabled: windLines.checked }),
+    );
     reset?.addEventListener('click', () => callbacks.onViewSettingsReset?.());
   }
 
@@ -526,6 +531,7 @@ export class Ui {
     setCheck('[data-view-fog]', s.fogEnabled);
     setCheck('[data-view-shadows]', s.shadowsEnabled);
     setRange('[data-view-wind]', s.windStrength);
+    setCheck('[data-view-wind-lines]', s.windLinesEnabled ?? true);
   }
 
   /** Show which client is running (`2D` Pixi / `3D` three.js). */

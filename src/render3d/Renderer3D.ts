@@ -438,6 +438,7 @@ export class Renderer3D {
     dofStrength?: number;
     fogEnabled?: boolean;
     windStrength?: number;
+    windLinesEnabled?: boolean;
     shadowsEnabled?: boolean;
   }): void {
     const cycles = this.env.dayCycles;
@@ -477,6 +478,7 @@ export class Renderer3D {
     if (s.dofStrength !== undefined && !this.cam.overview) this.setDofStrength(s.dofStrength);
     if (s.fogEnabled !== undefined) this.setFogEnabled(s.fogEnabled);
     if (s.windStrength !== undefined) this.setWindStrength(s.windStrength);
+    if (s.windLinesEnabled !== undefined) this.env.windLines?.setEnabled(s.windLinesEnabled);
     if (s.shadowsEnabled !== undefined) this.setShadowsEnabled(s.shadowsEnabled);
   }
 

@@ -5,10 +5,12 @@ import {
   cameraProjectionMatrix,
   cameraViewMatrix,
   color,
+  float,
   floor,
   modelWorldMatrix,
   mul,
   positionGeometry,
+  smoothstep,
   uniform,
   vec3,
   vec4,
@@ -20,32 +22,45 @@ import type { EnvContext, EnvQuality } from './context'
 import { WindLineGeometry } from './geometries/windLineGeometry'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 
-const POOL: Record<EnvQuality, number> = { low: 2, high: 4 }
-const INTERVAL_RANGE = { min: 0.3, max: 2 } // seconds
-const TRANSLATION = 1
-const THICKNESS = 0.08
-const LINE_SCALE = 0.6
+/** At most 4 ribbons on screen. */
+const POOL: Record<EnvQuality, number> = { low: 3, high: 4 }
+const INTERVAL_RANGE = { min: 0.45, max: 1.8 }
+/** Lifetime fade-in → travel → fade-out (seconds). */
+const DURATION_RANGE = { min: 2, max: 3 }
+/** Travel distance along wind while alive (metres). */
+const TRAVEL = 3.2
+const THICKNESS = 0.028
+/** Ribbon length 2–4 m (geometry baked at 3 m, slight per-line scale). */
+const LINE_LENGTH = 3
 const SEED_SALT = 0x71d71e5
 
 class WindLine {
   available = true
   elapsed = 0
-  duration = 4
+  duration = 2.5
   readonly thickness = uniform(THICKNESS)
   readonly progress = uniform(0)
+  readonly opacity = uniform(0.35)
   readonly mesh: THREE.Mesh
   readonly start = new THREE.Vector2()
   readonly material: MeshDefaultMaterial
 
   constructor(ctx: EnvContext, geometry: THREE.BufferGeometry, tangentVector = vec3(0, 1, -1)) {
+    // Fade in / out over the lifetime (progress 0→1).
+    const fadeIn = smoothstep(0, 0.18, this.progress)
+    const fadeOut = float(1).sub(smoothstep(0.72, 1, this.progress))
+    const alpha = this.opacity.mul(fadeIn).mul(fadeOut)
+
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode: color(Palette.foam),
       normalNode: vec3(0, 1, 0),
+      alphaNode: alpha,
       hasCoreShadows: false,
       hasDropShadows: false,
       hasLightBounce: false,
       hasFog: false,
       transparent: true,
+      depthWrite: false,
     })
 
     this.material.vertexNode = Fn(() => {
@@ -71,7 +86,6 @@ class WindLine {
     this.mesh.renderOrder = 1
     this.mesh.frustumCulled = false
     this.mesh.visible = false
-    this.mesh.scale.setScalar(LINE_SCALE)
     ctx.scene.add(this.mesh)
   }
 
@@ -82,12 +96,10 @@ class WindLine {
 }
 
 /**
- * Port of folio WindLines.js: a few thin white ribbons that drift along the
- * wind direction near the focus. gsap tweens and `setTimeout` / `Math.random`
- * are replaced by ticker-driven timers and `createRng`.
+ * Short thin white ribbons that fade in, drift with the wind, and fade out.
  */
 export class WindLines {
-  private readonly geometry = new WindLineGeometry()
+  private readonly geometry = new WindLineGeometry(LINE_LENGTH, 4, 0.45, 24)
   private pool: WindLine[] = []
   private readonly ctx: EnvContext
   private rng: Rng
@@ -115,7 +127,7 @@ export class WindLines {
     this.buildPool(quality)
   }
 
-  /** Hide / pause (e.g. in heavy rain). */
+  /** Hide / pause (View panel toggle or heavy rain). */
   setEnabled(enabled: boolean): void {
     this.enabled = enabled
     if (!enabled) {
@@ -141,12 +153,16 @@ export class WindLines {
 
     line.available = false
     line.elapsed = 0
-    // Stronger wind -> faster lines (folio: remapClamp(wind, 0, 1, 8, 2)).
-    const wind = Math.min(1, Math.max(0, ctx.wind.strength.value))
-    line.duration = 8 - wind * 6
+    line.duration = DURATION_RANGE.min + this.rng() * (DURATION_RANGE.max - DURATION_RANGE.min)
     line.progress.value = 0
+    line.opacity.value = 0.3 + this.rng() * 0.1
+    line.thickness.value = THICKNESS * (0.85 + this.rng() * 0.3)
 
-    const radius = ctx.viewRadius
+    // Length jitter 2–4 m around the 3 m geometry.
+    const lenScale = (2 + this.rng() * 2) / LINE_LENGTH
+    line.mesh.scale.set(1, 1, lenScale)
+
+    const radius = Math.min(18, ctx.viewRadius * 0.55)
     line.start.set(
       ctx.focusXZ.x + (this.rng() - 0.5) * radius,
       ctx.focusXZ.y + (this.rng() - 0.5) * radius,
@@ -158,9 +174,10 @@ export class WindLines {
 
   private place(line: WindLine, t: number): void {
     const angle = this.ctx.wind.angle
-    const x = line.start.x + Math.sin(angle) * TRANSLATION * t
-    const z = line.start.y + Math.cos(angle) * TRANSLATION * t
-    line.mesh.position.set(x, this.ctx.terrain.sampleSurfaceY(x, z) + 1, z)
+    const travel = TRAVEL * t
+    const x = line.start.x + Math.sin(angle) * travel
+    const z = line.start.y + Math.cos(angle) * travel
+    line.mesh.position.set(x, this.ctx.terrain.sampleSurfaceY(x, z) + 0.85, z)
   }
 
   update(): void {

@@ -19,6 +19,7 @@ export interface ViewSettings {
   fogEnabled: boolean
   grassQuality: EnvQuality
   windStrength: number
+  windLinesEnabled: boolean
   shadowsEnabled: boolean
 }
 
@@ -35,6 +36,7 @@ export const DEFAULT_VIEW_SETTINGS: ViewSettings = {
   fogEnabled: true,
   grassQuality: 'high',
   windStrength: 0.5,
+  windLinesEnabled: true,
   shadowsEnabled: true,
 }
 
