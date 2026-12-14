@@ -1,0 +1,149 @@
+import * as THREE from 'three/webgpu'
+import type { Man } from '../man'
+import type { World } from '../world'
+import { ManDisplayLoco, type LocoState } from './manDisplayLoco'
+
+const FOOT_BONES = [
+  'mixamorigLeftToeBase',
+  'mixamorigRightToeBase',
+  'mixamorigLeftFoot',
+  'mixamorigRightFoot',
+] as const
+
+/**
+ * Sole owner of the man root transform (position / yaw).
+ * Call `beginFrame` after the sim tick, then run the animation mixer, then
+ * `endFrame` to pin hip root-motion and log feet vs terrain.
+ */
+export class ManController {
+  private readonly loco = new ManDisplayLoco()
+  private readonly feet = new THREE.Vector3()
+  private readonly hipsRest = new THREE.Vector3()
+  private readonly _footWorld = new THREE.Vector3()
+
+  private model: THREE.Object3D | null = null
+  private hips: THREE.Object3D | null = null
+  private grounded = false
+  private heightLogAcc = 0
+  private terrainY = 0
+  private yaw = Math.PI / 4
+  private readonly group: THREE.Group
+
+  constructor(group: THREE.Group) {
+    this.group = group
+  }
+
+  reset(seed: number): void {
+    this.loco.reset(seed)
+    this.grounded = false
+    this.heightLogAcc = 0
+  }
+
+  /** Bind the mounted GLB (or null for low-poly). Captures hips rest pose. */
+  setVisualRoot(model: THREE.Object3D | null): void {
+    this.model = model
+    this.hips = model?.getObjectByName('mixamorigHips') ?? null
+    if (this.hips) this.hipsRest.copy(this.hips.position)
+    this.grounded = false
+  }
+
+  get feetWorld(): THREE.Vector3 {
+    return this.feet
+  }
+
+  get displayTileX(): number {
+    return this.feet.x - 0.5
+  }
+
+  get displayTileY(): number {
+    return this.feet.z - 0.5
+  }
+
+  get yawRad(): number {
+    return this.yaw
+  }
+
+  /**
+   * Advance loco and write the root transform once.
+   * Must be the only code that sets `group.position` / `group.rotation`.
+   */
+  beginFrame(
+    man: Man,
+    world: World,
+    dt: number,
+    simSpeed: number,
+    scared: boolean,
+    sampleSurfaceY: (x: number, z: number) => number,
+  ): LocoState {
+    const loco = this.loco.update(man, world, dt, simSpeed, scared)
+    const wx = loco.x + 0.5
+    const wz = loco.y + 0.5
+    this.terrainY = sampleSurfaceY(wx, wz)
+    this.feet.set(wx, this.terrainY, wz)
+    this.yaw = loco.yaw
+
+    // ── single writer ──────────────────────────────────────────────
+    this.group.position.copy(this.feet)
+    this.group.rotation.set(0, this.yaw, 0)
+    // scale is owned at construction time only — never rewritten here
+    // ───────────────────────────────────────────────────────────────
+
+    return loco
+  }
+
+  /**
+   * After AnimationMixer.update: kill hip translation (root motion) and
+   * keep feet on the terrain sample.
+   */
+  endFrame(dt: number): void {
+    if (this.hips) {
+      // Disable hip translation from clips (Y especially — stops floating).
+      this.hips.position.copy(this.hipsRest)
+    }
+    if (!this.grounded) this.groundFeetOnce()
+    this.logFeetVsTerrain(dt)
+  }
+
+  /** Shift model local Y so the lowest foot bone sits on the group origin. */
+  private groundFeetOnce(): void {
+    if (!this.model || !this.group) return
+    this.group.updateMatrixWorld(true)
+    let minFoot = Infinity
+    for (const name of FOOT_BONES) {
+      const bone = this.model.getObjectByName(name)
+      if (!bone) continue
+      bone.getWorldPosition(this._footWorld)
+      minFoot = Math.min(minFoot, this._footWorld.y)
+    }
+    if (!Number.isFinite(minFoot)) {
+      this.grounded = true
+      return
+    }
+    const scaleY = Math.max(1e-6, this.group.scale.y)
+    // Want foot world Y == group.position.y (terrain).
+    this.model.position.y += (this.group.position.y - minFoot) / scaleY
+    this.grounded = true
+  }
+
+  private logFeetVsTerrain(dt: number): void {
+    this.heightLogAcc += dt
+    if (this.heightLogAcc < 1) return
+    this.heightLogAcc = 0
+    this.group.updateMatrixWorld(true)
+    let minFoot = this.group.position.y
+    if (this.model) {
+      let found = Infinity
+      for (const name of FOOT_BONES) {
+        const bone = this.model.getObjectByName(name)
+        if (!bone) continue
+        bone.getWorldPosition(this._footWorld)
+        found = Math.min(found, this._footWorld.y)
+      }
+      if (Number.isFinite(found)) minFoot = found
+    }
+    const dy = minFoot - this.terrainY
+    console.info(
+      `[render3d] feetY=${minFoot.toFixed(3)} terrainY=${this.terrainY.toFixed(3)} dy=${dy.toFixed(3)} (want |dy|<0.02)`,
+    )
+  }
+}

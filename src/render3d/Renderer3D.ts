@@ -3,11 +3,12 @@ import { color, mix, texture, uv } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TILE_METERS, WALK_SPEED_MPS } from '../iso';
 import type { Man } from '../man';
 import type { TileType, World } from '../world';
 import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS } from '../world';
 import { createRng } from '../worldgen';
+import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
+import { ManController } from './manController';
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
 function debugCollisionEnabled(): boolean {
@@ -34,14 +35,11 @@ import { Palette, PaletteHex } from './palette';
 import type { FittedWorldMesh } from './env/worldAssets';
 
 const MAX_MAN_SPEED = 8;
-/** Continuous visual walk — matches sim TILE_WALK_SECONDS at 1×. */
-const WALK_TILES_PER_SEC = WALK_SPEED_MPS / TILE_METERS;
-const RUN_TILES_PER_SEC = WALK_TILES_PER_SEC * 1.85;
 const SCARE_HOLD_SEC = 3.8;
 const SCARE_LIGHTNING_RADIUS = 14;
 const SCARE_FIRE_RADIUS = 7;
-const YAW_SMOOTH = 9;
-const LOCO_FADE = 0.38;
+/** Idle ↔ walk / walk ↔ idle cross-fade (seconds). */
+const LOCO_FADE = 0.2;
 /** Procedural rock geo bake count — must match `ROCK_VARIANT_COUNT` in world.ts. */
 const ROCK_GEO_SEED = 0x70c5;
 
@@ -54,6 +52,7 @@ const PROP_KINDS = ['stone', 'stump', 'burntStump', 'campfire'] as const;
 type PropKind = (typeof PROP_KINDS)[number];
 type ManAnimKey =
   | 'idle'
+  | 'look'
   | 'walk'
   | 'run'
   | 'drink'
@@ -207,7 +206,6 @@ export class Renderer3D {
   private world: World | null = null;
   private quality: EnvQuality;
   private viewRadius = 30;
-  private yaw = Math.PI / 4;
   private clipMode: 'none' | 'multi' = 'none';
   private animKey: ManAnimKey | null = null;
   private limbs: LowPolyLimbs | null = null;
@@ -217,13 +215,11 @@ export class Renderer3D {
   private mixer: THREE.AnimationMixer | null = null;
   private readonly manActions = new Map<ManAnimKey, THREE.AnimationAction>();
 
-  /** Continuous display position (tile space); follows sim tile waypoints. */
-  private readonly displayXZ = new THREE.Vector2();
+  /** Sole owner of manGroup position / yaw (Phase 3 loco + terrain feet). */
+  private readonly manCtrl: ManController;
   private displayReady = false;
-  /** Orthogonal tile destinations from beginMove — prevents corner-cutting. */
-  private readonly displayWaypoints: { x: number; y: number }[] = [];
-  private lastSimTileX = Number.NaN;
-  private lastSimTileY = Number.NaN;
+  /** Accumulator for once-per-second anim diagnostics while moving. */
+  private animLogAcc = 0;
   private scareUntil = 0;
   private readonly scareAt = new THREE.Vector2();
   private simSpeed = 1;
@@ -233,7 +229,6 @@ export class Renderer3D {
   private readonly debugSight = debugSightEnabled();
   private sightDebugKey = '';
 
-  private readonly manFeet = new THREE.Vector3();
   private readonly _dofFocus = new THREE.Vector3();
   private readonly prevFeet = new THREE.Vector3();
   private readonly manVel = new THREE.Vector3();
@@ -300,7 +295,9 @@ export class Renderer3D {
 
     this.buildPlaceholders();
 
+    // Scale once at construction — ManController never rewrites it.
     this.manGroup.scale.setScalar(1.3);
+    this.manCtrl = new ManController(this.manGroup);
     this.manOutline = new ManOutline(this.manGroup);
     this.mountLowPolyPerson();
 
@@ -569,6 +566,10 @@ export class Renderer3D {
 
   /** Init the GPU backend + environment, then load man.glb and prop GLBs. */
   async init(): Promise<void> {
+    // Phase 3 loco: prefer Vite-injected hash; fall back so an old dev server still logs.
+    const hash =
+      typeof __GIT_HASH__ !== 'undefined' ? __GIT_HASH__ : '8607f19-dirty+phase3';
+    console.info(`[render3d] boot git=${hash} (phase3 loco)`);
     await this.renderer.init();
     this.backendLabel = backendName(this.renderer);
     await this.env.init();
@@ -582,9 +583,7 @@ export class Renderer3D {
     this.world = world;
     this.hasPrevFeet = false;
     this.displayReady = false;
-    this.displayWaypoints.length = 0;
-    this.lastSimTileX = Number.NaN;
-    this.lastSimTileY = Number.NaN;
+    this.manCtrl.reset(world.seed);
     this.scareUntil = 0;
     this.cam.setWorldSize(world.size);
     this.cam.setFollow(true);
@@ -619,21 +618,32 @@ export class Renderer3D {
     void velHint;
 
     const scared = this.updateScare(man, world);
-    const locoSpeed = this.advanceDisplay(man, dt, scared);
-    const feet = this.env.sampleSurfaceY(this.displayXZ.x + 0.5, this.displayXZ.y + 0.5);
-    this.manFeet.set(this.displayXZ.x + 0.5, feet, this.displayXZ.y + 0.5);
-    this.manGroup.position.copy(this.manFeet);
-    this.manGroup.rotation.y = this.yaw;
-    this.applyManAnim(man, locoSpeed, scared);
+    // ManController is the only writer of manGroup.position / rotation.
+    const loco = this.manCtrl.beginFrame(
+      man,
+      world,
+      dt,
+      this.simSpeed,
+      scared,
+      (x, z) => this.env.sampleSurfaceY(x, z),
+    );
+    this.displayReady = true;
+    const locoSpeed = loco.groundSpeed;
+    const manFeet = this.manCtrl.feetWorld;
+
+    this.applyManAnim(man, locoSpeed, scared, loco.arrived);
     this.mixer?.update(dt);
+    // Pin hip translation after mixer so clips cannot lift him off the terrain.
+    this.manCtrl.endFrame(dt);
     this.animateLowPoly(locoSpeed > 0.05, dt);
+    this.maybeLogAnim(dt, locoSpeed);
 
     // Velocity from continuous display (tiles/sec → world xz).
     if (this.hasPrevFeet && dt > 1e-4) {
       this.rawVel.set(
-        (this.manFeet.x - this.prevFeet.x) / dt,
+        (manFeet.x - this.prevFeet.x) / dt,
         0,
-        (this.manFeet.z - this.prevFeet.z) / dt,
+        (manFeet.z - this.prevFeet.z) / dt,
       );
     } else {
       this.rawVel.set(0, 0, 0);
@@ -641,13 +651,13 @@ export class Renderer3D {
     const speed = this.rawVel.length();
     if (speed > MAX_MAN_SPEED) this.rawVel.multiplyScalar(MAX_MAN_SPEED / speed);
     this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, dt)));
-    this.prevFeet.copy(this.manFeet);
+    this.prevFeet.copy(manFeet);
     this.hasPrevFeet = true;
 
-    this.manShadow.position.set(this.manFeet.x, this.manFeet.y + 0.02, this.manFeet.z);
+    this.manShadow.position.set(manFeet.x, manFeet.y + 0.02, manFeet.z);
 
     // Camera first: Environment projects the man through it.
-    this.manFocus.set(this.manFeet.x, this.manFeet.y + 0.7, this.manFeet.z);
+    this.manFocus.set(manFeet.x, manFeet.y + 0.7, manFeet.z);
     this.cam.update(this.manFocus, dt);
     this.updateViewRadius();
     // Overview tweens cam.dofStrength; keep the post pass in sync.
@@ -656,7 +666,7 @@ export class Renderer3D {
     this._dofFocus.project(this.cam.camera);
     this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
 
-    this.env.sync(this.manFeet, this.manVel, this.cam.focus, dt, tilesDirty, extras);
+    this.env.sync(manFeet, this.manVel, this.cam.focus, dt, tilesDirty, extras);
 
     const cycles = this.env.ctx.dayCycles;
     if (cycles) this.amb.color.copy(cycles.lightColor);
@@ -1108,6 +1118,7 @@ export class Renderer3D {
 
     this.manGroup.add(person);
     this.limbs = { person, legL, legR, armL, armR };
+    this.manCtrl.setVisualRoot(person);
     this.manOutline.rebuild();
     this.mixer = null;
     this.manActions.clear();
@@ -1127,7 +1138,8 @@ export class Renderer3D {
     limbs.legR.rotation.x = -swing;
     limbs.armL.rotation.x = -swing * 0.8;
     limbs.armR.rotation.x = swing * 0.8;
-    limbs.person.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.045 * this.walkBlend;
+    // Never bob the root — ManController owns vertical placement.
+    limbs.person.position.y = 0;
   }
 
   /**
@@ -1144,7 +1156,12 @@ export class Renderer3D {
         const idleGltf = await parseGlb(idleRow.buf);
         const clips: Partial<Record<ManAnimKey, THREE.AnimationClip | null>> = {
           idle: pickManClip(idleGltf, idleRow.prefer),
+          // Optional look-around from the idle file when authored.
+          look: pickManClip(idleGltf, /look|search|scan|glance|idle_look/i),
         };
+        if (clips.look && clips.idle && clips.look.name === clips.idle.name) {
+          clips.look = null;
+        }
         for (const row of buffers) {
           if (row.key === 'idle' || !row.buf) continue;
           const gltf = await parseGlb(row.buf);
@@ -1206,6 +1223,7 @@ export class Renderer3D {
     });
 
     this.manGroup.add(model);
+    this.manCtrl.setVisualRoot(model);
     this.manOutline.rebuild();
 
     const idleSrc = clips.idle ?? null;
@@ -1243,8 +1261,12 @@ export class Renderer3D {
     idle.play();
     this.animKey = 'idle';
     this.clipMode = 'multi';
+    const clipNames = [...this.manActions.entries()].map(
+      ([key, action]) => `${key}=${action.getClip().name}`,
+    );
+    console.info(`[render3d] man clips: ${clipNames.join(', ')}`);
     console.info(
-      `[render3d] man clips: ${[...this.manActions.keys()].join(', ')}`,
+      `[render3d] man mixer root="${model.name || 'scene'}" actions=${this.manActions.size} walk=${this.manActions.has('walk')}`,
     );
   }
 
@@ -1256,75 +1278,10 @@ export class Renderer3D {
     this.animKey = null;
     this.clipMode = 'none';
     this.limbs = null;
+    this.manCtrl.setVisualRoot(null);
     for (const child of [...this.manGroup.children]) {
       child.removeFromParent();
     }
-  }
-
-  /**
-   * Follow sim tile waypoints in order (orthogonal segments only) so the mesh
-   * never cuts a corner through a trunk/rock when the sim is ahead.
-   * @returns display speed in tiles/sec
-   */
-  private advanceDisplay(man: Man, dt: number, scared: boolean): number {
-    if (!this.displayReady) {
-      const p = man.renderPos();
-      this.displayXZ.set(p.x, p.y);
-      this.lastSimTileX = man.x;
-      this.lastSimTileY = man.y;
-      this.displayReady = true;
-      return 0;
-    }
-
-    // Record each new sim destination as a waypoint along the walked path.
-    if (man.x !== this.lastSimTileX || man.y !== this.lastSimTileY) {
-      this.displayWaypoints.push({ x: man.x, y: man.y });
-      this.lastSimTileX = man.x;
-      this.lastSimTileY = man.y;
-    }
-
-    let targetX: number;
-    let targetY: number;
-    if (this.displayWaypoints.length > 0) {
-      const wp = this.displayWaypoints[0]!;
-      targetX = wp.x;
-      targetY = wp.y;
-    } else {
-      // Caught up: stick to the current tile lerp so mid-stride matches sim.
-      const p = man.renderPos();
-      targetX = p.x;
-      targetY = p.y;
-    }
-
-    const dx = targetX - this.displayXZ.x;
-    const dy = targetY - this.displayXZ.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 1e-4) {
-      this.displayXZ.set(targetX, targetY);
-      if (this.displayWaypoints.length > 0) this.displayWaypoints.shift();
-      return 0;
-    }
-
-    // Paused / 0× — freeze the visual mid-stride.
-    if (this.simSpeed <= 1e-6) return 0;
-
-    const sick = man.walkSpeedFactor;
-    const base = (scared ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC) * sick;
-    // Keep up with the sim clock; if we lag more than ~1.5 tiles, surge a bit.
-    const catchUp = dist > 1.5 ? Math.min(2.4, 1 + (dist - 1.5) * 0.55) : 1;
-    const tilesPerSec = base * this.simSpeed * catchUp;
-    const step = tilesPerSec * Math.max(0, dt);
-    if (step >= dist) {
-      this.displayXZ.set(targetX, targetY);
-      if (this.displayWaypoints.length > 0) this.displayWaypoints.shift();
-    } else {
-      this.displayXZ.x += (dx / dist) * step;
-      this.displayXZ.y += (dy / dist) * step;
-    }
-
-    const targetYaw = Math.atan2(dx, dy);
-    this.yaw = dampAngle(this.yaw, targetYaw, YAW_SMOOTH, dt);
-    return Math.min(tilesPerSec, dist / Math.max(dt, 1e-4));
   }
 
   /** Red ground squares for solid blockers when `?debugCollision=1`. */
@@ -1444,8 +1401,8 @@ export class Renderer3D {
   /** Lightning nearby or burning trees close by → brief run. */
   private updateScare(man: Man, world: World): boolean {
     const now = performance.now() / 1000;
-    const mx = this.displayReady ? this.displayXZ.x : man.x;
-    const my = this.displayReady ? this.displayXZ.y : man.y;
+    const mx = this.displayReady ? this.manCtrl.displayTileX : man.x;
+    const my = this.displayReady ? this.manCtrl.displayTileY : man.y;
 
     if (now < this.scareUntil) {
       const d = Math.hypot(mx - this.scareAt.x, my - this.scareAt.y);
@@ -1466,56 +1423,98 @@ export class Renderer3D {
   }
 
   /**
-   * Map sim action → clip. Locomotion (walk / scare-run) wins while moving;
-   * stationary poses use drink / eat / sleep / pick; death plays once.
+   * Map sim action → clip. Locomotion wins while the display is moving;
+   * on arrival fade to idle (or occasional look-around idle if present).
    */
-  private applyManAnim(man: Man, locoSpeed: number, scared: boolean): void {
+  private applyManAnim(
+    man: Man,
+    locoSpeed: number,
+    scared: boolean,
+    arrived: boolean,
+  ): void {
     if (this.clipMode !== 'multi' || !this.mixer || !this.manActions.has('idle')) return;
 
-    const key = this.resolveManAnimKey(man, locoSpeed, scared);
+    const key = this.resolveManAnimKey(man, locoSpeed, scared, arrived);
     const next = this.manActions.get(key) ?? this.manActions.get('idle');
     if (!next) return;
 
     if (key === 'die') {
       this.mixer.timeScale = 1;
     } else if (LOCO_KEYS.has(key)) {
+      // Sync clip rate to ground speed so feet don't slide (strip simSpeed —
+      // locoSpeed already includes it; clip is authored at 1× walk).
       const expected = key === 'run' ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC;
       const paced =
         locoSpeed > 0.04
           ? locoSpeed / Math.max(expected * Math.max(this.simSpeed, 0.05), 1e-3)
           : 0.85;
-      this.mixer.timeScale = THREE.MathUtils.clamp(paced, 0.7, 1.45);
+      this.mixer.timeScale = THREE.MathUtils.clamp(paced, 0.65, 1.5);
     } else {
       this.mixer.timeScale = 1;
     }
 
-    if (key === this.animKey) return;
+    if (key === this.animKey) {
+      // Keep the active loco action enabled even if a fade left weight low.
+      if (LOCO_KEYS.has(key) && next.getEffectiveWeight() < 0.5) {
+        next.enabled = true;
+        next.setEffectiveWeight(1);
+        if (!next.isRunning()) next.play();
+      }
+      return;
+    }
     const prevKey = this.animKey;
+    const prev = prevKey ? this.manActions.get(prevKey) : undefined;
     this.animKey = key;
 
-    for (const action of this.manActions.values()) {
-      if (action === next) continue;
-      action.fadeOut(LOCO_FADE);
-    }
     next.enabled = true;
-    const softLoco =
-      prevKey !== null && LOCO_KEYS.has(prevKey) && LOCO_KEYS.has(key);
-    if (softLoco) {
-      next.setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
+    if (prev && prev !== next) {
+      next.reset().setEffectiveWeight(1).play();
+      prev.crossFadeTo(next, LOCO_FADE, false);
     } else {
+      for (const action of this.manActions.values()) {
+        if (action === next) continue;
+        action.fadeOut(LOCO_FADE);
+      }
       next.reset().setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
     }
+  }
+
+  /** Once per second while moving: clip names, active action, weight. */
+  private maybeLogAnim(dt: number, locoSpeed: number): void {
+    if (locoSpeed <= 0.04) {
+      this.animLogAcc = 0;
+      return;
+    }
+    this.animLogAcc += dt;
+    if (this.animLogAcc < 1) return;
+    this.animLogAcc = 0;
+    const key = this.animKey ?? 'none';
+    const action = this.animKey ? this.manActions.get(this.animKey) : undefined;
+    const weight = action ? action.getEffectiveWeight() : 0;
+    const running = action?.isRunning() ?? false;
+    const clip = action?.getClip().name ?? '-';
+    const keys = [...this.manActions.keys()].join(',');
+    console.info(
+      `[render3d] anim moving: active=${key} clip="${clip}" weight=${weight.toFixed(2)} running=${running} timeScale=${(this.mixer?.timeScale ?? 0).toFixed(2)} loco=${locoSpeed.toFixed(2)} clips=[${keys}]`,
+    );
   }
 
   private resolveManAnimKey(
     man: Man,
     locoSpeed: number,
     scared: boolean,
+    arrived: boolean,
   ): ManAnimKey {
     if (!man.alive || man.action === 'dead') {
       return this.manActions.has('die') ? 'die' : 'idle';
     }
-    if (locoSpeed > 0.04 || man.moving) {
+    // Hysteresis: once walking, keep the walk clip until we truly stop so the
+    // 0.2s crossfade isn't cancelled by a one-frame speed lull.
+    const wasLoco = this.animKey !== null && LOCO_KEYS.has(this.animKey);
+    const wantLoco =
+      !arrived &&
+      (locoSpeed > (wasLoco ? 0.02 : 0.04) || man.moving || man.action === 'walk');
+    if (wantLoco) {
       if (scared && this.manActions.has('run')) return 'run';
       if (this.manActions.has('walk')) return 'walk';
       if (this.manActions.has('run')) return 'run';
@@ -1536,8 +1535,18 @@ export class Renderer3D {
       case 'craft':
         return this.manActions.has('pick') ? 'pick' : 'idle';
       default:
-        return 'idle';
+        return this.pickIdleVariant(man);
     }
+  }
+
+  /** Prefer a look-around idle clip when the pack has one (seeded rare use). */
+  private pickIdleVariant(man: Man): ManAnimKey {
+    if (!this.manActions.has('look')) return 'idle';
+    // ~18% of idle stands use look-around; stable per tile so it isn't noisy.
+    let h =
+      (Math.imul(man.x + 3, 0x27d4eb2d) ^ Math.imul(man.y + 7, 0x165667b1)) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) >>> 0;
+    return (h >>> 0) / 4294967296 < 0.18 ? 'look' : 'idle';
   }
 
   /** Textured (or tinted) MeshDefaultMaterial for a world_assets mesh. */
@@ -1770,13 +1779,6 @@ function fitGrounded(geo: THREE.BufferGeometry, targetHeight: number): THREE.Buf
   return geo;
 }
 
-function dampAngle(current: number, target: number, lambda: number, dt: number): number {
-  let diff = target - current;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return current + diff * (1 - Math.exp(-lambda * Math.max(0, dt)));
-}
-
 function pickManClip(gltf: GLTF, prefer: RegExp): THREE.AnimationClip | null {
   return gltf.animations.find((clip) => prefer.test(clip.name)) ?? gltf.animations[0] ?? null;
 }
@@ -1799,13 +1801,16 @@ function disposeObjectTree(root: THREE.Object3D): void {
   });
 }
 
-/** Root / container nodes whose translation tracks would slide the whole model. */
+/** Root / hips nodes whose translation tracks would slide the whole model. */
 function rootMotionLocks(model: THREE.Object3D): Set<string> {
   const locked = new Set<string>();
   if (model.name) locked.add(model.name);
-  for (const child of model.children) {
-    if (child.name) locked.add(child.name);
-  }
+  model.traverse((obj) => {
+    if (!obj.name) return;
+    // Scene direct children (Armature) + Mixamo hips (sanitized mixamorigHips).
+    if (obj.parent === model) locked.add(obj.name);
+    if (/hips$/i.test(obj.name) || /^armature$/i.test(obj.name)) locked.add(obj.name);
+  });
   return locked;
 }
 
@@ -1826,6 +1831,10 @@ function fitManHeight(model: THREE.Object3D, targetHeight: number): void {
   );
 }
 
+/**
+ * Drop translation on locked roots/hips so the clip cannot lift or slide the
+ * man; ManController also re-pins hips after every mixer update.
+ */
 function inplaceClip(clip: THREE.AnimationClip, locked: Set<string>): THREE.AnimationClip {
   const tracks = clip.tracks.filter((track) => {
     if (!track.name.endsWith('.position')) return true;
