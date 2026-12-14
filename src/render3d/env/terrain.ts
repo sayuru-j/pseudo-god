@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { Fn, color, mix, smoothstep, step, texture, uniform, vec2 } from 'three/tsl'
+import { Fn, color, float, mix, smoothstep, step, texture, uniform, vec2 } from 'three/tsl'
 import type { TileType, World } from '../../world'
 import { createRng } from '../../worldgen'
 import { Palette } from '../palette'
@@ -120,10 +120,8 @@ function bareGroundMask(world: World, x: number, y: number, type: TileType): num
   // Inland bare: soft edges, sparse (~10–15% after beach boost).
   let bare = soft > 0.72 ? (soft - 0.72) / 0.28 : 0
   bare = bare * bare * (3 - 2 * bare)
-  if (adjacentToWater(world, x, y)) {
-    // Beach / shore strip leans orange.
-    bare = Math.min(1, Math.max(bare, 0.55 + n1 * 0.25))
-  }
+  // Beach colour comes from the continuous height band in groundColorNode —
+  // do not force an orange dirt halo around every water neighbour.
   if (type === 'stump' || type === 'burningTree') {
     bare = Math.min(1, Math.max(bare, 0.35))
   }
@@ -173,9 +171,13 @@ function grassDensity(
   type: TileType,
   spawnX: number,
   spawnY: number,
+  /** Continuous surface height at the tile centre; sand band kills grass. */
+  surfaceY?: number,
 ): number {
   if (!isGrassBiomeTile(type)) return 0
   if (type === 'sand' || type === 'sea' || type === 'freshwater' || type === 'stone') return 0
+  // No grass on the beach band (sea level .. +0.35 m).
+  if (surfaceY !== undefined && surfaceY < SEA_LEVEL + 0.35) return 0
   const spawnDist = Math.hypot(x + 0.5 - (spawnX + 0.5), y + 0.5 - (spawnY + 0.5))
   if (spawnDist < 0.5) return 0
   const propClear = propExclusion(world, x, y)
@@ -335,14 +337,20 @@ export class IslandTerrain {
     const sandWet = uniform(color(Palette.sandWet))
     const rock = uniform(color(ROCK_HEX))
     const rockShaded = uniform(color(Palette.rockShaded))
+    const grassSolid = uniform(color(GRASS_HEX))
     this.groundColorNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
       const weights = texture(this.biomeTexture, worldPositionToUv(position))
       const data = texture(this.dataTexture, worldPositionToUv(position))
       const perlin = this.ctx.noises.perlin
+      const elev = this.elevationNode(position)
+      const aboveSea = elev.sub(this.surfaceLevel)
+
       // Soft noise variation on bare orange only — meadow stays yellow-green.
       const noiseLarge = texture(perlin, position.mul(0.028)).r
       const noiseFine = texture(perlin, position.mul(0.09).add(vec2(0.41, 0.17))).r
       const dirtNoise = smoothstep(0.25, 0.75, noiseLarge.mul(0.7).add(noiseFine.mul(0.3)))
+      // Noise-dithered beach blend so sand→dirt→grass edges are not a hard ring.
+      const dither = noiseFine.sub(0.5).mul(0.08)
 
       // Soft edges on biome blend (no hard blobs).
       const grassW = smoothstep(0.08, 0.78, weights.x)
@@ -371,7 +379,24 @@ export class IslandTerrain {
         .div(sum.max(0.0001))
       // Prefer grass colour wherever meadow weight or density is present.
       const meadow = grassW.max(smoothstep(0.2, 0.65, data.g))
-      return mix(mix(grass, blended, step(0.02, sum)), grass, meadow.mul(0.85))
+      let land = mix(mix(grass, blended, step(0.02, sum)), grass, meadow.mul(0.85)).toVar()
+
+      // Height-based beach: sea..+0.25 m = sand #ebd1a3 → orange #ffa94e → grass #b8b62e over ~0.5 m.
+      // No emissive halo — plain albedo only.
+      const sandBand = float(1).sub(smoothstep(0.18, 0.28, aboveSea.add(dither)))
+      const dirtBand = smoothstep(0.2, 0.32, aboveSea.add(dither)).mul(
+        float(1).sub(smoothstep(0.45, 0.72, aboveSea.add(dither))),
+      )
+      const beach = sandBand.max(dirtBand)
+      const beachCol = mix(sand, dirt, smoothstep(0.12, 0.32, aboveSea.add(dither)))
+      const beachToGrass = mix(beachCol, grassSolid, smoothstep(0.35, 0.75, aboveSea.add(dither)))
+      land.assign(mix(land, beachToGrass, beach.mul(float(1).sub(rockW))))
+
+      // Underwater / pond bed: wet sand, not milky rock/dirt.
+      const under = float(1).sub(smoothstep(-0.02, 0.04, aboveSea))
+      land.assign(mix(land, sandWet, under.mul(float(1).sub(rockW.mul(0.35)))))
+
+      return land
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
   }
 
@@ -692,7 +717,7 @@ export class IslandTerrain {
         const elevation = this.sampleSurfaceY(x + 0.5, y + 0.5)
         data[i4] = Math.round(Math.min(1, Math.max(0, elevation / ELEVATION_RANGE)) * 255)
         data[i4 + 1] = Math.round(
-          grassDensity(world, x, y, type, spawn.x, spawn.y) * 255,
+          grassDensity(world, x, y, type, spawn.x, spawn.y, elevation) * 255,
         )
 
         const depth = Math.min(1, Math.max(0, (SEA_LEVEL - elevation) / DEEP_METRES))
@@ -712,7 +737,7 @@ export class IslandTerrain {
         // Inland remapped sand still gets meadow grass density.
         if (biomeType === 'grass' && type === 'sand') {
           data[i4 + 1] = Math.round(
-            grassDensity(world, x, y, 'grass', spawn.x, spawn.y) * 255,
+            grassDensity(world, x, y, 'grass', spawn.x, spawn.y, elevation) * 255,
           )
         }
       }

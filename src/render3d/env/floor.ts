@@ -18,7 +18,8 @@ export class Floor {
   readonly slabTextureFrequency = uniform(0.175)
   readonly slabNoiseFrequency = uniform(0.03)
   readonly strength = uniform(1)
-  readonly slabHighColor = uniform(color(Palette.rock))
+  // Folio Floor.js slab colours (warm sand / terracotta), not rock grey.
+  readonly slabHighColor = uniform(color(Palette.groundWarm))
   readonly slabLowColor = uniform(color(Palette.rockShaded))
 
   readonly slabTexture: THREE.Texture | null
