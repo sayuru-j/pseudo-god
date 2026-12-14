@@ -1,0 +1,49 @@
+{
+  "$schema": "./.claude/skills/pixelbolt-pixel-art/pixelbolt.build.schema.json",
+  "entries": [
+    {
+      "name": "man",
+      "file": "art/recipes/man.json",
+      "outputs": [
+        {
+          "sheet": "public/sprites",
+          "filename": "man.png",
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "name": "tiles",
+      "file": "art/recipes/tiles.json",
+      "outputs": [
+        {
+          "sheet": "public/sprites",
+          "filename": "tiles.png",
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "name": "props",
+      "file": "art/recipes/props.json",
+      "outputs": [
+        {
+          "sheet": "public/sprites",
+          "filename": "props.png",
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "name": "icons",
+      "file": "art/recipes/icons.json",
+      "outputs": [
+        {
+          "sheet": "public/sprites",
+          "filename": "icons.png",
+          "scale": 1
+        }
+      ]
+    }
+  ]
+}

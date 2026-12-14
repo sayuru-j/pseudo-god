@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "icons",
+  "width": 16,
+  "height": 16,
+  "palette": { "$ref": "../palette-earthy.json" },
+  "frames": [
+    {
+      "name": "stick",
+      "ops": [
+        { "op": "line", "x": 3, "y": 13, "x2": 12, "y2": 3, "color": "b" },
+        { "op": "line", "x": 4, "y": 13, "x2": 13, "y2": 3, "color": "B" },
+        { "op": "pixel", "x": 12, "y": 3, "color": "n" }
+      ]
+    },
+    {
+      "name": "sharp-stone",
+      "ops": [
+        {
+          "op": "polygon",
+          "points": [
+            [8, 2],
+            [13, 10],
+            [8, 14],
+            [3, 10]
+          ],
+          "color": "S",
+          "filled": true
+        },
+        { "op": "line", "x": 8, "y": 2, "x2": 13, "y2": 10, "color": "x" },
+        { "op": "pixel", "x": 7, "y": 6, "color": "i" }
+      ]
+    },
+    {
+      "name": "axe",
+      "ops": [
+        { "op": "line", "x": 5, "y": 14, "x2": 10, "y2": 3, "color": "b" },
+        { "op": "line", "x": 6, "y": 14, "x2": 11, "y2": 3, "color": "B" },
+        {
+          "op": "polygon",
+          "points": [
+            [9, 2],
+            [14, 5],
+            [12, 8],
+            [8, 5]
+          ],
+          "color": "S",
+          "filled": true
+        },
+        { "op": "line", "x": 9, "y": 2, "x2": 14, "y2": 5, "color": "x" }
+      ]
+    }
+  ],
+  "animations": {},
+  "sheet": { "columns": 3 }
+}

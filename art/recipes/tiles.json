@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "name": "tiles",
+  "width": 64,
+  "height": 32,
+  "palette": { "$ref": "../palette-earthy.json" },
+  "ramps": [
+    ["g", "G", "l", "L"],
+    ["k", "b", "B", "n", "Y"],
+    ["v", "w", "W"],
+    ["x", "s", "S"]
+  ],
+  "frames": [
+    {
+      "name": "grass_0",
+      "duration": 1000,
+      "ops": [
+        {
+          "op": "polygon",
+          "points": [
+            [32, 0],
+            [64, 16],
+            [32, 32],
+            [0, 16]
+          ],
+          "color": "G",
+          "filled": true
+        },
+        { "op": "pixel", "x": 28, "y": 12, "color": "l" },
+        { "op": "pixel", "x": 36, "y": 14, "color": "l" },
+        { "op": "pixel", "x": 32, "y": 18, "color": "g" },
+        { "op": "pixel", "x": 24, "y": 16, "color": "g" }
+      ]
+    },
+    {
+      "name": "grass_1",
+      "duration": 1000,
+      "from": "grass_0",
+      "ops": [
+        { "op": "pixel", "x": 30, "y": 10, "color": "L" },
+        { "op": "pixel", "x": 40, "y": 16, "color": "l" },
+        { "op": "pixel", "x": 22, "y": 18, "color": "l" },
+        { "op": "pixel", "x": 34, "y": 20, "color": "g" }
+      ]
+    },
+    {
+      "name": "grass_2",
+      "duration": 1000,
+      "from": "grass_0",
+      "ops": [
+        { "op": "pixel", "x": 26, "y": 14, "color": "L" },
+        { "op": "pixel", "x": 38, "y": 12, "color": "l" },
+        { "op": "pixel", "x": 20, "y": 16, "color": "g" },
+        { "op": "pixel", "x": 42, "y": 18, "color": "g" },
+        { "op": "pixel", "x": 32, "y": 22, "color": "l" }
+      ]
+    },
+    {
+      "name": "sand",
+      "duration": 1000,
+      "ops": [
+        {
+          "op": "polygon",
+          "points": [
+            [32, 0],
+            [64, 16],
+            [32, 32],
+            [0, 16]
+          ],
+          "color": "Y",
+          "filled": true
+        },
+        { "op": "pixel", "x": 28, "y": 14, "color": "n" },
+        { "op": "pixel", "x": 36, "y": 18, "color": "n" },
+        { "op": "pixel", "x": 32, "y": 12, "color": "i" },
+        { "op": "pixel", "x": 24, "y": 18, "color": "n" }
+      ]
+    },
+    {
+      "name": "sea_0",
+      "duration": 600,
+      "ops": [
+        {
+          "op": "polygon",
+          "points": [
+            [32, 0],
+            [64, 16],
+            [32, 32],
+            [0, 16]
+          ],
+          "color": "v",
+          "filled": true
+        },
+        { "op": "pixel", "x": 30, "y": 14, "color": "w" },
+        { "op": "pixel", "x": 38, "y": 16, "color": "w" }
+      ]
+    },
+    {
+      "name": "sea_1",
+      "duration": 600,
+      "from": "sea_0",
+      "ops": [
+        { "op": "replace", "from": "w", "to": "v" },
+        { "op": "pixel", "x": 26, "y": 16, "color": "w" },
+        { "op": "pixel", "x": 34, "y": 12, "color": "w" },
+        { "op": "pixel", "x": 40, "y": 18, "color": "W" }
+      ]
+    },
+    {
+      "name": "freshwater_0",
+      "duration": 600,
+      "ops": [
+        {
+          "op": "polygon",
+          "points": [
+            [32, 0],
+            [64, 16],
+            [32, 32],
+            [0, 16]
+          ],
+          "color": "w",
+          "filled": true
+        },
+        { "op": "pixel", "x": 30, "y": 14, "color": "W" },
+        { "op": "pixel", "x": 36, "y": 18, "color": "W" }
+      ]
+    },
+    {
+      "name": "freshwater_1",
+      "duration": 600,
+      "from": "freshwater_0",
+      "ops": [
+        { "op": "replace", "from": "W", "to": "w" },
+        { "op": "pixel", "x": 28, "y": 16, "color": "W" },
+        { "op": "pixel", "x": 38, "y": 14, "color": "W" },
+        { "op": "pixel", "x": 32, "y": 20, "color": "i" }
+      ]
+    }
+  ],
+  "animations": {
+    "sea": { "frames": ["sea_0", "sea_1"], "loop": true },
+    "freshwater": { "frames": ["freshwater_0", "freshwater_1"], "loop": true }
+  },
+  "sheet": { "columns": 4 }
+}

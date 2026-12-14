@@ -1,6 +1,7 @@
-import { Application, Container, Graphics, Text } from 'pixi.js';
+import { Application, Container, Text } from 'pixi.js';
 import { Brain, type FloatingText } from './brain';
 import { createCameraController, setupCameraControls } from './camera';
+import { ManActor, PropLayer } from './entities';
 import {
   formatGameClock,
   GAME_MINUTE_HOURS,
@@ -13,6 +14,7 @@ import {
 } from './iso';
 import { Man } from './man';
 import { Minimap } from './minimap';
+import { loadAllSprites } from './sprites';
 import { ChunkedTileMap } from './tilesRender';
 import { Ui } from './ui';
 import {
@@ -59,24 +61,29 @@ async function boot(): Promise<void> {
   const sim: Sim = createSim(initialSeed);
   writeSeedToUrl(sim.seed);
 
+  await loadAllSprites();
+
   const pixi = new Application();
   await pixi.init({
     // Match sea so any gap beyond the fringe still reads as ocean.
     background: TILE_COLORS.sea,
     resizeTo: canvasHost,
-    antialias: true,
+    antialias: false,
   });
   canvasHost.appendChild(pixi.canvas);
 
   const worldLayer = new Container();
   const tileMap = new ChunkedTileMap();
   const entityLayer = new Container();
+  entityLayer.sortableChildren = true;
   const floatLayer = new Container();
+  // Props + man share one sortable layer so iso depth works.
   worldLayer.addChild(tileMap.root, entityLayer, floatLayer);
   pixi.stage.addChild(worldLayer);
 
-  const manGfx = drawMan();
-  entityLayer.addChild(manGfx);
+  const props = new PropLayer(entityLayer);
+  const manActor = new ManActor();
+  entityLayer.addChild(manActor.root);
   const floats: ActiveFloat[] = [];
   const minimap = new Minimap(appRoot);
   let ui!: Ui;
@@ -123,6 +130,7 @@ async function boot(): Promise<void> {
   const refreshTiles = (dirtyAroundMan: boolean): void => {
     if (dirtyAroundMan) {
       tileMap.markDirtyAround(sim.man.x, sim.man.y, 2);
+      props.refreshAround(sim.man.x, sim.man.y, 2);
     }
     tileMap.redrawDirty();
   };
@@ -135,10 +143,11 @@ async function boot(): Promise<void> {
     ui.clearLog();
     clearFloats(floats, floatLayer);
     tileMap.rebuild(sim.world);
+    props.rebuild(sim.world);
     revealStart(sim, ui);
     tileMap.markAllDirty();
     tileMap.redrawDirty();
-    updateManSprite(manGfx, sim.man);
+    manActor.update(sim.man);
     worldLayer.scale.set(
       Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
     );
@@ -153,10 +162,11 @@ async function boot(): Promise<void> {
   }
 
   tileMap.rebuild(sim.world);
+  props.rebuild(sim.world);
   revealStart(sim, ui);
   tileMap.markAllDirty();
   tileMap.redrawDirty();
-  updateManSprite(manGfx, sim.man);
+  manActor.update(sim.man);
   cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
   tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
   minimap.draw(sim.world, sim.man);
@@ -190,13 +200,13 @@ async function boot(): Promise<void> {
         sim.diedLogged = true;
         ui.logMessage(clock(), deathMessage(sim));
       }
-      updateManSprite(manGfx, sim.man);
+      manActor.update(sim.man);
       pushHud(ui, sim, clock());
       return;
     }
 
     if (paused || speed === 0) {
-      updateManSprite(manGfx, sim.man);
+      manActor.update(sim.man);
       pushHud(ui, sim, clock());
       return;
     }
@@ -218,7 +228,7 @@ async function boot(): Promise<void> {
     }
 
     if (tilesDirty) refreshTiles(true);
-    updateManSprite(manGfx, sim.man);
+    manActor.update(sim.man);
     pushHud(ui, sim, clock());
   });
 }
@@ -425,32 +435,6 @@ function clearFloats(floats: ActiveFloat[], layer: Container): void {
     f.text.destroy();
   }
   floats.length = 0;
-}
-
-function drawMan(): Graphics {
-  const g = new Graphics();
-  g.roundRect(-6, -18, 12, 16, 3).fill({ color: 0xc45c26 });
-  g.circle(0, -24, 6).fill({ color: 0xe8b89a });
-  g.circle(-2, -25, 1.2).fill({ color: 0x222222 });
-  g.circle(2, -25, 1.2).fill({ color: 0x222222 });
-  return g;
-}
-
-function updateManSprite(gfx: Graphics, man: Man): void {
-  const p = man.renderPos();
-  const s = gridToScreen(p.x, p.y);
-  gfx.x = s.x;
-  gfx.y = s.y;
-  gfx.zIndex = Math.floor(p.x + p.y);
-  gfx.alpha = man.alive ? 1 : 0.4;
-  gfx.rotation = man.action === 'sleep' ? 0.45 : 0;
-  if (!man.alive) gfx.tint = 0xffffff;
-  else if (man.isSick) gfx.tint = 0x3dcc6a; // green while sick
-  else if (man.action === 'drink') gfx.tint = 0x88ccff;
-  else if (man.action === 'eat') gfx.tint = 0xb8e986;
-  else if (man.action === 'craft') gfx.tint = 0xffd27a;
-  else if (man.action === 'gather') gfx.tint = 0xd4c4a8;
-  else gfx.tint = 0xffffff;
 }
 
 function setupHoverLabels(

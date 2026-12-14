@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "art": "npx -y pixelbolt@0.24.0 build",
+    "art:force": "npx -y pixelbolt@0.24.0 build --force"
   },
   "devDependencies": {
     "typescript": "~7.0.2",

@@ -1,0 +1,2501 @@
+{
+  "version": 1,
+  "name": "man",
+  "width": 32,
+  "height": 48,
+  "palette": {
+    "x": "#2a1f18",
+    "s": "#6e6e6e",
+    "h": "#e8b89a",
+    "t": "#c45c26",
+    "b": "#3d2a1f"
+  },
+  "anchor": [
+    16,
+    31
+  ],
+  "symbols": {
+    "down-boot-a": [
+      "xxxx",
+      "xbbx",
+      "xhhx"
+    ],
+    "down-boot-b": [
+      "xxxx",
+      "xbbx",
+      "xhhx"
+    ],
+    "down-body": [
+      "....xxxx....",
+      "..xxxxxxxx..",
+      ".xxxxhhxxxx.",
+      "xxxshhhhsxxx",
+      "xxbshhhhsbxx",
+      "xxssssssssxx",
+      "xxssxsxsxsxx",
+      "xxssxsxsxsxx",
+      "xxssssssssxx",
+      "..hxxxxxxh..",
+      "..hshhhhsh..",
+      "..sshbbhss..",
+      "..xttttttx.."
+    ],
+    "down-arm-a": [
+      "..xx",
+      ".xxh",
+      "xxxh",
+      "xxbb",
+      "xxbb",
+      "xxxx",
+      ".xxx"
+    ],
+    "down-arm-b": [
+      "xx..",
+      "hxx.",
+      "hxxx",
+      "bbxx",
+      "bbxx",
+      "xxxx",
+      "xxx."
+    ],
+    "up-boot-a": [
+      "xbbx",
+      "xbbx",
+      "xxxx",
+      "xbbx",
+      "xssx"
+    ],
+    "up-boot-b": [
+      "xbbx",
+      "xbbx",
+      "xxxx",
+      "xbbx",
+      "xssx"
+    ],
+    "up-body": [
+      "....xxxx....",
+      "..xxxxxxxx..",
+      ".xxxxhhxxxx.",
+      "xxxshhhhsxxx",
+      "xxbshhhhsbxx",
+      "xxssshhsssxx",
+      "xxbssssssbxx",
+      "xxbbssssbbxx",
+      "xxbbbbbbbbxx",
+      "..hxssssxh..",
+      "..hssssssh..",
+      "..ssbtbbss..",
+      "..xttttttx.."
+    ],
+    "up-arm-a": [
+      "..xx",
+      ".xxh",
+      "xxxh",
+      "xxbb",
+      "xxbb",
+      "xxxx",
+      ".xxx"
+    ],
+    "up-arm-b": [
+      "xx..",
+      "hxx.",
+      "hxxx",
+      "bbxx",
+      "bbxx",
+      "xxxx",
+      "xxx."
+    ],
+    "right-arm-a": [
+      ".xxx.",
+      "xsssx",
+      "xbbsx",
+      "xbbbx",
+      "xbbbx",
+      ".xxx."
+    ],
+    "right-boot-a": [
+      ".xxx.",
+      "xbbx.",
+      ".xbx.",
+      ".xssx",
+      ".xxxx"
+    ],
+    "right-boot-b": [
+      ".xxx.",
+      "xbbx.",
+      "xssx.",
+      "xshhx",
+      "..xxx"
+    ],
+    "right-body": [
+      "..xxxxx.....",
+      ".xxxxxxx....",
+      "xxxshhhxx...",
+      "xxbshhhhsx..",
+      "xxbssssssxx.",
+      "xxbssshhhhxx",
+      "xxbbsssxsxsx",
+      ".xbbsssxsxsx",
+      ".xxbbssssxx.",
+      "..xxssbbxx..",
+      "..xbshhssx..",
+      "..xbssbbbx..",
+      "..xxttttxx..",
+      "...xxxxxx..."
+    ],
+    "right-arm-b": [
+      ".xxx.",
+      "xhhhx",
+      "xsshx",
+      "xbbbx",
+      "xsssx",
+      ".xxx."
+    ]
+  },
+  "frames": [
+    {
+      "name": "stand-down",
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stand-up",
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stand-right",
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 16,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 14,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 14,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 13,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stand-left",
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 11,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 13,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 13,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 16,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 14,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-1",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 29
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 25
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-2",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 29
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-3",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-4",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-5",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 29
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-6",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 29
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-7",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-down-8",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-a",
+              "x": 12,
+              "y": 28
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-boot-b",
+              "x": 16,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "down-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-1",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-2",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-3",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-4",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-5",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 25
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-6",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-7",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-up-8",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-a",
+              "x": 12,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-boot-b",
+              "x": 16,
+              "y": 27
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-body",
+              "x": 10,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-a",
+              "x": 8,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "up-arm-b",
+              "x": 20,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-1",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 14,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 17,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 11,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 15,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-2",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 15,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 12,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 14,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-3",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 16,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 14,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 14,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 13,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-4",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 17,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 16,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 12,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-5",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 18,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 11,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 17,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 11,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-6",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 17,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 12,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 16,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 12,
+              "y": 24
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-7",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 16,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 14,
+              "y": 24
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 14,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 13,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-right-8",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 15,
+              "y": 23
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 16,
+              "y": 25
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 12,
+              "y": 26
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 11,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 14,
+              "y": 23
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-1",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 13,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 10,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 16,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 16,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 12,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-2",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 12,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 11,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 15,
+              "y": 25,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 16,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 13,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-3",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 11,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 13,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 13,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 15,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 14,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-4",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 10,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 15,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 11,
+              "y": 25,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 15,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 15,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-5",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 9,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 16,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 10,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 16,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 16,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-6",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 10,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 15,
+              "y": 25,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 11,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 16,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 15,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-7",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 11,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 13,
+              "y": 24,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 13,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 15,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 14,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "walk-left-8",
+      "duration": 110,
+      "layers": [
+        {
+          "name": "arm-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-a",
+              "x": 12,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-a",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-a",
+              "x": 11,
+              "y": 25,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "boot-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-boot-b",
+              "x": 15,
+              "y": 26,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "body",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-body",
+              "x": 9,
+              "y": 15,
+              "flipX": true
+            }
+          ]
+        },
+        {
+          "name": "arm-b",
+          "ops": [
+            {
+              "op": "stamp",
+              "symbol": "right-arm-b",
+              "x": 13,
+              "y": 23,
+              "flipX": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "animations": {
+    "stand-down": {
+      "frames": [
+        "stand-down"
+      ]
+    },
+    "stand-up": {
+      "frames": [
+        "stand-up"
+      ]
+    },
+    "stand-right": {
+      "frames": [
+        "stand-right"
+      ]
+    },
+    "stand-left": {
+      "frames": [
+        "stand-left"
+      ]
+    },
+    "walk-down": {
+      "frames": [
+        "walk-down-1",
+        "walk-down-3",
+        "walk-down-5",
+        "walk-down-7"
+      ],
+      "loop": true
+    },
+    "walk-up": {
+      "frames": [
+        "walk-up-1",
+        "walk-up-3",
+        "walk-up-5",
+        "walk-up-7"
+      ],
+      "loop": true
+    },
+    "walk-right": {
+      "frames": [
+        "walk-right-1",
+        "walk-right-3",
+        "walk-right-5",
+        "walk-right-7"
+      ],
+      "loop": true
+    },
+    "walk-left": {
+      "frames": [
+        "walk-left-1",
+        "walk-left-3",
+        "walk-left-5",
+        "walk-left-7"
+      ],
+      "loop": true
+    },
+    "idle-down": {
+      "frames": [
+        "stand-down",
+        "stand-down"
+      ],
+      "loop": true
+    },
+    "idle-up": {
+      "frames": [
+        "stand-up",
+        "stand-up"
+      ],
+      "loop": true
+    },
+    "idle-right": {
+      "frames": [
+        "stand-right",
+        "stand-right"
+      ],
+      "loop": true
+    },
+    "idle-left": {
+      "frames": [
+        "stand-left",
+        "stand-left"
+      ],
+      "loop": true
+    },
+    "drink": {
+      "frames": [
+        "stand-down"
+      ],
+      "loop": false
+    },
+    "eat": {
+      "frames": [
+        "stand-down"
+      ],
+      "loop": false
+    },
+    "sleep": {
+      "frames": [
+        "stand-right"
+      ],
+      "loop": true
+    }
+  },
+  "sheet": {
+    "columns": 8
+  }
+}

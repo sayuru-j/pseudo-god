@@ -1,0 +1,53 @@
+{
+  "note": "Written by pixelbolt build: what it wrote, so it never replaces a file changed by hand. Commit it beside pixelbolt.build.json; don't edit it.",
+  "entries": {
+    "man": {
+      "outputs": {
+        "sheet public/sprites/man.png": {
+          "pixelbolt": "0.24.0",
+          "inputs": "sha256:137ee35fec21be28f5a799115ecd07ab629d65f3ab592446efeead7edf888c30",
+          "files": {
+            "public/sprites/man.png": "sha256:128e59cefe28b902cb012a86ecc78bcbbaa3840c93860d4140dfbb25171f6d57",
+            "public/sprites/man.atlas.json": "sha256:a743d8b87847dfeb6b4db966e590ff0b5da0cffdd82a092a220665b61e0702be"
+          }
+        }
+      }
+    },
+    "tiles": {
+      "outputs": {
+        "sheet public/sprites/tiles.png": {
+          "pixelbolt": "0.24.0",
+          "inputs": "sha256:28fe06a07fd9f0180308d415886edfafa89dc86d577b973cefa6be75483053f0",
+          "files": {
+            "public/sprites/tiles.png": "sha256:b9104f782f82587882e6e60dccf12b986af3326bbaaefdd6bd66a576950121bf",
+            "public/sprites/tiles.atlas.json": "sha256:ec83d1b344ad4fe645711e1595a3176ea51ff5936f7801feed6a983e3e82708d"
+          }
+        }
+      }
+    },
+    "props": {
+      "outputs": {
+        "sheet public/sprites/props.png": {
+          "pixelbolt": "0.24.0",
+          "inputs": "sha256:ff8cd39c84b53703db7f15bb70f05ac9ed9cc51aa9aad2bd1bdabf8db3c9fb6d",
+          "files": {
+            "public/sprites/props.png": "sha256:47e70c4fcab1780b50acb94140a08c9e533983f0585993856d67dac187f61524",
+            "public/sprites/props.atlas.json": "sha256:630d726dfd669d9cf3552a1cb032a3bc7af2efe315ee9f576fd4fbcbaa20b8c3"
+          }
+        }
+      }
+    },
+    "icons": {
+      "outputs": {
+        "sheet public/sprites/icons.png": {
+          "pixelbolt": "0.24.0",
+          "inputs": "sha256:24ff5c2be3d380007f3807a4ca20692b1c8ae83623820c11eaddfeede3697234",
+          "files": {
+            "public/sprites/icons.png": "sha256:3528aaac3b460c4b91c251924eb4f2e2308cfeaa79a3a40102a63ce5a53417e7",
+            "public/sprites/icons.atlas.json": "sha256:9b2d1522929468f8d9e55ed83a89d42d439d9f3718063ed564306f76cfcc41a8"
+          }
+        }
+      }
+    }
+  }
+}

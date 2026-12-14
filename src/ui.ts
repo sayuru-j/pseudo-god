@@ -278,9 +278,18 @@ export class Ui {
       const li = document.createElement('li');
       const item = inventory[i];
       if (item) {
-        li.textContent = ITEM_LABELS[item];
         li.className = 'filled';
         li.title = ITEM_LABELS[item];
+        const icon = inventoryIconEl(item);
+        if (icon) {
+          li.appendChild(icon);
+          const label = document.createElement('span');
+          label.className = 'inv-label';
+          label.textContent = ITEM_LABELS[item];
+          li.appendChild(label);
+        } else {
+          li.textContent = ITEM_LABELS[item];
+        }
       } else {
         li.className = 'empty';
         li.textContent = '·';
@@ -386,4 +395,21 @@ export class Ui {
   get currentSpeed(): number {
     return this.speed;
   }
+}
+
+/** CSS sprite from public/sprites/icons.png atlas (16×16 cells). */
+const ICON_SHEET: Partial<Record<ItemId, { x: number; y: number }>> = {
+  stick: { x: 0, y: 0 },
+  'sharp stone': { x: 16, y: 0 },
+  axe: { x: 32, y: 0 },
+};
+
+function inventoryIconEl(item: ItemId): HTMLElement | null {
+  const cell = ICON_SHEET[item];
+  if (!cell) return null;
+  const el = document.createElement('span');
+  el.className = 'inv-icon';
+  el.style.backgroundImage = 'url(/sprites/icons.png)';
+  el.style.backgroundPosition = `-${cell.x}px -${cell.y}px`;
+  return el;
 }
