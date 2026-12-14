@@ -1,4 +1,5 @@
 import { Container, Graphics, Sprite, Texture } from 'pixi.js';
+import { gameAudio } from './audio';
 import { gridToScreen, TILE_H } from './iso';
 
 /**
@@ -44,8 +45,7 @@ export class StormFx {
     this.darken.visible = on;
     if (on && !this.rumbleLogged) {
       this.rumbleLogged = true;
-      // Placeholder for distant thunder audio.
-      console.log('[storm] distant rumble…');
+      gameAudio.playThunder();
     }
     if (!on) this.rumbleLogged = false;
   }
@@ -78,6 +78,7 @@ export class StormFx {
 
     this.shakeLife = 0.4;
     this.shakeAmp = 10;
+    gameAudio.playThunder();
   }
 
   /**

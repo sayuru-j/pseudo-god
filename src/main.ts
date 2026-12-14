@@ -14,6 +14,7 @@ import {
 } from './iso';
 import type { Man } from './man';
 import { Minimap } from './minimap';
+import { gameAudio } from './audio';
 import {
   IntroSequence,
   REC_ZOOM,
@@ -41,6 +42,7 @@ import { loadAllSprites } from './sprites';
 import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
 import { GOD_MODE, Ui } from './ui';
+import { VideoCapture } from './videoCapture';
 import {
   discoveryLabel,
   FogOverlay,
@@ -130,8 +132,10 @@ async function boot(): Promise<void> {
     highlights.root,
     floatLayer,
   );
+  const recUi = new RecordingUi();
   pixi.stage.addChild(worldLayer);
   pixi.stage.addChild(stormFx.root);
+  pixi.stage.addChild(recUi.screenRoot);
 
   const props = new PropLayer(entityLayer);
   const manActor = new ManActor();
@@ -139,13 +143,14 @@ async function boot(): Promise<void> {
   visionLight.attach(manActor.root);
   entityLayer.addChild(manActor.root);
   const floats: ActiveFloat[] = [];
+  worldLayer.addChild(recUi.worldRoot);
   const minimap = new Minimap(appRoot);
-  const recUi = new RecordingUi(appRoot);
   const thoughts = new ThoughtDirector();
   let ui!: Ui;
   let strikeMode = false;
   let intro: IntroSequence | null = null;
   let introDone = true;
+  let video!: VideoCapture;
   const cam = createCameraController((following) => {
     ui.setFollowing(following);
   });
@@ -191,6 +196,20 @@ async function boot(): Promise<void> {
 
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
   const clock = () => formatGameClock(sim.gameHours);
+
+  video = new VideoCapture({
+    pixi,
+    host: canvasHost,
+    parent: appRoot,
+    getMeta: () => ({
+      seed: sim.seed,
+      episode: 1,
+      dayStart: Math.floor(sim.gameHours / 24) + 1,
+    }),
+    getClock: clock,
+    onLog: (msg) => ui.logEvent(clock(), msg),
+  });
+  recUi.layout(pixi.screen.width);
 
   const snapshot = (): GameState =>
     captureGameState(sim, speed, ui.getLogEntries());
@@ -263,14 +282,14 @@ async function boot(): Promise<void> {
     }
   };
 
-  const manCanvasPos = (): { x: number; y: number } => {
+  /** Iso world position (pre-camera) for world-space bubbles. */
+  const manWorldPos = (): { x: number; y: number } => {
     const p = sim.man.renderPos();
-    const s = gridToScreen(p.x, p.y);
-    const z = worldLayer.scale.x;
-    return {
-      x: worldLayer.x + s.x * z,
-      y: worldLayer.y + (s.y - 12) * z,
-    };
+    return gridToScreen(p.x, p.y);
+  };
+
+  const noteVideoEvent = (name: string, triggerClip = true): void => {
+    if (video.isRecording) video.noteEvent(name, clock(), triggerClip);
   };
 
   const applyRecordingMode = (on: boolean): void => {
@@ -306,7 +325,7 @@ async function boot(): Promise<void> {
       thoughts.take();
       return;
     }
-    if (recUi.tryBubble(text, manCanvasPos(), performance.now())) {
+    if (recUi.tryBubble(text, manWorldPos(), performance.now())) {
       thoughts.take();
     }
   };
@@ -406,14 +425,14 @@ async function boot(): Promise<void> {
     highlights.root.alpha = 0;
     floatLayer.alpha = 0;
     intro = new IntroSequence({
-      appRoot,
-      worldLayer,
+      uiParent: pixi.stage,
       tileRoot: tileMap.root,
       entityRoot: entityLayer,
       manRoot: manActor.root,
       spawn: { x: sim.man.x, y: sim.man.y },
       boltParent: worldLayer,
     });
+    intro.resize(pixi.screen.width, pixi.screen.height);
     intro.onIslandReveal = (radius) => {
       tileMap.setIntroReveal(sim.man.x, sim.man.y, radius);
       props.setIntroReveal(sim.man.x, sim.man.y, radius);
@@ -465,14 +484,37 @@ async function boot(): Promise<void> {
     ) {
       return;
     }
+    void gameAudio.unlock();
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
       e.preventDefault();
       exportSave();
       return;
     }
+    if (e.key === 'F9') {
+      e.preventDefault();
+      if (!recording) {
+        ui.logMessage(clock(), 'Video capture needs Recording Mode (R)');
+        return;
+      }
+      void video.toggle();
+      return;
+    }
+    if (e.key === 'F10') {
+      e.preventDefault();
+      if (!recording) {
+        ui.logMessage(clock(), 'Highlight clips need Recording Mode (R)');
+        return;
+      }
+      video.setClipsEnabled(!video.clipsEnabled);
+      return;
+    }
     if (e.key === 'r' || e.key === 'R') {
       e.preventDefault();
       if (intro?.active) return;
+      if (video.isRecording) {
+        ui.logMessage(clock(), 'Stop video capture (F9) before leaving Recording Mode');
+        return;
+      }
       applyRecordingMode(!recording);
       return;
     }
@@ -488,6 +530,10 @@ async function boot(): Promise<void> {
       strikeMode = !strikeMode;
       ui.setStrikeMode(strikeMode);
     }
+  });
+
+  window.addEventListener('pointerdown', () => {
+    void gameAudio.unlock();
   });
 
   canvasHost.addEventListener('dragover', (e) => {
@@ -512,10 +558,12 @@ async function boot(): Promise<void> {
     const dtSec = dt / 1000;
 
     if (intro?.active) {
+      intro.resize(pixi.screen.width, pixi.screen.height);
       intro.tick(dtSec);
       cam.tick(sim.man, pixi, worldLayer, sim.world.size);
       cam.tickZoom(worldLayer, dtSec);
       tileMap.tickShimmer(dtSec, sim.world.size);
+      video.tick(dtSec, ticker.FPS);
       if (!intro.active && !introDone) {
         introDone = true;
         tileMap.clearIntroReveal();
@@ -546,12 +594,14 @@ async function boot(): Promise<void> {
     fogOverlay.sync();
     tileMap.tickShimmer(dtSec, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+    recUi.layout(pixi.screen.width);
 
     if (recording) {
-      recUi.tickBubble(dtSec, manCanvasPos());
+      recUi.tickBubble(dtSec, manWorldPos());
       recUi.update(clock(), sim.man.stats, speed);
       tryShowThought();
     }
+    video.tick(dtSec, ticker.FPS);
 
     minimapAcc += dt;
     if (minimapAcc >= 200) {
@@ -563,6 +613,7 @@ async function boot(): Promise<void> {
       if (!sim.diedLogged) {
         sim.diedLogged = true;
         ui.logMessage(clock(), deathMessage(sim));
+        noteVideoEvent('DEATH');
       }
       manActor.update(sim.man);
       pushHud(ui, sim, clock());
@@ -601,6 +652,7 @@ async function boot(): Promise<void> {
           tileMap,
           thoughts,
           pulseDiscoveryZoom,
+          noteVideoEvent,
         )
       ) {
         tilesDirty = true;
@@ -608,10 +660,16 @@ async function boot(): Promise<void> {
     }
 
     // Rising-edge sickness / recipe thoughts after sim steps.
-    if (sim.man.isSick && !wasSick) thoughts.noteSick();
+    if (sim.man.isSick && !wasSick) {
+      thoughts.noteSick();
+      noteVideoEvent('SICK');
+    }
     wasSick = sim.man.isSick;
     const recipeCount = sim.man.foundRecipes.size;
-    if (recipeCount > recipesSeen) thoughts.noteRecipe();
+    if (recipeCount > recipesSeen) {
+      thoughts.noteRecipe();
+      noteVideoEvent('RECIPE');
+    }
     recipesSeen = recipeCount;
 
     if (tilesDirty) refreshTiles(true);
@@ -642,6 +700,7 @@ function runGameMinute(
   tileMap: ChunkedTileMap,
   thoughts: ThoughtDirector,
   onDiscovery: () => void,
+  onVideoEvent: (name: string) => void,
 ): boolean {
   const { events, tilesDirty } = stepSimMinute(sim);
 
@@ -653,11 +712,13 @@ function runGameMinute(
       tileMap.markDirtyAround(ev.x!, ev.y!, 1);
       ui.logEvent(clock(), ev.message ?? 'Lightning struck a tree.');
       fogOverlay.markDirty();
+      onVideoEvent('LIGHTNING');
     } else if (ev.kind === 'ash') {
       ui.logMessage(clock(), ev.message ?? 'Discovered ASH');
       highlights.spawnDiscovery(ev.x ?? sim.man.x, ev.y ?? sim.man.y, 'ASH');
       thoughts.noteDiscovery('ASH');
       onDiscovery();
+      onVideoEvent('ASH');
     } else if (ev.kind === 'discovery') {
       if (ev.message) {
         ui.logMessage(clock(), ev.message);
@@ -673,11 +734,18 @@ function runGameMinute(
       if (ev.message || ev.type) {
         thoughts.noteDiscovery(label ?? ev.message ?? '?');
         onDiscovery();
+        onVideoEvent(label ?? String(ev.type));
       }
       fogOverlay.markDirty();
     } else if (ev.kind === 'log' && ev.message) {
       ui.logMessage(clock(), ev.message);
       noteThoughtFromLog(ev.message, thoughts);
+      if (
+        ev.message.toLowerCase().includes('burned') ||
+        ev.message.toLowerCase().includes('fire is hot')
+      ) {
+        onVideoEvent('BURNED');
+      }
     }
   }
 
