@@ -56,6 +56,8 @@ export function isWaterTile(type: TileType): boolean {
 export class World {
   readonly size: number;
   readonly tiles: TileType[][];
+  /** Height field from worldgen (lower = wetter). */
+  readonly height: number[][];
   /** Known tile types; null = unseen. */
   readonly known: (TileType | null)[][];
   /** Whether a bush currently has fruit (only meaningful for berry tiles). */
@@ -72,6 +74,7 @@ export class World {
     this.seed = generated.seed;
     this.size = generated.size;
     this.tiles = generated.tiles;
+    this.height = generated.height;
     this.spawn = generated.spawn;
     this.rng = createRng(seed ^ 0x9e3779b9);
     this.known = Array.from({ length: this.size }, () =>
@@ -346,6 +349,73 @@ export class World {
     );
     if (options.length === 0) return null;
     return options[Math.floor(this.rng() * options.length)]!;
+  }
+
+  /**
+   * Next step toward the nearest exploration frontier (walkable tile beside fog).
+   * When `preferDownhill`, bias toward lower height (water collects low).
+   */
+  stepTowardFrontier(from: GridPos, preferDownhill: boolean): GridPos | null {
+    // Adjacent fog: step into it, preferring downhill.
+    const fogAdj = this.walkableNeighbours(from).filter(
+      (p) => this.known[p.y]![p.x] === null,
+    );
+    if (fogAdj.length > 0) {
+      if (!preferDownhill) {
+        return fogAdj[Math.floor(this.rng() * fogAdj.length)]!;
+      }
+      fogAdj.sort(
+        (a, b) => this.height[a.y]![a.x]! - this.height[b.y]![b.x]!,
+      );
+      return fogAdj[0]!;
+    }
+
+    let best: GridPos | null = null;
+    let bestScore = Infinity;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.known[y]![x] === null) continue;
+        if (!this.isWalkable(x, y)) continue;
+        if (!this.touchesUnknown(x, y)) continue;
+        const dist = Math.abs(from.x - x) + Math.abs(from.y - y);
+        if (dist === 0) continue;
+        const h = this.height[y]![x]!;
+        const score = preferDownhill ? dist + h * 8 : dist;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x, y };
+        }
+      }
+    }
+    if (!best) return null;
+    return this.stepToward(from, best);
+  }
+
+  private touchesUnknown(x: number, y: number): boolean {
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const nx = x + d.x;
+      const ny = y + d.y;
+      if (!this.inBounds(nx, ny)) continue;
+      if (this.known[ny]![nx] === null) return true;
+    }
+    return false;
+  }
+
+  /** True if any known edible bush still has fruit (excluding avoided). */
+  knowsEdibleFood(avoid: ReadonlySet<TileType>): boolean {
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        const k = this.known[y]![x];
+        if (!k || !isBerryTile(k) || avoid.has(k)) continue;
+        if (this.hasBerries[y]![x]) return true;
+      }
+    }
+    return false;
   }
 
   walkableNeighbours(from: GridPos): GridPos[] {

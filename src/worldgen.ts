@@ -12,7 +12,14 @@ export const MAP_SIZE = 40;
 export const ISLAND_DIAMETER = 28;
 /** Guaranteed ocean ring width (tiles) inside the map. */
 export const OCEAN_MARGIN = 3;
-export const SPAWN_CLEARANCE = 6;
+/**
+ * Keep spawn a short walk from water/stone (not adjacent).
+ * Freshwater on seed 69 should land ~5–10 tiles away (Day-1 findable, not in starting vision).
+ */
+export const SPAWN_CLEARANCE = 4;
+/** Prefer spawn with nearest freshwater in this Manhattan band. */
+const FRESH_SPAWN_MIN = 5;
+const FRESH_SPAWN_MAX = 10;
 
 export interface GeneratedIsland {
   seed: number;
@@ -689,26 +696,60 @@ function clearAroundSpawn(tiles: TileType[][], spawn: GridPos, size: number): vo
   tiles[spawn.y]![spawn.x] = 'grass';
 }
 
+function minDistToFreshwater(
+  tiles: TileType[][],
+  x: number,
+  y: number,
+  size: number,
+): number {
+  let best = Infinity;
+  for (let ty = 0; ty < size; ty++) {
+    for (let tx = 0; tx < size; tx++) {
+      if (tiles[ty]![tx] !== 'freshwater') continue;
+      const d = Math.abs(x - tx) + Math.abs(y - ty);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
 function findSpawn(tiles: TileType[][], size: number): GridPos {
   const cx = Math.floor(size / 2);
   const cy = Math.floor(size / 2);
-  let best: GridPos | null = null;
-  let bestScore = Infinity;
+
+  type Cand = { x: number; y: number; fresh: number; center: number };
+  const cands: Cand[] = [];
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
       if (minDistToWater(tiles, x, y, size) < SPAWN_CLEARANCE) continue;
       if (minDistToType(tiles, x, y, size, 'stone') < SPAWN_CLEARANCE) continue;
-      const score = Math.abs(x - cx) + Math.abs(y - cy);
-      if (score < bestScore) {
-        bestScore = score;
-        best = { x, y };
-      }
+      const fresh = minDistToFreshwater(tiles, x, y, size);
+      if (!Number.isFinite(fresh)) continue;
+      cands.push({
+        x,
+        y,
+        fresh,
+        center: Math.abs(x - cx) + Math.abs(y - cy),
+      });
     }
   }
 
-  if (best) return best;
+  const inBand = cands.filter(
+    (c) => c.fresh >= FRESH_SPAWN_MIN && c.fresh <= FRESH_SPAWN_MAX,
+  );
+  const pool = inBand.length > 0 ? inBand : cands;
+  if (pool.length > 0) {
+    pool.sort((a, b) => {
+      // Prefer band center (~7.5), then closer to map center.
+      const aBand = Math.abs(a.fresh - 7.5);
+      const bBand = Math.abs(b.fresh - 7.5);
+      if (aBand !== bBand) return aBand - bBand;
+      return a.center - b.center;
+    });
+    return { x: pool[0]!.x, y: pool[0]!.y };
+  }
 
   // Fallback: farthest from water among grass.
   let far: GridPos = { x: cx, y: cy };

@@ -73,6 +73,15 @@ export function realMsToGameHours(ms: number): number {
   return ms / 1000 / REAL_SECONDS_PER_GAME_HOUR;
 }
 
+/** Fixed sim step: 1 in-game minute. */
+export const GAME_MINUTE_HOURS = 1 / 60;
+
+/**
+ * Fraction of one tile walked per game-minute step at normal speed.
+ * At 1×, 1 game minute ≈ 1 real second, so this matches TILE_WALK_SECONDS.
+ */
+export const WALK_PER_GAME_MINUTE = 1 / TILE_WALK_SECONDS;
+
 /** Format absolute game hours as "Day N HH:MM". Starts at Day 1 00:00. */
 export function formatGameClock(gameHours: number): string {
   const totalMinutes = Math.floor(gameHours * 60);

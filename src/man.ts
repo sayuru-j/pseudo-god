@@ -42,12 +42,17 @@ export const RATES = {
 } as const;
 
 export const INVENTORY_SIZE = 6;
+/** Cap of any single item type while gathering. */
+export const MAX_STACK = 2;
 
-/** Comfortable / curiosity: needs satisfied past ~60%. */
-export const COMFORT = {
-  maxThirst: 40,
-  maxHunger: 40,
-  minEnergy: 60,
+/**
+ * Need satisfaction bands (0–100, higher = healthier).
+ * Thirst/hunger satisfaction = 100 − meter; energy = energy meter.
+ * < CRITICAL → survive / search; CRITICAL–IDLE → proactive; > IDLE → idle.
+ */
+export const NEED = {
+  critical: 30,
+  idle: 60,
 } as const;
 
 export type DeathCause = 'thirst' | 'hunger';
@@ -111,12 +116,40 @@ export class Man {
     return this.isSick ? RATES.sickWalkFactor : 1;
   }
 
-  get isComfortable(): boolean {
+  /** Remaining thirst capacity (100 = fully quenched). */
+  get thirstSat(): number {
+    return 100 - this.thirst;
+  }
+
+  get hungerSat(): number {
+    return 100 - this.hunger;
+  }
+
+  get energySat(): number {
+    return this.energy;
+  }
+
+  /** All needs above the idle band. */
+  get isIdleBand(): boolean {
     return (
-      this.thirst <= COMFORT.maxThirst &&
-      this.hunger <= COMFORT.maxHunger &&
-      this.energy >= COMFORT.minEnergy
+      this.thirstSat > NEED.idle &&
+      this.hungerSat > NEED.idle &&
+      this.energySat > NEED.idle
     );
+  }
+
+  /** @deprecated use isIdleBand */
+  get isComfortable(): boolean {
+    return this.isIdleBand;
+  }
+
+  satCritical(sat: number): boolean {
+    return sat < NEED.critical;
+  }
+
+  /** In the proactive band (inclusive of critical boundary up to idle). */
+  satProactive(sat: number): boolean {
+    return sat >= NEED.critical && sat <= NEED.idle;
   }
 
   get inventorySpace(): number {
@@ -163,6 +196,14 @@ export class Man {
   /**
    * Add item; returns whether it was a first-time item discovery.
    */
+  /** True if gathering rules allow picking up another of this item. */
+  wantsToGather(id: ItemId, recipeInputsNeeded: ReadonlySet<ItemId>): boolean {
+    if (this.countItem(id) >= MAX_STACK) return false;
+    if (!this.hasInventorySpace()) return false;
+    if (!this.seenItems.has(id)) return true;
+    return recipeInputsNeeded.has(id);
+  }
+
   addItem(id: ItemId): { ok: boolean; newDiscovery: boolean } {
     if (!this.hasInventorySpace()) return { ok: false, newDiscovery: false };
     this.inventory.push(id);

@@ -2,12 +2,13 @@ import { Application, Container, Graphics, Text } from 'pixi.js';
 import { Brain, type FloatingText } from './brain';
 import {
   formatGameClock,
+  GAME_MINUTE_HOURS,
   gridToScreen,
   realMsToGameHours,
   screenToGrid,
   TILE_H,
   TILE_W,
-  TILE_WALK_MS,
+  WALK_PER_GAME_MINUTE,
 } from './iso';
 import { Man } from './man';
 import { Ui } from './ui';
@@ -94,8 +95,14 @@ async function boot(): Promise<void> {
   const ui = new Ui(appRoot, sim.seed, uiCallbacks);
   const clock = () => formatGameClock(sim.gameHours);
 
+  /** Accumulates fractional game hours; drained in fixed 1-minute steps. */
+  let hourAcc = 0;
+  /** Safety cap so a single frame can't freeze the tab at extreme speeds. */
+  const MAX_STEPS_PER_FRAME = 12_000;
+
   const loadWorld = (seed: number): void => {
     Object.assign(sim, createSim(seed >>> 0));
+    hourAcc = 0;
     writeSeedToUrl(sim.seed);
     ui.setSeed(sim.seed);
     ui.clearLog();
@@ -122,7 +129,6 @@ async function boot(): Promise<void> {
 
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
-    updateManSprite(manGfx, sim.man);
     tickFloats(floats, floatLayer, sim.man, dt / 1000);
 
     if (!sim.man.alive) {
@@ -130,55 +136,87 @@ async function boot(): Promise<void> {
         sim.diedLogged = true;
         ui.logMessage(clock(), deathMessage(sim));
       }
+      updateManSprite(manGfx, sim.man);
       pushHud(ui, sim, clock());
       return;
     }
 
     if (paused || speed === 0) {
+      updateManSprite(manGfx, sim.man);
       pushHud(ui, sim, clock());
       return;
     }
 
-    const simMs = dt * speed;
-    const hoursDelta = realMsToGameHours(simMs);
-    sim.gameHours += hoursDelta;
+    hourAcc += realMsToGameHours(dt * speed);
+    let tilesDirty = false;
+    let steps = 0;
 
-    if (sim.world.advanceTime(sim.gameHours)) {
-      redrawTiles(tileLayer, sim.world);
-    }
-
-    const sleeping = sim.man.action === 'sleep';
-    sim.man.advanceNeeds(hoursDelta, sleeping);
-    sim.brain.noteIdleTime(sim.man, hoursDelta);
-
-    if (!sim.man.alive) {
-      pushHud(ui, sim, clock());
-      return;
-    }
-
-    if (sim.man.moving) {
-      sim.man.advanceMove((simMs / TILE_WALK_MS) * sim.man.walkSpeedFactor);
-      if (sim.man.moving) {
-        pushHud(ui, sim, clock());
-        return;
-      }
-      revealAndLog(sim, ui, clock(), tileLayer);
-    }
-
-    const beforeTiles = sim.man.action;
-    sim.brain.decide(sim.man, sim.world);
-    flushBrainLogs(sim.brain, ui, clock());
-    spawnFloats(sim.brain.takePendingFloats(), floats, floatLayer, sim.man);
-    revealAndLog(sim, ui, clock(), tileLayer);
-    if (
-      sim.man.action === 'eat' ||
-      sim.man.action === 'gather' ||
-      beforeTiles === 'gather'
+    while (
+      hourAcc >= GAME_MINUTE_HOURS &&
+      steps < MAX_STEPS_PER_FRAME &&
+      sim.man.alive
     ) {
-      redrawTiles(tileLayer, sim.world);
+      hourAcc -= GAME_MINUTE_HOURS;
+      steps += 1;
+      if (runGameMinute(sim, ui, clock, floats, floatLayer)) {
+        tilesDirty = true;
+      }
     }
+
+    if (tilesDirty) redrawTiles(tileLayer, sim.world);
+    updateManSprite(manGfx, sim.man);
     pushHud(ui, sim, clock());
   });
+}
+
+/**
+ * One fixed in-game minute: needs, walk, decide.
+ * Returns true if tiles should redraw.
+ */
+function runGameMinute(
+  sim: Sim,
+  ui: Ui,
+  clock: () => string,
+  floats: ActiveFloat[],
+  floatLayer: Container,
+): boolean {
+  let tilesDirty = false;
+  const beforeAction = sim.man.action;
+
+  sim.gameHours += GAME_MINUTE_HOURS;
+  if (sim.world.advanceTime(sim.gameHours)) tilesDirty = true;
+
+  const sleeping = sim.man.action === 'sleep';
+  sim.man.advanceNeeds(GAME_MINUTE_HOURS, sleeping);
+  sim.brain.noteIdleTime(sim.man, GAME_MINUTE_HOURS);
+
+  if (!sim.man.alive) {
+    flushBrainLogs(sim.brain, ui, clock());
+    return tilesDirty;
+  }
+
+  if (sim.man.moving) {
+    sim.man.advanceMove(WALK_PER_GAME_MINUTE * sim.man.walkSpeedFactor);
+    if (sim.man.moving) {
+      return tilesDirty;
+    }
+    if (revealAndLog(sim, ui, clock())) tilesDirty = true;
+  }
+
+  sim.brain.decide(sim.man, sim.world);
+  flushBrainLogs(sim.brain, ui, clock());
+  spawnFloats(sim.brain.takePendingFloats(), floats, floatLayer, sim.man);
+  if (revealAndLog(sim, ui, clock())) tilesDirty = true;
+
+  if (
+    sim.man.action === 'eat' ||
+    sim.man.action === 'gather' ||
+    beforeAction === 'gather'
+  ) {
+    tilesDirty = true;
+  }
+
+  return tilesDirty;
 }
 
 function createSim(seed: number): Sim {
@@ -264,15 +302,11 @@ function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
   }
 }
 
-function revealAndLog(
-  sim: Sim,
-  ui: Ui,
-  clockLabel: string,
-  tileLayer: Container,
-): void {
+/** Reveal fog; returns true if anything new was seen (tiles need redraw). */
+function revealAndLog(sim: Sim, ui: Ui, clockLabel: string): boolean {
   const discovered = sim.world.revealAround(sim.man.pos);
   logNewTypes(discovered, sim.seenTypes, ui, clockLabel, sim.man);
-  if (discovered.length) redrawTiles(tileLayer, sim.world);
+  return discovered.length > 0;
 }
 
 function logNewTypes(

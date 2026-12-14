@@ -16,11 +16,8 @@ export type Urgency =
   | 'craft'
   | 'gather'
   | 'explore'
+  | 'search'
   | 'none';
-
-const THIRST_SEEK = 50;
-const HUNGER_SEEK = 45;
-const ENERGY_URGENT = 25;
 
 const FRESH = new Set<TileType>(['freshwater']);
 const ANY_WATER = new Set<TileType>(['freshwater', 'sea']);
@@ -36,7 +33,7 @@ export interface FloatingText {
 }
 
 /**
- * Rule-based brain: each tick pick the most urgent need and act.
+ * Rule-based brain with strict need bands.
  * Crafting RNG is seeded from the world seed (never Math.random).
  */
 export class Brain {
@@ -45,6 +42,8 @@ export class Brain {
   private firstAteBerry = false;
   private loggedSickRed = false;
   private loggedSalty = false;
+  private loggedSearchThirst = false;
+  private loggedSearchHunger = false;
   private craftAccHours = 0;
   private readonly rng: () => number;
   pendingLogs: string[] = [];
@@ -56,13 +55,12 @@ export class Brain {
   }
 
   /**
-   * Accrue craft attempts while comfortable and standing still.
-   * Call every sim tick (even while walking — walking does not accrue).
+   * Accrue craft attempts while in the idle band and standing still.
    */
   noteIdleTime(man: Man, hoursDelta: number): void {
     if (!man.alive || hoursDelta <= 0) return;
-    if (!man.isComfortable || man.moving || man.action === 'sleep') {
-      if (!man.isComfortable) this.craftAccHours = 0;
+    if (!man.isIdleBand || man.moving || man.action === 'sleep') {
+      if (!man.isIdleBand) this.craftAccHours = 0;
       return;
     }
     this.craftAccHours += hoursDelta;
@@ -74,7 +72,12 @@ export class Brain {
       return this.lastDecision;
     }
 
-    if (this.sleeping) {
+    const thirstCrit = man.satCritical(man.thirstSat);
+    const hungerCrit = man.satCritical(man.hungerSat);
+    const energyCrit = man.satCritical(man.energySat);
+
+    // Critical thirst/hunger interrupt sleep.
+    if (this.sleeping && !thirstCrit && !hungerCrit) {
       if (man.isRested()) {
         this.sleeping = false;
       } else {
@@ -82,52 +85,54 @@ export class Brain {
         this.lastDecision = { urgency: 'energy', detail: 'sleeping' };
         return this.lastDecision;
       }
+    } else if (this.sleeping) {
+      this.sleeping = false;
     }
 
-    const thirstUrgent = man.thirst > THIRST_SEEK;
-    const hungerUrgent = man.hunger > HUNGER_SEEK;
-    const energyUrgent = man.energy <= ENERGY_URGENT;
-
-    if (thirstUrgent && (!energyUrgent || man.thirst >= 80 || man.energy > 10)) {
-      return this.seekDrink(man, world);
+    // ——— a/b) Any need < 30%: SURVIVE or SEARCH ———
+    if (thirstCrit) {
+      return this.surviveDrink(man, world);
     }
-
-    if (hungerUrgent && (!energyUrgent || man.hunger >= 80)) {
-      return this.seekFood(man, world);
+    if (hungerCrit) {
+      return this.surviveFood(man, world);
     }
-
-    if (energyUrgent) {
+    if (energyCrit) {
       this.sleeping = true;
       man.startSleep();
-      this.lastDecision = { urgency: 'energy', detail: 'lying down to sleep' };
+      this.lastDecision = { urgency: 'energy', detail: 'collapsing to rest' };
       return this.lastDecision;
     }
 
-    if (man.hunger > 30) {
-      if (man.hasItem('berry') || man.hasItem('crushed berry')) {
-        return this.eatCarried(man);
-      }
-      const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
-      if (bush) return this.seekFood(man, world);
+    // ——— c) Needs 30–60%: proactively visit known sources ———
+    if (man.satProactive(man.thirstSat) && this.hasKnownWater(man, world)) {
+      return this.seekDrink(man, world, 'proactive drink');
+    }
+    if (man.satProactive(man.hungerSat) && this.hasKnownFood(man, world)) {
+      return this.seekFood(man, world, 'proactive eat');
+    }
+    if (man.satProactive(man.energySat)) {
+      this.sleeping = true;
+      man.startSleep();
+      this.lastDecision = { urgency: 'energy', detail: 'resting while able' };
+      return this.lastDecision;
     }
 
-    // Curiosity / crafting when comfortable.
-    if (man.isComfortable) {
+    // ——— d) All needs > 60%: IDLE gather / combine / explore ———
+    if (man.isIdleBand) {
       const craft = this.tryCuriosity(man);
       if (craft) return craft;
 
       const chop = this.tryChopTree(man, world);
       if (chop) return chop;
 
-      if (man.hasInventorySpace()) {
-        const gather = this.tryGather(man, world);
-        if (gather) return gather;
-      }
-    } else {
-      this.craftAccHours = 0;
+      const gather = this.tryGather(man, world);
+      if (gather) return gather;
+
+      return this.exploreFrontier(man, world, false, 'exploring frontier');
     }
 
-    return this.explore(man, world);
+    this.craftAccHours = 0;
+    return this.exploreFrontier(man, world, false, 'exploring');
   }
 
   takePendingLogs(): string[] {
@@ -146,7 +151,42 @@ export class Brain {
     return man.knowsSeaIsSalty ? FRESH : ANY_WATER;
   }
 
-  private seekDrink(man: Man, world: World): BrainDecision {
+  private hasKnownWater(man: Man, world: World): boolean {
+    return world.nearestWaterApproach(man.pos, this.drinkAllow(man)) !== null;
+  }
+
+  private hasKnownFood(man: Man, world: World): boolean {
+    if (man.hasItem('berry') || man.hasItem('crushed berry')) return true;
+    return world.knowsEdibleFood(this.avoidedFood);
+  }
+
+  private surviveDrink(man: Man, world: World): BrainDecision {
+    if (this.hasKnownWater(man, world)) {
+      return this.seekDrink(man, world, 'survive drink');
+    }
+    if (!this.loggedSearchThirst) {
+      this.loggedSearchThirst = true;
+      this.pendingLogs.push('thirsty. No water known. Searching...');
+    }
+    return this.exploreFrontier(man, world, true, 'searching for water');
+  }
+
+  private surviveFood(man: Man, world: World): BrainDecision {
+    if (this.hasKnownFood(man, world)) {
+      return this.seekFood(man, world, 'survive eat');
+    }
+    if (!this.loggedSearchHunger) {
+      this.loggedSearchHunger = true;
+      this.pendingLogs.push('hungry. No food known. Searching...');
+    }
+    return this.exploreFrontier(man, world, true, 'searching for food');
+  }
+
+  private seekDrink(
+    man: Man,
+    world: World,
+    mode: string,
+  ): BrainDecision {
     const allow = this.drinkAllow(man);
 
     const beside = world.adjacentKnownWater(man.pos, allow);
@@ -156,16 +196,13 @@ export class Brain {
 
     const stand = world.nearestWaterApproach(man.pos, allow);
     if (!stand) {
-      if (man.knowsSeaIsSalty) {
-        return this.explore(man, world, 'seeking freshwater');
-      }
-      return this.explore(man, world, 'seeking water (unknown)');
+      return this.exploreFrontier(man, world, true, 'seeking water');
     }
 
     if (stand.x === man.x && stand.y === man.y) {
       const again = world.adjacentKnownWater(man.pos, allow);
       if (again) return this.drinkTile(man, again);
-      return this.explore(man, world, 'blocked from water');
+      return this.exploreFrontier(man, world, true, 'blocked from water');
     }
 
     const step = world.stepToward(man.pos, stand);
@@ -173,14 +210,12 @@ export class Brain {
       man.beginMove(step);
       this.lastDecision = {
         urgency: 'thirst',
-        detail: man.knowsSeaIsSalty
-          ? `walking to freshwater (${stand.x},${stand.y})`
-          : `walking to water bank (${stand.x},${stand.y})`,
+        detail: `${mode} → (${stand.x},${stand.y})`,
       };
       return this.lastDecision;
     }
 
-    return this.explore(man, world, 'blocked from water');
+    return this.exploreFrontier(man, world, true, 'blocked from water');
   }
 
   private drinkTile(man: Man, kind: TileType): BrainDecision {
@@ -199,7 +234,11 @@ export class Brain {
     return this.lastDecision;
   }
 
-  private seekFood(man: Man, world: World): BrainDecision {
+  private seekFood(
+    man: Man,
+    world: World,
+    mode: string,
+  ): BrainDecision {
     if (man.hasItem('berry') || man.hasItem('crushed berry')) {
       return this.eatCarried(man);
     }
@@ -216,7 +255,7 @@ export class Brain {
 
     const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
     if (!bush) {
-      return this.explore(man, world, 'seeking food (unknown)');
+      return this.exploreFrontier(man, world, true, 'seeking food');
     }
 
     if (bush.x === man.x && bush.y === man.y) {
@@ -228,12 +267,12 @@ export class Brain {
       man.beginMove(step);
       this.lastDecision = {
         urgency: 'hunger',
-        detail: `walking to berry bush (${bush.x},${bush.y})`,
+        detail: `${mode} → bush (${bush.x},${bush.y})`,
       };
       return this.lastDecision;
     }
 
-    return this.explore(man, world, 'blocked from food');
+    return this.exploreFrontier(man, world, true, 'blocked from food');
   }
 
   private eatCarried(man: Man): BrainDecision {
@@ -277,9 +316,6 @@ export class Brain {
     return this.lastDecision;
   }
 
-  /**
-   * Idle curiosity: attempt inventory combos paced by INT.
-   */
   private tryCuriosity(man: Man): BrainDecision | null {
     if (man.inventory.length < 2) return null;
 
@@ -290,7 +326,6 @@ export class Brain {
       this.craftAccHours -= interval;
       acted = this.attemptCombine(man);
       if (acted) break;
-      // No valid pair left this hour — stop draining budget.
       if (!this.hasTryablePair(man)) {
         this.craftAccHours = 0;
         break;
@@ -335,7 +370,6 @@ export class Brain {
       return this.lastDecision;
     }
 
-    // Consume by index (handles duplicates safely).
     const ordered = [ia, ib].sort((x, y) => y - x);
     man.inventory.splice(ordered[0]!, 1);
     man.inventory.splice(ordered[1]!, 1);
@@ -357,7 +391,6 @@ export class Brain {
     return this.lastDecision;
   }
 
-  /** Seeded pick of two inventory indices to try. */
   private pickComboPair(
     man: Man,
   ): [ItemId, ItemId, number, number] | null {
@@ -377,10 +410,14 @@ export class Brain {
   }
 
   private tryChopTree(man: Man, world: World): BrainDecision | null {
+    const needed = missingRecipeInputs(man.foundRecipes);
+    const wantLog =
+      man.wantsToGather('log', needed) || !man.foundRecipes.has('chop-log');
+    if (!wantLog) return null;
     if (!man.hasItem('axe') || !man.hasInventorySpace()) return null;
+
     const tree = world.adjacentKnownOf(man.pos, 'tree');
     if (!tree) {
-      // Seek a tree if we know the chop recipe path (have axe).
       const known = world.nearestKnown(man.pos, 'tree');
       if (!known) return null;
       const stand = world.approachTile(man.pos, known);
@@ -409,12 +446,11 @@ export class Brain {
     if (first) this.pendingLogs.push(wr.description);
     this.pendingFloats.push({ text: outLabel, life: 1.8 });
     man.action = 'gather';
-    this.lastDecision = { urgency: 'gather', detail: `chopped log` };
+    this.lastDecision = { urgency: 'gather', detail: 'chopped log' };
     return this.lastDecision;
   }
 
   private tryGather(man: Man, world: World): BrainDecision | null {
-    // Immediate adjacent harvest.
     const local = this.harvestAdjacent(man, world);
     if (local) return local;
 
@@ -422,7 +458,7 @@ export class Brain {
     if (targets.length === 0) return null;
 
     const goal = world.nearestKnownAny(man.pos, targets);
-    if (!goal) return this.explore(man, world, 'seeking materials');
+    if (!goal) return null;
 
     const stand = world.approachTile(man.pos, goal);
     if (!stand) return null;
@@ -430,7 +466,6 @@ export class Brain {
     if (stand.x === man.x && stand.y === man.y) {
       const again = this.harvestAdjacent(man, world);
       if (again) return again;
-      // Standing on a berry bush — pick into inventory.
       if (
         isBerryTile(world.get(goal.x, goal.y)) &&
         goal.x === man.x &&
@@ -453,77 +488,64 @@ export class Brain {
     return null;
   }
 
+  /**
+   * Only items for undiscovered recipes, or never-held types.
+   * Max 2 of any single item.
+   */
   private gatherTargetTypes(man: Man): TileType[] {
-    const wanted = man.plansGathering()
-      ? missingRecipeInputs(man.foundRecipes)
-      : null;
-
+    const needed = missingRecipeInputs(man.foundRecipes);
     const types: TileType[] = [];
-    const wantStick = !wanted || wanted.has('stick');
-    const wantStone = !wanted || wanted.has('stone');
-    const wantBerry = !wanted || wanted.has('berry');
 
-    // Prefer scarce planned inputs first.
-    if (wantStone && man.countItem('stone') < 2) types.push('stone');
-    if (wantStick && man.countItem('stick') < 2) types.push('tree');
-    if (wantBerry && man.countItem('berry') < 1) {
-      types.push('berry');
-      // Don't gather poison for crafting berry recipes.
-    }
+    if (man.wantsToGather('stone', needed)) types.push('stone');
+    if (man.wantsToGather('stick', needed)) types.push('tree');
+    if (man.wantsToGather('berry', needed)) types.push('berry');
 
-    if (types.length === 0) {
-      // Fallback: grab anything useful if inventory has room.
-      if (man.countItem('stone') < 2) types.push('stone');
-      if (man.countItem('stick') < 2) types.push('tree');
-      if (man.countItem('berry') < 1) types.push('berry');
-    }
     return types;
   }
 
   private harvestAdjacent(man: Man, world: World): BrainDecision | null {
-    if (!man.hasInventorySpace()) return null;
+    const needed = missingRecipeInputs(man.foundRecipes);
 
-    const stone = world.adjacentKnownOf(man.pos, 'stone');
-    if (stone) {
-      return this.pickup(man, 'stone', 'chipped stone');
+    if (man.wantsToGather('stone', needed)) {
+      const stone = world.adjacentKnownOf(man.pos, 'stone');
+      if (stone) return this.pickup(man, 'stone', 'chipped stone');
     }
 
-    const tree = world.adjacentKnownOf(man.pos, 'tree');
-    if (tree) {
-      return this.pickup(man, 'stick', 'picked up stick');
+    if (man.wantsToGather('stick', needed)) {
+      const tree = world.adjacentKnownOf(man.pos, 'tree');
+      if (tree) return this.pickup(man, 'stick', 'picked up stick');
     }
 
-    // Berry bush underfoot or adjacent.
-    const here = world.get(man.x, man.y);
-    if (
-      isBerryTile(here) &&
-      here === 'berry' &&
-      world.known[man.y]![man.x] !== null &&
-      world.hasBerries[man.y]![man.x]
-    ) {
-      return this.pickBerryToInventory(man, world, man.x, man.y);
-    }
+    if (man.wantsToGather('berry', needed)) {
+      const here = world.get(man.x, man.y);
+      if (
+        here === 'berry' &&
+        world.known[man.y]![man.x] !== null &&
+        world.hasBerries[man.y]![man.x]
+      ) {
+        return this.pickBerryToInventory(man, world, man.x, man.y);
+      }
 
-    for (const d of [
-      { x: 1, y: 0 },
-      { x: -1, y: 0 },
-      { x: 0, y: 1 },
-      { x: 0, y: -1 },
-    ]) {
-      const x = man.x + d.x;
-      const y = man.y + d.y;
-      if (!world.inBounds(x, y)) continue;
-      if (world.known[y]![x] !== 'berry') continue;
-      if (world.get(x, y) !== 'berry' || !world.hasBerries[y]![x]) continue;
-      // Walk onto bush to pick (bushes are walkable).
-      const step = world.stepToward(man.pos, { x, y });
-      if (step) {
-        man.beginMove(step);
-        this.lastDecision = {
-          urgency: 'gather',
-          detail: `walking to berry bush (${x},${y})`,
-        };
-        return this.lastDecision;
+      for (const d of [
+        { x: 1, y: 0 },
+        { x: -1, y: 0 },
+        { x: 0, y: 1 },
+        { x: 0, y: -1 },
+      ]) {
+        const x = man.x + d.x;
+        const y = man.y + d.y;
+        if (!world.inBounds(x, y)) continue;
+        if (world.known[y]![x] !== 'berry') continue;
+        if (world.get(x, y) !== 'berry' || !world.hasBerries[y]![x]) continue;
+        const step = world.stepToward(man.pos, { x, y });
+        if (step) {
+          man.beginMove(step);
+          this.lastDecision = {
+            urgency: 'gather',
+            detail: `walking to berry bush (${x},${y})`,
+          };
+          return this.lastDecision;
+        }
       }
     }
 
@@ -544,6 +566,11 @@ export class Brain {
   }
 
   private pickup(man: Man, item: ItemId, detail: string): BrainDecision {
+    const needed = missingRecipeInputs(man.foundRecipes);
+    if (!man.wantsToGather(item, needed)) {
+      this.lastDecision = { urgency: 'gather', detail: 'skipping item' };
+      return this.lastDecision;
+    }
     const added = man.addItem(item);
     if (!added.ok) {
       this.lastDecision = { urgency: 'gather', detail: 'pack full' };
@@ -557,18 +584,42 @@ export class Brain {
     return this.lastDecision;
   }
 
-  private explore(man: Man, world: World, reason = 'exploring'): BrainDecision {
-    const fogStep = world.stepIntoFog(man.pos);
-    if (fogStep) {
-      man.beginMove(fogStep);
-      this.lastDecision = { urgency: 'explore', detail: reason };
+  /**
+   * Walk toward unexplored frontier; prefer downhill when searching for water.
+   */
+  private exploreFrontier(
+    man: Man,
+    world: World,
+    preferDownhill: boolean,
+    reason: string,
+  ): BrainDecision {
+    const step = world.stepTowardFrontier(man.pos, preferDownhill);
+    if (step) {
+      man.beginMove(step);
+      this.lastDecision = {
+        urgency: preferDownhill ? 'search' : 'explore',
+        detail: reason,
+      };
       return this.lastDecision;
     }
 
-    const step = world.randomStep(man.pos);
-    if (step) {
-      man.beginMove(step);
-      this.lastDecision = { urgency: 'explore', detail: reason };
+    const fog = world.stepIntoFog(man.pos);
+    if (fog) {
+      man.beginMove(fog);
+      this.lastDecision = {
+        urgency: preferDownhill ? 'search' : 'explore',
+        detail: reason,
+      };
+      return this.lastDecision;
+    }
+
+    const wander = world.randomStep(man.pos);
+    if (wander) {
+      man.beginMove(wander);
+      this.lastDecision = {
+        urgency: preferDownhill ? 'search' : 'explore',
+        detail: reason,
+      };
       return this.lastDecision;
     }
 
