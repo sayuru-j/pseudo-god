@@ -380,24 +380,24 @@ export class IslandTerrain {
         .add(rockSlab.mul(rockW))
         .add(dirtCol.mul(dirtW))
         .div(sum.max(0.0001))
-      // Prefer grass colour wherever meadow weight or density is present.
-      const meadow = grassW.max(smoothstep(0.2, 0.65, data.g))
-      let land = mix(mix(grass, blended, step(0.02, sum)), grass, meadow.mul(0.85)).toVar()
+      // Meadow land is #b8b62e family first; biome dirt/rock only where weight is high.
+      const meadow = grassW.max(smoothstep(0.15, 0.55, data.g)).clamp(0, 1)
+      let land = mix(blended, grass, meadow.max(0.7)).toVar()
 
-      // Height-based beach: sea..+0.25 m = sand #ebd1a3 → orange #ffa94e → grass #b8b62e over ~0.5 m.
-      // No emissive halo — plain albedo only.
-      const sandBand = float(1).sub(smoothstep(0.18, 0.28, aboveSea.add(dither)))
-      const dirtBand = smoothstep(0.2, 0.32, aboveSea.add(dither)).mul(
-        float(1).sub(smoothstep(0.45, 0.72, aboveSea.add(dither))),
+      // Height-based beach: sea..+0.25 m = sand #ebd1a3 → orange #ffa94e → grass over ~0.5 m.
+      // Keep the band narrow so it does not read as a glowing orange halo.
+      const sandBand = float(1).sub(smoothstep(0.12, 0.26, aboveSea.add(dither)))
+      const dirtBand = smoothstep(0.18, 0.28, aboveSea.add(dither)).mul(
+        float(1).sub(smoothstep(0.38, 0.55, aboveSea.add(dither))),
       )
-      const beach = sandBand.max(dirtBand)
-      const beachCol = mix(sand, dirt, smoothstep(0.12, 0.32, aboveSea.add(dither)))
-      const beachToGrass = mix(beachCol, grassSolid, smoothstep(0.35, 0.75, aboveSea.add(dither)))
+      const beach = sandBand.max(dirtBand).mul(float(1).sub(meadow.mul(0.85)))
+      const beachCol = mix(sand, dirt, smoothstep(0.1, 0.28, aboveSea.add(dither)))
+      const beachToGrass = mix(beachCol, grassSolid, smoothstep(0.28, 0.55, aboveSea.add(dither)))
       land.assign(mix(land, beachToGrass, beach.mul(float(1).sub(rockW))))
 
-      // Underwater / pond bed: wet sand, not milky rock/dirt.
-      const under = float(1).sub(smoothstep(-0.02, 0.04, aboveSea))
-      land.assign(mix(land, sandWet, under.mul(float(1).sub(rockW.mul(0.35)))))
+      // Underwater / pond bed: wet sand only below the waterline.
+      const under = float(1).sub(smoothstep(-0.04, 0.0, aboveSea))
+      land.assign(mix(land, sandWet, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
 
       return land
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
@@ -594,9 +594,9 @@ export class IslandTerrain {
       return cubic1D(col(-1), col(0), col(1), col(2), tx)
     }
 
-    // Separable 5-tap Gaussian ([1,4,6,4,1]/16), two passes.
-    const gaussianBlur = (src: Float32Array, dim: number): Float32Array => {
-      const pass = (input: Float32Array): Float32Array => {
+    // Separable 5-tap Gaussian ([1,4,6,4,1]/16). `passes` = full H+V pairs.
+    const gaussianBlur = (src: Float32Array, dim: number, passes = 2): Float32Array => {
+      const once = (input: Float32Array): Float32Array => {
         const tmp = new Float32Array(dim * dim)
         const out = new Float32Array(dim * dim)
         const at = (f: Float32Array, x: number, y: number) =>
@@ -625,11 +625,14 @@ export class IslandTerrain {
         }
         return out
       }
-      return pass(pass(src))
+      let cur = src
+      for (let i = 0; i < passes; i++) cur = once(cur)
+      return cur
     }
 
-    const softMask = gaussianBlur(landMask, size)
-    const softElev = gaussianBlur(tileElev, size)
+    // Extra mask blur so small ponds and coasts lose the tile stairstep.
+    const softMask = gaussianBlur(landMask, size, 3)
+    const softElev = gaussianBlur(tileElev, size, 2)
 
     const warpSeed = (world.seed ^ 0xc0a5c0a5) >>> 0
     const warpSeed2 = (warpSeed ^ 0x9e3779b9) >>> 0
@@ -658,7 +661,7 @@ export class IslandTerrain {
     }
 
     const heights = this.heights
-    heights.set(gaussianBlur(raw, grid))
+    heights.set(gaussianBlur(raw, grid, 2))
     for (let i = 0; i < heights.length; i++) {
       if (!Number.isFinite(heights[i]!)) heights[i] = SEA_LEVEL
     }
