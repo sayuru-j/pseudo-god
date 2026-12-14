@@ -99,24 +99,57 @@ function adjacentToWater(world: World, x: number, y: number): boolean {
 }
 
 /**
- * 0..1 grass density (data.g): clumpy value-noise on grass-biome tiles only.
- * ~60% of those tiles land high (≥0.4, blades visible); denser near water.
+ * Soft bare-ground mask in [0, 1] for grass biomes.
+ * Orange dirt is beaches, paths and sparse inland clearings only (≤ ~15% land).
+ */
+function bareGroundMask(world: World, x: number, y: number, type: TileType): number {
+  if (!isGrassBiomeTile(type)) return 0
+  const seed = (world.seed ^ GRASS_CLUMP_SALT ^ 0xa5a5a5a5) >>> 0
+  // Large soft patches + finer detail for path-like ribbons.
+  const n0 = valueNoise2D(seed, x * 0.11, y * 0.11)
+  const n1 = valueNoise2D(seed ^ 0x9e3779b9, x * 0.37 + 2.3, y * 0.37 + 0.9)
+  const n2 = valueNoise2D(seed ^ 0x85ebca6b, x * 0.9 + 5.1, y * 0.9 + 3.7)
+  const soft = n0 * 0.55 + n1 * 0.3 + n2 * 0.15
+  // Inland bare: soft edges, sparse (~10–15% after beach boost).
+  let bare = soft > 0.72 ? (soft - 0.72) / 0.28 : 0
+  bare = bare * bare * (3 - 2 * bare)
+  if (adjacentToWater(world, x, y)) {
+    // Beach / shore strip leans orange.
+    bare = Math.min(1, Math.max(bare, 0.55 + n1 * 0.25))
+  }
+  if (type === 'stump' || type === 'burningTree') {
+    bare = Math.min(1, Math.max(bare, 0.35))
+  }
+  return Math.min(1, bare)
+}
+
+/**
+ * 0..1 grass density (data.g): high on meadow tiles, soft-edged, none on bare.
  * Sand / water / rock stay 0.
  */
 function grassDensity(world: World, x: number, y: number, type: TileType): number {
   if (!isGrassBiomeTile(type)) return 0
+  const bare = bareGroundMask(world, x, y, type)
+  if (bare > 0.55) return 0
   const seed = (world.seed ^ GRASS_CLUMP_SALT) >>> 0
   const n0 = valueNoise2D(seed, x * 0.28, y * 0.28)
   const n1 = valueNoise2D(seed ^ 0x9e3779b9, x * 0.71 + 3.1, y * 0.71 + 1.7)
-  let score = n0 * 0.65 + n1 * 0.35
-  if (adjacentToWater(world, x, y)) score = Math.min(1, score + 0.28)
-  // Lower threshold → denser meadow with soft clump edges.
-  if (score >= 0.4) return Math.min(1, 0.7 + score * 0.3)
-  return score * 0.55
+  let score = n0 * 0.55 + n1 * 0.45
+  // Soft falloff into bare patches (no hard blobs).
+  score *= 1 - bare
+  return Math.min(1, 0.55 + score * 0.45)
 }
 
-/** Biome weights (grass, sand, rock, dirt); each tile sums to 1. */
-function biomeWeights(type: TileType, t: number, out: [number, number, number, number]): void {
+/**
+ * Biome weights (grass, sand, rock, dirt); each tile sums to 1.
+ * Meadow land is yellow-green; orange dirt only where `bare` says so.
+ */
+function biomeWeights(
+  type: TileType,
+  t: number,
+  bare: number,
+  out: [number, number, number, number],
+): void {
   let g = 0
   let s = 0
   let r = 0
@@ -125,22 +158,15 @@ function biomeWeights(type: TileType, t: number, out: [number, number, number, n
     case 'grass':
     case 'berry':
     case 'poisonBerry':
-      // Bare orange land dominant; blades paint green where density is high.
-      d = 0.78
-      g = 0.22
-      break
     case 'tree':
-      d = 0.7
-      g = 0.3
-      break
     case 'stump':
-      d = 0.75
-      g = 0.25
+    case 'burningTree': {
+      // Yellow-green meadow with soft bare orange clearings / beaches.
+      const b = Math.min(1, Math.max(0, bare))
+      g = 1 - b
+      d = b
       break
-    case 'burningTree':
-      d = 0.85
-      g = 0.15
-      break
+    }
     case 'burntStump':
       d = 0.45
       r = 0.55
@@ -214,16 +240,14 @@ function distanceField(size: number, seed: (i: number) => boolean): Float32Array
 }
 
 /**
- * Adapter between our tile `World` and folio's Terrain.js: bakes tile data into
- * textures that the grass / ground / water shaders sample by world xz, and owns
- * the smooth height field the terrain mesh, man and props stand on.
+ * Bakes tile data into textures the grass / ground / water shaders sample by
+ * world xz, and owns the smooth height field the terrain mesh stands on.
  *
- * Textures (all linear filtered, clamped, `size × size` tiles unless noted):
+ * Textures (linear filtered, clamped, `size × size` tiles unless noted):
  * - `data`   RGBA8: R elevation / 2.5, G grass density, B water depth 0..1
  *            (0 on land), A freshwater flag.
  * - `biome`  RGBA8: grass / sand / rock / dirt weights.
- * - `elevation` R16F, `(size·RES + 1)²` vertices: the height field itself, so
- *            blades follow the same smooth surface as the mesh.
+ * - `elevation` R16F, `(size·RES + 1)²` vertices: the height field itself.
  */
 export class IslandTerrain {
   readonly worldSizeUniform = uniform(1)
@@ -264,8 +288,7 @@ export class IslandTerrain {
 
     this.terrainNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
       const data = texture(this.dataTexture, worldPositionToUv(position))
-      // Footprints: the man's track render target (r) wears the grass channel
-      // down, as folio's Terrain.js does with wheel tracks.
+      // Footprints: the man's track render target (r) wears the grass channel.
       const tracks = this.ctx.tracks
       if (!tracks) return data
       const wear = texture(tracks.renderTarget.texture, tracks.worldToUv(position)).r.mul(FOOTPRINT_GAIN).oneMinus().max(0)
@@ -305,18 +328,17 @@ export class IslandTerrain {
       const weights = texture(this.biomeTexture, worldPositionToUv(position))
       const data = texture(this.dataTexture, worldPositionToUv(position))
       const perlin = this.ctx.noises.perlin
-      // Calm orange variation (folio Floor noise) — not blotchy.
+      // Soft noise variation on bare orange only — meadow stays yellow-green.
       const noiseLarge = texture(perlin, position.mul(0.028)).r
       const noiseFine = texture(perlin, position.mul(0.09).add(vec2(0.41, 0.17))).r
       const dirtNoise = smoothstep(0.25, 0.75, noiseLarge.mul(0.7).add(noiseFine.mul(0.3)))
-      // Soft darker tone under grass clumps.
-      const underGrass = smoothstep(0.35, 0.85, data.g).mul(0.22)
+      const underGrass = smoothstep(0.35, 0.85, data.g).mul(0.18)
 
-      // Sharpen the linear tile blend a little: soft but readable borders.
-      const grassW = smoothstep(0.15, 0.85, weights.x)
-      const sandW = smoothstep(0.15, 0.85, weights.y)
-      const rockW = smoothstep(0.15, 0.85, weights.z)
-      const dirtW = smoothstep(0.15, 0.85, weights.w)
+      // Soft edges on biome blend (no hard blobs).
+      const grassW = smoothstep(0.08, 0.78, weights.x)
+      const sandW = smoothstep(0.08, 0.78, weights.y)
+      const rockW = smoothstep(0.08, 0.78, weights.z)
+      const dirtW = smoothstep(0.08, 0.78, weights.w)
       const sum = grassW.add(sandW).add(rockW).add(dirtW)
       const grass = this.grassPaletteNode(position)
       const wet = smoothstep(0.15, 0.55, data.b)
@@ -327,15 +349,15 @@ export class IslandTerrain {
         underGrass,
       )
       const rockCol = mix(rock, rockShaded, smoothstep(0.4, 0.85, data.r))
-      // Folio floor slabs: tiled stone detail over the rock biome.
-      const rockSlab = this.ctx.floor ? this.ctx.floor.slabColor(position, rockCol, rockW.div(sum.max(0.0001))) : rockCol
+      const rockSlab = this.ctx.floor
+        ? this.ctx.floor.slabColor(position, rockCol, rockW.div(sum.max(0.0001)))
+        : rockCol
       const blended = grass
         .mul(grassW)
         .add(sandCol.mul(sandW))
         .add(rockSlab.mul(rockW))
         .add(dirtCol.mul(dirtW))
         .div(sum.max(0.0001))
-      // All weights collapsed (rare 5-way corner): fall back to grass.
       return mix(grass, blended, step(0.02, sum))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
   }
@@ -574,7 +596,8 @@ export class IslandTerrain {
         data[i4 + 2] = Math.round(depth * 255)
         data[i4 + 3] = type === 'freshwater' ? 255 : 0
 
-        biomeWeights(type, landT(world, x, y, type), weights)
+        const bare = bareGroundMask(world, x, y, type)
+        biomeWeights(type, landT(world, x, y, type), bare, weights)
         biome[i4] = Math.round(weights[0] * 255)
         biome[i4 + 1] = Math.round(weights[1] * 255)
         biome[i4 + 2] = Math.round(weights[2] * 255)
