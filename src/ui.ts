@@ -34,6 +34,12 @@ export interface UiCallbacks {
   onStrikeToggle?: () => void;
   onSave?: () => void;
   onLoadFile?: (file: File) => void;
+  /** Toggle clean Recording Mode (R). */
+  onRecModeToggle?: () => void;
+  /** Start/stop video capture (F9). */
+  onVideoToggle?: () => void;
+  /** Toggle highlight clips (F10). */
+  onClipsToggle?: () => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`) or `?god=1`. */
@@ -66,6 +72,14 @@ export class Ui {
   private strikeMode = false;
   private logEntries: LogEntry[] = [];
   private fileInput: HTMLInputElement | null = null;
+  private recModeBtn: HTMLButtonElement;
+  private recordBtn: HTMLButtonElement;
+  private readonly vidToolbar: HTMLElement;
+  private readonly vidRecordBtn: HTMLButtonElement;
+  private readonly vidClipsBtn: HTMLButtonElement;
+  private recModeOn = false;
+  private videoOn = false;
+  private clipsOn = false;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
     this.tooltipEl = document.createElement('div');
@@ -119,6 +133,8 @@ export class Ui {
         <button type="button" data-save title="Download save (Ctrl+S)">Save</button>
         <button type="button" data-load title="Load a .json save">Load</button>
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
+        <button type="button" data-rec-mode title="Clean camera + HUD for filming (R)">Rec Mode</button>
+        <button type="button" data-video-rec title="Start/stop video capture (F9)">● Record</button>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
@@ -280,6 +296,30 @@ export class Ui {
     this.root.querySelector('[data-load]')!.addEventListener('click', () => {
       this.fileInput?.click();
     });
+
+    this.recModeBtn = this.root.querySelector('[data-rec-mode]')!;
+    this.recordBtn = this.root.querySelector('[data-video-rec]')!;
+    this.recModeBtn.addEventListener('click', () => callbacks.onRecModeToggle?.());
+    this.recordBtn.addEventListener('click', () => callbacks.onVideoToggle?.());
+
+    // Floating toolbar while Rec Mode hides the panel (not drawn on canvas).
+    this.vidToolbar = document.createElement('div');
+    this.vidToolbar.id = 'vid-toolbar';
+    this.vidToolbar.hidden = true;
+    this.vidToolbar.innerHTML = `
+      <button type="button" data-vid-record title="Start/stop capture (F9)">● Record</button>
+      <button type="button" data-vid-clips title="Auto highlight clips (F10)">Clips</button>
+      <button type="button" data-vid-exit title="Leave Recording Mode (R)">Exit Rec</button>
+    `;
+    parent.appendChild(this.vidToolbar);
+    this.vidRecordBtn = this.vidToolbar.querySelector('[data-vid-record]')!;
+    this.vidClipsBtn = this.vidToolbar.querySelector('[data-vid-clips]')!;
+    this.vidRecordBtn.addEventListener('click', () => callbacks.onVideoToggle?.());
+    this.vidClipsBtn.addEventListener('click', () => callbacks.onClipsToggle?.());
+    this.vidToolbar
+      .querySelector('[data-vid-exit]')!
+      .addEventListener('click', () => callbacks.onRecModeToggle?.());
+    this.syncVideoButtons();
   }
 
   /** Parsed god-panel seed, or null if empty / invalid. */
@@ -377,9 +417,39 @@ export class Ui {
 
   /** Hide full HUD chrome for recording mode (minimap/hover handled outside). */
   setRecordingMode(on: boolean): void {
+    this.recModeOn = on;
     this.root.classList.toggle('rec-hidden', on);
     this.tooltipEl.classList.toggle('rec-hidden', on);
+    this.vidToolbar.hidden = !on;
     if (on) this.setHoverLabel(null);
+    this.syncVideoButtons();
+  }
+
+  setVideoRecording(on: boolean): void {
+    this.videoOn = on;
+    this.syncVideoButtons();
+  }
+
+  setClipsEnabled(on: boolean): void {
+    this.clipsOn = on;
+    this.syncVideoButtons();
+  }
+
+  private syncVideoButtons(): void {
+    this.recModeBtn.classList.toggle('active', this.recModeOn);
+    this.recModeBtn.textContent = this.recModeOn ? 'Rec Mode: On' : 'Rec Mode';
+
+    const recLabel = this.videoOn ? '■ Stop' : '● Record';
+    this.recordBtn.classList.toggle('recording', this.videoOn);
+    this.recordBtn.textContent = recLabel;
+    this.recordBtn.title = this.videoOn
+      ? 'Stop video capture (F9)'
+      : 'Start video capture (F9) — needs Rec Mode';
+
+    this.vidRecordBtn.classList.toggle('recording', this.videoOn);
+    this.vidRecordBtn.textContent = recLabel;
+    this.vidClipsBtn.classList.toggle('active', this.clipsOn);
+    this.vidClipsBtn.textContent = this.clipsOn ? 'Clips: On' : 'Clips';
   }
 
   /** Apply a speed preset from hotkeys (1–5). */

@@ -192,6 +192,28 @@ async function boot(): Promise<void> {
     onLoadFile: (file: File) => {
       void importSaveFile(file);
     },
+    onRecModeToggle: () => {
+      if (intro?.active) return;
+      if (video.isRecording) {
+        ui.logMessage(
+          clock(),
+          'Stop video capture before leaving Recording Mode',
+        );
+        return;
+      }
+      applyRecordingMode(!recording);
+    },
+    onVideoToggle: () => {
+      void toggleVideoCapture();
+    },
+    onClipsToggle: () => {
+      if (!recording) {
+        ui.logMessage(clock(), 'Turn on Rec Mode first');
+        return;
+      }
+      video.setClipsEnabled(!video.clipsEnabled);
+      ui.setClipsEnabled(video.clipsEnabled);
+    },
   };
 
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
@@ -309,6 +331,14 @@ async function boot(): Promise<void> {
       worldLayer.scale.set(Math.max(DEFAULT_ZOOM, zMin));
       cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
     }
+  };
+
+  const toggleVideoCapture = async (): Promise<void> => {
+    if (!recording) {
+      applyRecordingMode(true);
+    }
+    await video.toggle();
+    ui.setVideoRecording(video.isRecording);
   };
 
   const pulseDiscoveryZoom = (): void => {
@@ -492,27 +522,27 @@ async function boot(): Promise<void> {
     }
     if (e.key === 'F9') {
       e.preventDefault();
-      if (!recording) {
-        ui.logMessage(clock(), 'Video capture needs Recording Mode (R)');
-        return;
-      }
-      void video.toggle();
+      void toggleVideoCapture();
       return;
     }
     if (e.key === 'F10') {
       e.preventDefault();
       if (!recording) {
-        ui.logMessage(clock(), 'Highlight clips need Recording Mode (R)');
+        ui.logMessage(clock(), 'Turn on Rec Mode first');
         return;
       }
       video.setClipsEnabled(!video.clipsEnabled);
+      ui.setClipsEnabled(video.clipsEnabled);
       return;
     }
     if (e.key === 'r' || e.key === 'R') {
       e.preventDefault();
       if (intro?.active) return;
       if (video.isRecording) {
-        ui.logMessage(clock(), 'Stop video capture (F9) before leaving Recording Mode');
+        ui.logMessage(
+          clock(),
+          'Stop video capture before leaving Recording Mode',
+        );
         return;
       }
       applyRecordingMode(!recording);
