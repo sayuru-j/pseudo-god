@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { color, texture, uv, vec4 } from 'three/tsl';
+import { color, texture, uv } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -8,7 +8,7 @@ import type { Man } from '../man';
 import type { TileType, World } from '../world';
 import { createRng } from '../worldgen';
 import { Camera3D } from './camera3d';
-import { Environment, type EnvContext, type EnvQuality, type EnvSyncExtras } from './env';
+import { Environment, type EnvQuality, type EnvSyncExtras } from './env';
 import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
 import { Palette, PaletteHex } from './palette';
 import type { FittedWorldMesh } from './env/worldAssets';
@@ -58,13 +58,6 @@ const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
 ];
 
 const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'run']);
-
-const PROP_COLOR: Record<PropKind, number> = {
-  stone: PaletteHex.rock,
-  stump: PaletteHex.trunk,
-  burntStump: PaletteHex.burntTrunk,
-  campfire: PaletteHex.fire,
-};
 
 const PROP_COLOR_HEX: Record<PropKind, string> = {
   stone: Palette.rock,
@@ -139,8 +132,6 @@ export interface RenderStats {
   zoom: number;
 }
 
-type EnvFogRef = EnvContext['fog'];
-
 /** Man stand-in colours from the scene palette. */
 const MAN_SHIRT = PaletteHex.manShirt;
 const MAN_SKIN = PaletteHex.manSkin;
@@ -154,20 +145,8 @@ interface LowPolyLimbs {
   armR: THREE.Group;
 }
 
-/** Lambert node material that blends in the environment fog at the end. */
-class FoggedLambertMaterial extends THREE.MeshLambertNodeMaterial {
-  envFog: EnvFogRef | null = null;
-
-  override setupOutput(builder: THREE.NodeBuilder, outputNode: THREE.Node): THREE.Node {
-    const out = super.setupOutput(builder, outputNode) as THREE.Node<'vec4'>;
-    const fog = this.envFog;
-    if (!fog) return out;
-    return vec4(fog.strength.mix(out.rgb, fog.color), out.a);
-  }
-}
-
 /**
- * Perspective folio-style view of the live world (WebGPU, WebGL2 fallback).
+ * Perspective view of the live world (WebGPU, WebGL2 fallback).
  * Reads tiles, heights, and the man. Does not change sim rules.
  */
 export class Renderer3D {
