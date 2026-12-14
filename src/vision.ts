@@ -9,7 +9,7 @@ import {
 } from 'pixi.js';
 import { gridToScreen, TILE_H, TILE_W } from './iso';
 import type { Man } from './man';
-import { VISION_RANGE, type TileType, type World } from './world';
+import { type TileType, type World } from './world';
 
 const FOG_RGB = { r: 0x0b, g: 0x12, b: 0x20 };
 const FOG_ALPHA_VISIBLE = 0;
@@ -100,6 +100,8 @@ export class FogOverlay {
     if (nx === this.viewerX && ny === this.viewerY) return;
     this.viewerX = nx;
     this.viewerY = ny;
+    // Keep FoW “visible” ring aligned with sim LOS cache.
+    this.world?.updateSight({ x: nx, y: ny });
     this.dirty = true;
   }
 
@@ -117,8 +119,7 @@ export class FogOverlay {
     const n = world.size;
     const img = this.ctx.createImageData(n, n);
     const data = img.data;
-    const vx = this.viewerX;
-    const vy = this.viewerY;
+    const hasViewer = this.viewerX >= 0 && this.viewerY >= 0;
 
     for (let y = 0; y < n; y++) {
       for (let x = 0; x < n; x++) {
@@ -134,9 +135,8 @@ export class FogOverlay {
 
         let a = FOG_ALPHA_UNKNOWN;
         if (world.known[y]![x] !== null) {
-          const d = Math.abs(vx - x) + Math.abs(vy - y);
           a =
-            vx >= 0 && d <= VISION_RANGE
+            hasViewer && world.isVisible(x, y)
               ? FOG_ALPHA_VISIBLE
               : FOG_ALPHA_EXPLORED;
         }

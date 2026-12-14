@@ -122,7 +122,14 @@ export function stepSimMinute(sim: SimCore): SimStepResult {
     events.push(...disc);
   }
 
-  sim.brain.decide(sim.man, sim.world, { moveLocked: midTile });
+  // Keep sight cache fresh before decide so currentSight matches this tile.
+  if (!midTile) {
+    sim.world.updateSight(sim.man.pos);
+  }
+  sim.brain.decide(sim.man, sim.world, {
+    moveLocked: midTile,
+    visible: sim.world.getVisibleTiles(),
+  });
   flushLogs(sim, events);
   // Leave pendingFloats for the renderer; headless callers may discard.
 

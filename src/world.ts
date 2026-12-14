@@ -72,7 +72,13 @@ export const FIRE_RAIN_HOURS = 2;
 export const CAMPFIRE_BURN_HOURS = 12;
 
 export { MAP_SIZE, SPAWN_CLEARANCE };
-export const VISION_RANGE = 1;
+/**
+ * Circular sight radius in tiles. Exploration + FoW use this (with LOS).
+ * Kept as the single config knob for how far the man can see.
+ */
+export const SIGHT_RADIUS = 6;
+/** @deprecated Use SIGHT_RADIUS — left as alias for older call sites. */
+export const VISION_RANGE = SIGHT_RADIUS;
 /** Berries respawn after one in-game day. */
 export const BERRY_REGROW_HOURS = 24;
 
@@ -157,6 +163,37 @@ export function generateRockPlacements(
  * Mark tiles whose centres fall under a rock footprint (tile units).
  * Stone tiles are already solid; this catches mesh overhang onto grass.
  */
+/** Integer grid line from (x0,y0) to (x1,y1), inclusive. */
+export function bresenhamCells(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): GridPos[] {
+  const out: GridPos[] = [];
+  let x = x0;
+  let y = y0;
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+  for (;;) {
+    out.push({ x, y });
+    if (x === x1 && y === y1) break;
+    const e2 = err * 2;
+    if (e2 > -dy) {
+      err -= dy;
+      x += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+  return out;
+}
+
 export function stampRockFootprints(
   size: number,
   rocks: readonly RockPlacement[],
@@ -198,6 +235,11 @@ export class World {
   readonly rocks: readonly RockPlacement[];
   /** Extra blocked tiles under rock footprints (not tree/stone tile types). */
   private readonly rockBlocked: boolean[][];
+  /** Current LOS-visible tiles (cached until the man changes tile). */
+  private readonly visibleList: GridPos[] = [];
+  private readonly visibleSet = new Set<number>();
+  private sightCacheX = Number.NaN;
+  private sightCacheY = Number.NaN;
   /** In-game hour when an empty bush will regrow; -1 if full / not a bush. */
   private readonly regrowAt: number[][];
   /** Game-hour when a fire started; -1 if not burning. */
@@ -502,25 +544,83 @@ export class World {
   }
 
   /**
-   * Reveal tiles within VISION_RANGE of `pos`.
-   * Returns newly discovered (pos, type) pairs.
+   * Reveal every tile currently in sight of `pos` (circle + LOS).
+   * Recomputes the visible set only when the man's tile changes.
+   * Returns newly discovered (pos, type) pairs for the Discoveries log.
    */
   revealAround(pos: GridPos): { x: number; y: number; type: TileType }[] {
+    this.updateSight(pos);
     const found: { x: number; y: number; type: TileType }[] = [];
-    for (let dy = -VISION_RANGE; dy <= VISION_RANGE; dy++) {
-      for (let dx = -VISION_RANGE; dx <= VISION_RANGE; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) > VISION_RANGE) continue;
-        const x = pos.x + dx;
-        const y = pos.y + dy;
-        if (!this.inBounds(x, y)) continue;
-        if (this.known[y]![x] === null) {
-          const type = this.get(x, y);
-          this.known[y]![x] = type;
-          found.push({ x, y, type });
-        }
-      }
+    for (const p of this.visibleList) {
+      if (this.known[p.y]![p.x] !== null) continue;
+      const type = this.get(p.x, p.y);
+      this.known[p.y]![p.x] = type;
+      found.push({ x: p.x, y: p.y, type });
     }
     return found;
+  }
+
+  /**
+   * Tiles the man can currently see (circular SIGHT_RADIUS + Bresenham LOS).
+   * Updated by `revealAround` / `updateSight`; empty before the first call.
+   */
+  getVisibleTiles(): readonly GridPos[] {
+    return this.visibleList;
+  }
+
+  /** True if `(x,y)` is in the current sight set. */
+  isVisible(x: number, y: number): boolean {
+    if (!this.inBounds(x, y)) return false;
+    return this.visibleSet.has(y * this.size + x);
+  }
+
+  /**
+   * Refresh the visible-tile cache when the viewer tile changes.
+   * Tree/rock solid tiles block sight beyond them; the blocker itself is seen.
+   */
+  updateSight(pos: GridPos): void {
+    if (pos.x === this.sightCacheX && pos.y === this.sightCacheY) return;
+    this.sightCacheX = pos.x;
+    this.sightCacheY = pos.y;
+    this.visibleList.length = 0;
+    this.visibleSet.clear();
+
+    const r = SIGHT_RADIUS;
+    const r2 = r * r;
+    const ox = pos.x;
+    const oy = pos.y;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r2) continue;
+        const x = ox + dx;
+        const y = oy + dy;
+        if (!this.inBounds(x, y)) continue;
+        if (!this.hasLineOfSight(ox, oy, x, y)) continue;
+        const key = y * this.size + x;
+        this.visibleSet.add(key);
+        this.visibleList.push({ x, y });
+      }
+    }
+  }
+
+  /**
+   * Bresenham LOS: solid blockers (tree/rock tiles) occlude tiles behind them.
+   * The destination tile is always allowed through (blocker itself is visible).
+   */
+  private hasLineOfSight(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): boolean {
+    if (x0 === x1 && y0 === y1) return true;
+    const cells = bresenhamCells(x0, y0, x1, y1);
+    // Skip origin and destination — only intermediate tiles can occlude.
+    for (let i = 1; i < cells.length - 1; i++) {
+      const c = cells[i]!;
+      if (isSolidBlocker(this.get(c.x, c.y))) return false;
+    }
+    return true;
   }
 
   /** Nearest known tile of a given type (Manhattan), or null. */

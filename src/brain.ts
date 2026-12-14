@@ -129,6 +129,11 @@ export class Brain {
   private day1Ring = 0;
   /** When true, decide may not beginMove / sleep / eat (mid-tile). */
   private moveLocked = false;
+  /**
+   * Tiles currently in LOS sight (from World.getVisibleTiles).
+   * Exposed for later reaction phases — no behaviour uses this yet.
+   */
+  currentSight: readonly GridPos[] = [];
   private craftDay = 1;
   private combineAttemptsToday = 0;
   /** Hours until another inventory swap is allowed (max 1 / game hour). */
@@ -265,9 +270,11 @@ export class Brain {
   decide(
     man: Man,
     world: World,
-    opts: { moveLocked?: boolean } = {},
+    opts: { moveLocked?: boolean; visible?: readonly GridPos[] } = {},
   ): BrainDecision {
     this.moveLocked = opts.moveLocked ?? false;
+    // Sight set for later phases (no new behaviour yet).
+    this.currentSight = opts.visible ?? world.getVisibleTiles();
     this.syncEmptyBushes(world);
 
     if (!man.alive) {

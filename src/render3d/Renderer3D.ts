@@ -6,13 +6,22 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TILE_METERS, WALK_SPEED_MPS } from '../iso';
 import type { Man } from '../man';
 import type { TileType, World } from '../world';
-import { isWaterTile, ROCK_VARIANT_COUNT } from '../world';
+import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS } from '../world';
 import { createRng } from '../worldgen';
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
 function debugCollisionEnabled(): boolean {
   try {
     return new URLSearchParams(window.location.search).get('debugCollision') === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** `?debugSight=1` — yellow = currently visible, grey = explored but not visible. */
+function debugSightEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugSight') === '1';
   } catch {
     return false;
   }
@@ -220,6 +229,9 @@ export class Renderer3D {
   private simSpeed = 1;
   private readonly collisionDebugRoot = new THREE.Group();
   private readonly debugCollision = debugCollisionEnabled();
+  private readonly sightDebugRoot = new THREE.Group();
+  private readonly debugSight = debugSightEnabled();
+  private sightDebugKey = '';
 
   private readonly manFeet = new THREE.Vector3();
   private readonly _dofFocus = new THREE.Vector3();
@@ -315,7 +327,14 @@ export class Renderer3D {
     this.manShadow.name = 'man-contact-shadow';
 
     this.collisionDebugRoot.visible = false;
-    this.scene.add(this.propRoot, this.manGroup, this.manShadow, this.collisionDebugRoot);
+    this.sightDebugRoot.visible = false;
+    this.scene.add(
+      this.propRoot,
+      this.manGroup,
+      this.manShadow,
+      this.collisionDebugRoot,
+      this.sightDebugRoot,
+    );
     this.manGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || mesh.userData['manOutlineGhost']) return;
@@ -573,6 +592,8 @@ export class Renderer3D {
     this.env.setWorld(world, world.seed);
     this.rebuildProps();
     this.rebuildCollisionDebug(world);
+    this.sightDebugKey = '';
+    this.clearSightDebug();
     const rock = this.stoneMaterials[0];
     this.env.logDepthWriters(
       rock ? [{ name: 'rock', depthWrite: rock.depthWrite !== false }] : undefined,
@@ -643,6 +664,9 @@ export class Renderer3D {
     if (tilesDirty) {
       this.rebuildProps();
       if (this.world) this.rebuildCollisionDebug(this.world);
+    }
+    if (this.debugSight) {
+      this.updateSightDebug(world, man.x, man.y);
     }
 
     this.winTime += dt;
@@ -1345,6 +1369,75 @@ export class Renderer3D {
     }
     console.info(
       `[render3d] collision debug (?debugCollision=1): ${count} blocked tiles (${rockTiles} rock/stone, ${world.rocks.length} rock meshes)`,
+    );
+  }
+
+  private clearSightDebug(): void {
+    const mats = new Set<THREE.Material>();
+    let geo: THREE.BufferGeometry | null = null;
+    for (const child of this.sightDebugRoot.children) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      geo = child.geometry;
+      if (Array.isArray(child.material)) child.material.forEach((m) => mats.add(m));
+      else mats.add(child.material);
+    }
+    this.sightDebugRoot.clear();
+    geo?.dispose();
+    for (const m of mats) m.dispose();
+    this.sightDebugRoot.visible = false;
+  }
+
+  /** Yellow = in sight, grey = explored but not currently visible. */
+  private updateSightDebug(world: World, mx: number, my: number): void {
+    world.updateSight({ x: mx, y: my });
+    let knownCount = 0;
+    for (let y = 0; y < world.size; y++) {
+      for (let x = 0; x < world.size; x++) {
+        if (world.known[y]![x] !== null) knownCount += 1;
+      }
+    }
+    const key = `${mx},${my},${knownCount},${world.getVisibleTiles().length}`;
+    if (key === this.sightDebugKey) return;
+    this.sightDebugKey = key;
+
+    this.clearSightDebug();
+    this.sightDebugRoot.visible = true;
+
+    const geo = new THREE.PlaneGeometry(0.92, 0.92);
+    geo.rotateX(-Math.PI / 2);
+    const yellow = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const grey = new THREE.MeshBasicMaterial({
+      color: 0x888888,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      depthTest: false,
+    });
+
+    let visibleN = 0;
+    let exploredN = 0;
+    for (let y = 0; y < world.size; y++) {
+      for (let x = 0; x < world.size; x++) {
+        const known = world.known[y]![x] !== null;
+        const vis = world.isVisible(x, y);
+        if (!known && !vis) continue;
+        const mat = vis ? yellow : grey;
+        if (vis) visibleN += 1;
+        else exploredN += 1;
+        const mesh = new THREE.Mesh(geo, mat);
+        const fy = this.env.sampleSurfaceY(x + 0.5, y + 0.5) + 0.05;
+        mesh.position.set(x + 0.5, fy, y + 0.5);
+        this.sightDebugRoot.add(mesh);
+      }
+    }
+    console.info(
+      `[render3d] sight debug (?debugSight=1): visible=${visibleN} explored=${exploredN} radius=${SIGHT_RADIUS}`,
     );
   }
 

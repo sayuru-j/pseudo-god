@@ -2,7 +2,7 @@ import { Container, Graphics, Sprite } from 'pixi.js';
 import { gridToScreen, screenToGrid, TILE_H, TILE_W } from './iso';
 import { Shoreline } from './shoreline';
 import { grassVariant, getTexture, readDebugGridFlag } from './sprites';
-import { TILE_COLORS, VISION_RANGE, type TileType, type World } from './world';
+import { TILE_COLORS, type TileType, type World } from './world';
 
 export const CHUNK_SIZE = 16;
 export const VIEW_MARGIN_TILES = 4;
@@ -307,13 +307,12 @@ export function fogBrightness(
   x: number,
   y: number,
   viewerX: number,
-  viewerY: number,
+  _viewerY: number,
 ): number {
   if (world.get(x, y) === 'sea') return 1;
   if (world.known[y]![x] === null) return 0.55;
   if (viewerX < 0) return 1;
-  const d = Math.abs(viewerX - x) + Math.abs(viewerY - y);
-  return d <= VISION_RANGE ? 1 : 0.85;
+  return world.isVisible(x, y) ? 1 : 0.85;
 }
 
 function elevFactor(world: World, x: number, y: number): number {
