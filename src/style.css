@@ -362,6 +362,11 @@ body {
   border-top: 1px solid var(--panel-border);
 }
 
+.god-panel [data-god-strike].active {
+  outline: 1px solid #fbbf24;
+  background: color-mix(in srgb, #fbbf24 22%, var(--panel));
+}
+
 .god-seed,
 .god-speed {
   display: inline-flex;

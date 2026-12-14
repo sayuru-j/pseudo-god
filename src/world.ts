@@ -15,7 +15,10 @@ export type TileType =
   | 'tree'
   | 'stump'
   | 'berry'
-  | 'poisonBerry';
+  | 'poisonBerry'
+  | 'burningTree'
+  | 'burntStump'
+  | 'campfire';
 
 export const TILE_COLORS: Record<TileType, number> = {
   grass: 0x5a9e4b,
@@ -27,6 +30,9 @@ export const TILE_COLORS: Record<TileType, number> = {
   stump: 0x5a9e4b,
   berry: 0x4a8f45,
   poisonBerry: 0x4a8f45,
+  burningTree: 0xe85d04,
+  burntStump: 0x3a3030,
+  campfire: 0xf48c06,
 };
 
 export const TILE_LABELS: Record<TileType, string> = {
@@ -39,7 +45,15 @@ export const TILE_LABELS: Record<TileType, string> = {
   stump: 'stump',
   berry: 'berry bush',
   poisonBerry: 'red berry bush',
+  burningTree: 'burning tree',
+  burntStump: 'burnt stump',
+  campfire: 'campfire',
 };
+
+/** Hours of rain on a fire before it goes out. */
+export const FIRE_RAIN_HOURS = 2;
+/** Campfire burn duration. */
+export const CAMPFIRE_BURN_HOURS = 12;
 
 export { MAP_SIZE, SPAWN_CLEARANCE };
 export const VISION_RANGE = 1;
@@ -56,6 +70,14 @@ export function isWaterTile(type: TileType): boolean {
   return type === 'sea' || type === 'freshwater';
 }
 
+export function isFireTile(type: TileType): boolean {
+  return type === 'burningTree' || type === 'campfire';
+}
+
+export function isTreeBlocker(type: TileType): boolean {
+  return type === 'tree' || type === 'burningTree';
+}
+
 export class World {
   readonly size: number;
   readonly tiles: TileType[][];
@@ -70,10 +92,17 @@ export class World {
   readonly hasBerries: boolean[][];
   /** In-game hour when an empty bush will regrow; -1 if full / not a bush. */
   private readonly regrowAt: number[][];
+  /** Game-hour when a fire started; -1 if not burning. */
+  private readonly fireStartedAt: number[][];
+  /** How long this fire burns before becoming ash/stump. */
+  private readonly fireDuration: number[][];
+  /** Accumulated rain-hours on this fire. */
+  private readonly fireRainHours: number[][];
   readonly seed: number;
   readonly spawn: GridPos;
   private readonly rng: () => number;
   private gameHours = 0;
+  private fireHourCursor = 0;
 
   constructor(seed = 42) {
     const generated = generateIsland(seed);
@@ -91,6 +120,15 @@ export class World {
     );
     this.regrowAt = Array.from({ length: this.size }, () =>
       Array.from({ length: this.size }, () => -1),
+    );
+    this.fireStartedAt = Array.from({ length: this.size }, () =>
+      Array.from({ length: this.size }, () => -1),
+    );
+    this.fireDuration = Array.from({ length: this.size }, () =>
+      Array.from({ length: this.size }, () => 0),
+    );
+    this.fireRainHours = Array.from({ length: this.size }, () =>
+      Array.from({ length: this.size }, () => 0),
     );
 
     let hMin = Infinity;
@@ -118,7 +156,11 @@ export class World {
   isWalkable(x: number, y: number): boolean {
     if (!this.inBounds(x, y)) return false;
     const t = this.get(x, y);
-    return !isWaterTile(t) && t !== 'tree';
+    return !isWaterTile(t) && !isTreeBlocker(t);
+  }
+
+  get gameTime(): number {
+    return this.gameHours;
   }
 
   /** Orthogonal neighbours that are known and match `type`. */
@@ -145,6 +187,75 @@ export class World {
     this.tiles[y]![x] = 'stump';
     if (this.known[y]![x] !== null) this.known[y]![x] = 'stump';
     return true;
+  }
+
+  /** Strike a tree with lightning / god fire. */
+  igniteTree(x: number, y: number, atHour = this.gameHours): boolean {
+    if (!this.inBounds(x, y) || this.get(x, y) !== 'tree') return false;
+    const dur = 6 + Math.floor(this.rng() * 5); // 6–10 h
+    this.tiles[y]![x] = 'burningTree';
+    this.fireStartedAt[y]![x] = atHour;
+    this.fireDuration[y]![x] = dur;
+    this.fireRainHours[y]![x] = 0;
+    if (this.known[y]![x] !== null) this.known[y]![x] = 'burningTree';
+    return true;
+  }
+
+  /** Place a campfire on a walkable empty-ish tile (grass/sand/stump/ash). */
+  placeCampfire(x: number, y: number): boolean {
+    if (!this.inBounds(x, y)) return false;
+    const t = this.get(x, y);
+    if (
+      t !== 'grass' &&
+      t !== 'sand' &&
+      t !== 'stump' &&
+      t !== 'burntStump'
+    ) {
+      return false;
+    }
+    this.tiles[y]![x] = 'campfire';
+    this.fireStartedAt[y]![x] = this.gameHours;
+    this.fireDuration[y]![x] = CAMPFIRE_BURN_HOURS;
+    this.fireRainHours[y]![x] = 0;
+    if (this.known[y]![x] !== null) this.known[y]![x] = 'campfire';
+    return true;
+  }
+
+  /** All currently burning tiles (tree or campfire). */
+  listFires(): GridPos[] {
+    const out: GridPos[] = [];
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (isFireTile(this.get(x, y))) out.push({ x, y });
+      }
+    }
+    return out;
+  }
+
+  /** Nearest fire (burning tree / campfire), Manhattan, or null. */
+  nearestFire(from: GridPos): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    for (const f of this.listFires()) {
+      const d = Math.abs(from.x - f.x) + Math.abs(from.y - f.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  /** Seeded pick of a living tree tile, or null. */
+  randomTree(): GridPos | null {
+    const trees: GridPos[] = [];
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.get(x, y) === 'tree') trees.push({ x, y });
+      }
+    }
+    if (trees.length === 0) return null;
+    return trees[Math.floor(this.rng() * trees.length)]!;
   }
 
   /**
@@ -531,9 +642,15 @@ export class World {
   }
 
   /** Advance bush regrowth; returns true if any visible bush changed. */
-  advanceTime(gameHours: number): boolean {
+  /**
+   * Advance berry regrowth + fire (spread / burn-out / rain quench).
+   * Returns true if any visible tile changed.
+   */
+  advanceTime(gameHours: number, raining = false): boolean {
+    const prev = this.gameHours;
     this.gameHours = gameHours;
     let changed = false;
+
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
         if (!isBerryTile(this.get(x, y))) continue;
@@ -546,7 +663,101 @@ export class World {
         }
       }
     }
+
+    if (raining) {
+      const dt = Math.max(0, gameHours - prev);
+      if (dt > 0 && this.accumulateRain(dt)) changed = true;
+    }
+
+    // Discrete hourly fire ticks (spread + burnout).
+    while (this.fireHourCursor + 1 <= gameHours + 1e-9) {
+      this.fireHourCursor += 1;
+      if (this.tickFireHour(this.fireHourCursor)) changed = true;
+    }
+
     return changed;
+  }
+
+  private accumulateRain(dtHours: number): boolean {
+    let changed = false;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (!isFireTile(this.get(x, y))) continue;
+        this.fireRainHours[y]![x]! += dtHours;
+        if (this.fireRainHours[y]![x]! >= FIRE_RAIN_HOURS) {
+          this.extinguishFire(x, y);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  private tickFireHour(atHour: number): boolean {
+    let changed = false;
+    const spreads: GridPos[] = [];
+
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        const t = this.get(x, y);
+        if (!isFireTile(t)) continue;
+
+        const started = this.fireStartedAt[y]![x]!;
+        const dur = this.fireDuration[y]![x]!;
+        if (started >= 0 && atHour - started >= dur) {
+          this.burnOut(x, y);
+          changed = true;
+          continue;
+        }
+
+        // 20% chance to spread to an adjacent living tree.
+        if (t === 'burningTree' && this.rng() < 0.2) {
+          const dirs = [
+            { x: 1, y: 0 },
+            { x: -1, y: 0 },
+            { x: 0, y: 1 },
+            { x: 0, y: -1 },
+          ];
+          const d = dirs[Math.floor(this.rng() * dirs.length)]!;
+          spreads.push({ x: x + d.x, y: y + d.y });
+        }
+      }
+    }
+
+    for (const s of spreads) {
+      if (this.igniteTree(s.x, s.y, atHour)) changed = true;
+    }
+    return changed;
+  }
+
+  private extinguishFire(x: number, y: number): void {
+    const t = this.get(x, y);
+    if (t === 'burningTree') {
+      this.tiles[y]![x] = 'tree';
+      if (this.known[y]![x] !== null) this.known[y]![x] = 'tree';
+    } else if (t === 'campfire') {
+      this.tiles[y]![x] = 'grass';
+      if (this.known[y]![x] !== null) this.known[y]![x] = 'grass';
+    }
+    this.clearFireMeta(x, y);
+  }
+
+  private burnOut(x: number, y: number): void {
+    const t = this.get(x, y);
+    if (t === 'burningTree') {
+      this.tiles[y]![x] = 'burntStump';
+      if (this.known[y]![x] !== null) this.known[y]![x] = 'burntStump';
+    } else if (t === 'campfire') {
+      this.tiles[y]![x] = 'grass';
+      if (this.known[y]![x] !== null) this.known[y]![x] = 'grass';
+    }
+    this.clearFireMeta(x, y);
+  }
+
+  private clearFireMeta(x: number, y: number): void {
+    this.fireStartedAt[y]![x] = -1;
+    this.fireDuration[y]![x] = 0;
+    this.fireRainHours[y]![x] = 0;
   }
 
   findSpawn(): GridPos {

@@ -34,11 +34,16 @@ export const RATES = {
   seaThirstHit: 15,
   berryHungerRelief: 30,
   crushedBerryHungerRelief: 18,
+  /** Cooked berry restores 2× raw berry hunger. */
+  cookedBerryHungerRelief: 60,
   poisonEnergyDrain: 35,
   poisonThirstHit: 25,
+  fireBurnEnergy: 20,
   sleepUntil: 95,
   sickDurationHours: 6,
   sickWalkFactor: 0.45,
+  /** Lit torch lasts this many in-game hours. */
+  torchBurnHours: 4,
 } as const;
 
 export const INVENTORY_SIZE = 6;
@@ -70,6 +75,10 @@ export class Man {
   sickRemainingHours = 0;
   /** Learned that sea water is undrinkable. */
   knowsSeaIsSalty = false;
+  /** Learned fire burns — never touch again. */
+  knowsFireIsHot = false;
+  /** Absolute game-hour when carried torch expires (−1 if none). */
+  torchExpiresAt = -1;
   moveT = 1;
   fromX: number;
   fromY: number;
@@ -280,12 +289,22 @@ export class Man {
     return this.inventory.splice(index, 1)[0] ?? null;
   }
 
-  advanceNeeds(gameHours: number, sleeping: boolean): void {
-    if (!this.alive || gameHours <= 0) return;
+  /**
+   * Advance needs. Pass absolute `gameHoursAbs` so torch expiry works.
+   * Returns 'ash' if a torch burned down this step.
+   */
+  advanceNeeds(
+    gameHours: number,
+    sleeping: boolean,
+    gameHoursAbs = -1,
+  ): ItemId | null {
+    if (!this.alive || gameHours <= 0) return null;
 
     if (this.sickRemainingHours > 0) {
       this.sickRemainingHours = Math.max(0, this.sickRemainingHours - gameHours);
     }
+
+    const torchAsh = gameHoursAbs >= 0 ? this.tickTorch(gameHoursAbs) : null;
 
     this.thirst = Math.min(100, this.thirst + RATES.thirstPerHour * gameHours);
     this.hunger = Math.min(100, this.hunger + RATES.hungerPerHour * gameHours);
@@ -309,6 +328,7 @@ export class Man {
     }
 
     this.checkDeath();
+    return torchAsh;
   }
 
   beginMove(to: GridPos): void {
@@ -363,8 +383,17 @@ export class Man {
     this.action = 'eat';
   }
 
-  /** Eat a carried berry / crushed berry. */
+  eatCookedBerry(): void {
+    this.hunger = Math.max(0, this.hunger - RATES.cookedBerryHungerRelief);
+    this.action = 'eat';
+  }
+
+  /** Eat a carried berry / crushed / cooked berry. */
   eatFromInventory(): ItemId | null {
+    if (this.removeOne('cooked berry')) {
+      this.eatCookedBerry();
+      return 'cooked berry';
+    }
     if (this.removeOne('crushed berry')) {
       this.eatCrushedBerry();
       return 'crushed berry';
@@ -374,6 +403,41 @@ export class Man {
       return 'berry';
     }
     return null;
+  }
+
+  /** Touch fire: burn, learn hot, INT +1. */
+  burnOnFire(): void {
+    this.energy = Math.max(0, this.energy - RATES.fireBurnEnergy);
+    this.sickRemainingHours = RATES.sickDurationHours;
+    this.knowsFireIsHot = true;
+    this.gainIntelligence();
+    this.action = 'gather';
+    this.checkDeath();
+  }
+
+  /** Start torch burn timer when a torch is crafted. */
+  lightTorch(gameHoursAbs: number): void {
+    this.torchExpiresAt = gameHoursAbs + RATES.torchBurnHours;
+  }
+
+  /** Returns 'ash' when a torch burns out into ash. */
+  private tickTorch(gameHoursAbs: number): ItemId | null {
+    if (this.torchExpiresAt < 0) return null;
+    if (!this.hasItem('torch')) {
+      this.torchExpiresAt = -1;
+      return null;
+    }
+    if (gameHoursAbs < this.torchExpiresAt) return null;
+    this.removeOne('torch');
+    let made: ItemId | null = null;
+    if (this.hasInventorySpace()) {
+      const added = this.addItem('ash');
+      if (added.ok) made = 'ash';
+    }
+    this.torchExpiresAt = this.hasItem('torch')
+      ? gameHoursAbs + RATES.torchBurnHours
+      : -1;
+    return made;
   }
 
   eatPoisonBerry(): boolean {

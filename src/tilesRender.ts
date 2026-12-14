@@ -29,8 +29,6 @@ export class ChunkedTileMap {
   private chunksY = 0;
   private shimmerT = 0;
   private waterFrame = 0;
-  private viewerX = -1;
-  private viewerY = -1;
   private readonly debugGrid = readDebugGridFlag();
 
   private static key(cx: number, cy: number): string {
@@ -84,19 +82,6 @@ export class ChunkedTileMap {
     this.oceanBackdrop
       .rect(c.x - extent, c.y - extent, extent * 2, extent * 2)
       .fill({ color: TILE_COLORS.sea });
-  }
-
-  /** Retint when the man steps so the vision disc moves. */
-  setViewer(x: number, y: number): void {
-    const nx = Math.round(x);
-    const ny = Math.round(y);
-    if (nx === this.viewerX && ny === this.viewerY) return;
-    const prevX = this.viewerX;
-    const prevY = this.viewerY;
-    this.viewerX = nx;
-    this.viewerY = ny;
-    if (prevX >= 0) this.markDirtyAround(prevX, prevY, VISION_RANGE + 1);
-    this.markDirtyAround(nx, ny, VISION_RANGE + 1);
   }
 
   /** Advance water shimmer frames (~1.2s period). */
@@ -212,14 +197,7 @@ export class ChunkedTileMap {
     order.sort((a, b) => a.x + a.y - (b.x + b.y));
 
     for (const t of order) {
-      const spr = makeGroundSprite(
-        t.x,
-        t.y,
-        world,
-        this.waterFrame,
-        this.viewerX,
-        this.viewerY,
-      );
+      const spr = makeGroundSprite(t.x, t.y, world, this.waterFrame);
       if (!spr) continue;
       container.addChild(spr);
       if (spr.label === 'sea' || spr.label === 'freshwater') {
@@ -239,7 +217,7 @@ function groundFrame(
   if (type === 'sea') return `sea_${waterFrame}`;
   if (type === 'freshwater') return `freshwater_${waterFrame}`;
   if (type === 'sand') return 'sand';
-  // Everything else sits on grass (tree/stone/berry/stump/grass).
+  // Burning / campfire / stumps sit on grass (or sand tint via elev).
   return `grass_${grassVariant(seed, x, y)}`;
 }
 
@@ -248,8 +226,6 @@ function makeGroundSprite(
   y: number,
   world: World,
   waterFrame: number,
-  viewerX: number,
-  viewerY: number,
 ): Sprite | null {
   const type = world.get(x, y);
   const frame = groundFrame(type, world.seed, x, y, waterFrame);
@@ -261,23 +237,23 @@ function makeGroundSprite(
   spr.x = sx;
   spr.y = sy;
 
-  const bright = fogBrightness(world, x, y, viewerX, viewerY);
+  // Fog is a separate blurred overlay — tiles stay full brightness (+ elev tint).
   if (type === 'sea') {
     spr.label = 'sea';
     spr.tint = 0xffffff;
   } else if (type === 'freshwater') {
     spr.label = 'freshwater';
-    spr.tint = grayTint(bright);
+    spr.tint = 0xffffff;
   } else {
     spr.label = type;
-    spr.tint = grayTint(elevFactor(world, x, y) * bright);
+    spr.tint = grayTint(elevFactor(world, x, y));
   }
   return spr;
 }
 
 /**
- * 100% in current vision, 85% explored-but-out-of-sight, 55% never seen.
- * Sea stays full so it matches the backdrop.
+ * Minimap fog factor (overlay handles the main view).
+ * 100% visible, 85% explored, 55% never seen; sea always full.
  */
 export function fogBrightness(
   world: World,

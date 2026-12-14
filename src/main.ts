@@ -2,6 +2,7 @@ import { Application, Container, Text } from 'pixi.js';
 import { Brain, type FloatingText } from './brain';
 import { createCameraController, setupCameraControls } from './camera';
 import { ManActor, PropLayer } from './entities';
+import { FireLayer } from './fireLayer';
 import {
   formatGameClock,
   GAME_MINUTE_HOURS,
@@ -15,8 +16,16 @@ import {
 import { Man } from './man';
 import { Minimap } from './minimap';
 import { loadAllSprites } from './sprites';
+import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
-import { Ui } from './ui';
+import { GOD_MODE, Ui } from './ui';
+import {
+  discoveryLabel,
+  FogOverlay,
+  HighlightLayer,
+  VisionLight,
+} from './vision';
+import { Weather } from './weather';
 import {
   DEFAULT_SEED,
   isBerryTile,
@@ -39,6 +48,7 @@ interface Sim {
   world: World;
   man: Man;
   brain: Brain;
+  weather: Weather;
   seed: number;
   gameHours: number;
   diedLogged: boolean;
@@ -76,17 +86,33 @@ async function boot(): Promise<void> {
   const tileMap = new ChunkedTileMap();
   const entityLayer = new Container();
   entityLayer.sortableChildren = true;
+  const fogOverlay = new FogOverlay();
+  const fireLayer = new FireLayer();
+  const highlights = new HighlightLayer();
   const floatLayer = new Container();
-  // Props + man share one sortable layer so iso depth works.
-  worldLayer.addChild(tileMap.root, entityLayer, floatLayer);
+  const stormFx = new StormFx();
+  // Ground → entities → soft fog → fire/smoke (through fog) → highlights.
+  worldLayer.addChild(
+    tileMap.root,
+    entityLayer,
+    fogOverlay.root,
+    fireLayer.root,
+    stormFx.boltGfx,
+    highlights.root,
+    floatLayer,
+  );
   pixi.stage.addChild(worldLayer);
+  pixi.stage.addChild(stormFx.root);
 
   const props = new PropLayer(entityLayer);
   const manActor = new ManActor();
+  const visionLight = new VisionLight();
+  visionLight.attach(manActor.root);
   entityLayer.addChild(manActor.root);
   const floats: ActiveFloat[] = [];
   const minimap = new Minimap(appRoot);
   let ui!: Ui;
+  let strikeMode = false;
   const cam = createCameraController((following) => {
     ui.setFollowing(following);
   });
@@ -116,6 +142,11 @@ async function boot(): Promise<void> {
       const next = seedFromInput !== null ? seedFromInput : rollRandomSeed();
       loadWorld(next);
     },
+    onStrikeToggle: () => {
+      if (!GOD_MODE) return;
+      strikeMode = !strikeMode;
+      ui.setStrikeMode(strikeMode);
+    },
   };
 
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
@@ -133,20 +164,27 @@ async function boot(): Promise<void> {
       props.refreshAround(sim.man.x, sim.man.y, 2);
     }
     tileMap.redrawDirty();
+    fireLayer.sync(sim.world);
   };
 
   const loadWorld = (seed: number): void => {
     Object.assign(sim, createSim(seed >>> 0));
     hourAcc = 0;
+    strikeMode = false;
+    ui.setStrikeMode(false);
     writeSeedToUrl(sim.seed);
     ui.setSeed(sim.seed);
     ui.clearLog();
     clearFloats(floats, floatLayer);
+    highlights.clear();
+    fireLayer.clear();
     tileMap.rebuild(sim.world);
     props.rebuild(sim.world);
-    revealStart(sim, ui);
-    tileMap.setViewer(sim.man.x, sim.man.y);
-    props.applyFog(sim.man.x, sim.man.y);
+    fogOverlay.rebuild(sim.world);
+    revealStart(sim, ui, highlights);
+    fogOverlay.setViewer(sim.man.x, sim.man.y);
+    fogOverlay.sync();
+    fireLayer.sync(sim.world);
     tileMap.markAllDirty();
     tileMap.redrawDirty();
     manActor.update(sim.man);
@@ -155,6 +193,7 @@ async function boot(): Promise<void> {
     );
     cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+    stormFx.resize(pixi.screen.width, pixi.screen.height);
     minimap.draw(sim.world, sim.man);
     pushHud(ui, sim, clock());
   };
@@ -165,14 +204,17 @@ async function boot(): Promise<void> {
 
   tileMap.rebuild(sim.world);
   props.rebuild(sim.world);
-  revealStart(sim, ui);
-  tileMap.setViewer(sim.man.x, sim.man.y);
-  props.applyFog(sim.man.x, sim.man.y);
+  fogOverlay.rebuild(sim.world);
+  revealStart(sim, ui, highlights);
+  fogOverlay.setViewer(sim.man.x, sim.man.y);
+  fogOverlay.sync();
+  fireLayer.sync(sim.world);
   tileMap.markAllDirty();
   tileMap.redrawDirty();
   manActor.update(sim.man);
   cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
   tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+  stormFx.resize(pixi.screen.width, pixi.screen.height);
   minimap.draw(sim.world, sim.man);
   pushHud(ui, sim, clock());
 
@@ -184,15 +226,45 @@ async function boot(): Promise<void> {
     pixi,
     () => sim.world.size,
   );
-  setupHoverLabels(worldLayer, canvasHost, () => sim, ui);
+  setupHoverLabels(worldLayer, canvasHost, () => sim, ui, highlights);
+  setupGodStrike(
+    worldLayer,
+    canvasHost,
+    () => sim,
+    () => strikeMode,
+    (on) => {
+      strikeMode = on;
+      ui.setStrikeMode(on);
+    },
+    (pos) => {
+      if (!sim.world.igniteTree(pos.x, pos.y)) return;
+      stormFx.strikeAt(pos.x, pos.y);
+      fireLayer.sync(sim.world);
+      props.refreshAround(pos.x, pos.y, 1);
+      tileMap.markDirtyAround(pos.x, pos.y, 1);
+      tileMap.redrawDirty();
+      ui.logMessage(`Day ${sim.man.calendarDay}`, 'The god struck a tree.');
+      fogOverlay.markDirty();
+    },
+  );
 
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
-    tickFloats(floats, floatLayer, sim.man, dt / 1000);
+    const dtSec = dt / 1000;
+    tickFloats(floats, floatLayer, sim.man, dtSec);
+    visionLight.tick(dtSec);
+    highlights.tick(dtSec, sim.man);
+    fireLayer.tick(dtSec);
+    stormFx.resize(pixi.screen.width, pixi.screen.height);
+    stormFx.setRaining(sim.weather.isStorming(sim.gameHours));
     cam.tick(sim.man, pixi, worldLayer, sim.world.size);
-    tileMap.setViewer(sim.man.x, sim.man.y);
-    props.applyFog(sim.man.x, sim.man.y);
-    tileMap.tickShimmer(dt / 1000, sim.world.size);
+    const shake = stormFx.tick(dtSec);
+    worldLayer.x += shake.x;
+    worldLayer.y += shake.y;
+    const view = sim.man.renderPos();
+    fogOverlay.setViewer(view.x, view.y);
+    fogOverlay.sync();
+    tileMap.tickShimmer(dtSec, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
 
     minimapAcc += dt;
@@ -228,7 +300,21 @@ async function boot(): Promise<void> {
     ) {
       hourAcc -= GAME_MINUTE_HOURS;
       steps += 1;
-      if (runGameMinute(sim, ui, clock, floats, floatLayer)) {
+      if (
+        runGameMinute(
+          sim,
+          ui,
+          clock,
+          floats,
+          floatLayer,
+          fogOverlay,
+          highlights,
+          fireLayer,
+          stormFx,
+          props,
+          tileMap,
+        )
+      ) {
         tilesDirty = true;
       }
     }
@@ -249,18 +335,48 @@ function runGameMinute(
   clock: () => string,
   floats: ActiveFloat[],
   floatLayer: Container,
+  fogOverlay: FogOverlay,
+  highlights: HighlightLayer,
+  fireLayer: FireLayer,
+  stormFx: StormFx,
+  props: PropLayer,
+  tileMap: ChunkedTileMap,
 ): boolean {
   let tilesDirty = false;
   const beforeAction = sim.man.action;
 
   sim.gameHours += GAME_MINUTE_HOURS;
-  if (sim.world.advanceTime(sim.gameHours)) tilesDirty = true;
+  const raining = sim.weather.isStorming(sim.gameHours);
+  if (sim.world.advanceTime(sim.gameHours, raining)) {
+    tilesDirty = true;
+    fireLayer.sync(sim.world);
+  }
+
+  for (const strike of sim.weather.tick(sim.gameHours, sim.world)) {
+    if (sim.world.igniteTree(strike.pos.x, strike.pos.y, sim.gameHours)) {
+      stormFx.strikeAt(strike.pos.x, strike.pos.y);
+      fireLayer.sync(sim.world);
+      props.refreshAround(strike.pos.x, strike.pos.y, 1);
+      tileMap.markDirtyAround(strike.pos.x, strike.pos.y, 1);
+      tilesDirty = true;
+      ui.logMessage(`Day ${sim.man.calendarDay}`, 'Lightning struck a tree.');
+      fogOverlay.markDirty();
+    }
+  }
 
   sim.man.tickCalendar(sim.gameHours);
   sim.brain.tickCraftDay(sim.man.calendarDay);
 
   const sleeping = sim.man.action === 'sleep';
-  sim.man.advanceNeeds(GAME_MINUTE_HOURS, sleeping);
+  const torchAsh = sim.man.advanceNeeds(
+    GAME_MINUTE_HOURS,
+    sleeping,
+    sim.gameHours,
+  );
+  if (torchAsh === 'ash') {
+    ui.logMessage(clock(), 'Discovered ASH');
+    highlights.spawnDiscovery(sim.man.x, sim.man.y, 'ASH');
+  }
   sim.brain.noteIdleTime(sim.man, GAME_MINUTE_HOURS);
 
   if (!sim.man.alive) {
@@ -273,22 +389,31 @@ function runGameMinute(
     if (sim.man.moving) {
       return tilesDirty;
     }
-    if (revealAndLog(sim, ui, clock())) tilesDirty = true;
+    if (revealAndLog(sim, ui, clock(), fogOverlay, highlights)) tilesDirty = true;
   }
 
   sim.brain.decide(sim.man, sim.world);
   flushBrainLogs(sim.brain, ui, clock());
-  spawnFloats(sim.brain.takePendingFloats(), floats, floatLayer, sim.man);
-  if (revealAndLog(sim, ui, clock())) tilesDirty = true;
+  spawnFloats(
+    sim.brain.takePendingFloats(),
+    floats,
+    floatLayer,
+    sim.man,
+    highlights,
+  );
+  if (revealAndLog(sim, ui, clock(), fogOverlay, highlights)) tilesDirty = true;
 
   if (
     sim.man.action === 'eat' ||
     sim.man.action === 'gather' ||
-    beforeAction === 'gather'
+    sim.man.action === 'craft' ||
+    beforeAction === 'gather' ||
+    beforeAction === 'craft'
   ) {
     tilesDirty = true;
   }
 
+  fireLayer.sync(sim.world);
   return tilesDirty;
 }
 
@@ -296,16 +421,20 @@ function createSim(seed: number): Sim {
   const world = new World(seed);
   const man = new Man(world.findSpawn());
   const brain = new Brain(world.seed);
+  const weather = new Weather(world.seed);
   const sim: Sim = {
     world,
     man,
     brain,
+    weather,
     seed: world.seed,
     gameHours: START_GAME_HOURS,
     diedLogged: false,
     seenTypes: new Set(),
   };
-  world.advanceTime(sim.gameHours);
+  world.advanceTime(sim.gameHours, false);
+  // Roll storms for the starting day so mid-day loads still get weather.
+  weather.tick(sim.gameHours, world);
   return sim;
 }
 
@@ -348,13 +477,14 @@ function rollRandomSeed(): number {
   return buf[0]!;
 }
 
-function revealStart(sim: Sim, ui: Ui): void {
+function revealStart(sim: Sim, ui: Ui, highlights: HighlightLayer): void {
   logNewTypes(
     sim.world.revealAround(sim.man.pos),
     sim.seenTypes,
     ui,
     formatGameClock(sim.gameHours),
     sim.man,
+    highlights,
   );
 }
 
@@ -365,9 +495,23 @@ function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
 }
 
 /** Reveal fog; returns true if anything new was seen (tiles need redraw). */
-function revealAndLog(sim: Sim, ui: Ui, clockLabel: string): boolean {
+function revealAndLog(
+  sim: Sim,
+  ui: Ui,
+  clockLabel: string,
+  fogOverlay: FogOverlay,
+  highlights: HighlightLayer,
+): boolean {
   const discovered = sim.world.revealAround(sim.man.pos);
-  logNewTypes(discovered, sim.seenTypes, ui, clockLabel, sim.man);
+  if (discovered.length > 0) fogOverlay.markDirty();
+  logNewTypes(
+    discovered,
+    sim.seenTypes,
+    ui,
+    clockLabel,
+    sim.man,
+    highlights,
+  );
   return discovered.length > 0;
 }
 
@@ -376,25 +520,57 @@ function logNewTypes(
   seenTypes: Set<TileType>,
   ui: Ui,
   clockLabel: string,
-  man?: Man,
+  man: Man | undefined,
+  highlights: HighlightLayer,
 ): void {
   for (const d of discovered) {
     if (seenTypes.has(d.type)) continue;
     seenTypes.add(d.type);
     man?.gainIntelligence();
-    ui.logDiscovery(clockLabel, d.type);
+    if (d.type === 'burningTree') {
+      ui.logMessage(clockLabel, 'Discovered FIRE. Bright. Warm.');
+      highlights.spawnDiscovery(d.x, d.y, 'FIRE');
+    } else if (d.type === 'burntStump') {
+      ui.logMessage(clockLabel, 'Discovered ASH');
+      highlights.spawnDiscovery(d.x, d.y, 'ASH');
+    } else if (d.type === 'campfire') {
+      ui.logMessage(clockLabel, 'Discovered CAMPFIRE');
+      highlights.spawnDiscovery(d.x, d.y, 'CAMPFIRE');
+    } else {
+      ui.logDiscovery(clockLabel, d.type);
+      highlights.spawnDiscovery(d.x, d.y, discoveryLabel(d.type));
+    }
   }
 }
+
+const DISCOVERY_FLOATS = new Set([
+  'FIRE',
+  'SMOKE',
+  'ASH',
+  'TORCH',
+  'CAMPFIRE',
+]);
 
 function spawnFloats(
   pending: FloatingText[],
   floats: ActiveFloat[],
   layer: Container,
   man: Man,
+  highlights: HighlightLayer,
 ): void {
   const p = man.renderPos();
   const s = gridToScreen(p.x, p.y);
   for (const f of pending) {
+    const discovered = /^Discovered\s+(.+)$/i.exec(f.text);
+    if (discovered) {
+      const label = discovered[1]!.trim().split(/[.\s]/)[0]!.toUpperCase();
+      highlights.spawnDiscovery(man.x, man.y, label);
+      continue;
+    }
+    const upper = f.text.toUpperCase();
+    if (DISCOVERY_FLOATS.has(upper)) {
+      highlights.spawnDiscovery(man.x, man.y, upper);
+    }
     const text = new Text({
       text: f.text,
       style: {
@@ -410,6 +586,34 @@ function spawnFloats(
     layer.addChild(text);
     floats.push({ text, life: f.life });
   }
+}
+
+function setupGodStrike(
+  worldLayer: Container,
+  host: HTMLElement,
+  getSim: () => Sim,
+  getStrikeMode: () => boolean,
+  setStrikeMode: (on: boolean) => void,
+  onStrike: (pos: { x: number; y: number }) => void,
+): void {
+  host.addEventListener('pointerdown', (e) => {
+    if (!getStrikeMode()) return;
+    if (e.button !== 0) return;
+    const sim = getSim();
+    const rect = host.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const scale = worldLayer.scale.x;
+    const worldX = (sx - worldLayer.x) / scale;
+    const worldY = (sy - worldLayer.y) / scale;
+    const tile = pickTileAt(sim.world, worldX, worldY);
+    if (!tile) return;
+    if (sim.world.get(tile.x, tile.y) !== 'tree') return;
+    e.preventDefault();
+    e.stopPropagation();
+    onStrike(tile);
+    setStrikeMode(false);
+  });
 }
 
 function tickFloats(
@@ -448,29 +652,34 @@ function setupHoverLabels(
   host: HTMLElement,
   getSim: () => Sim,
   ui: Ui,
+  highlights: HighlightLayer,
 ): void {
   const update = (e: PointerEvent): void => {
-    const label = pickHoverLabel(
+    const hit = pickHover(
       worldLayer,
       host,
       getSim(),
       e.clientX,
       e.clientY,
     );
-    ui.setHoverLabel(label, e.clientX, e.clientY);
+    highlights.setHover(hit.tile);
+    ui.setHoverLabel(hit.label, e.clientX, e.clientY);
   };
 
   host.addEventListener('pointermove', update);
-  host.addEventListener('pointerleave', () => ui.setHoverLabel(null));
+  host.addEventListener('pointerleave', () => {
+    highlights.setHover(null);
+    ui.setHoverLabel(null);
+  });
 }
 
-function pickHoverLabel(
+function pickHover(
   worldLayer: Container,
   host: HTMLElement,
   sim: Sim,
   clientX: number,
   clientY: number,
-): string | null {
+): { label: string | null; tile: { x: number; y: number } | null } {
   const { world, man } = sim;
   const rect = host.getBoundingClientRect();
   const sx = clientX - rect.left;
@@ -484,27 +693,27 @@ function pickHoverLabel(
   const manDx = worldX - manScreen.x;
   const manDy = worldY - (manScreen.y - 12);
   if (manDx * manDx + manDy * manDy < 18 * 18) {
-    return man.alive ? 'The man' : 'The man (dead)';
+    return {
+      label: man.alive ? 'The man' : 'The man (dead)',
+      tile: null,
+    };
   }
 
   const tile = pickTileAt(world, worldX, worldY);
-  if (!tile) {
-    // Outside the finite map — endless sea.
-    return 'Sea';
+  if (!tile || !world.inBounds(tile.x, tile.y)) {
+    return { label: 'Sea', tile: null };
   }
 
-  if (!world.inBounds(tile.x, tile.y)) return 'Sea';
-
   const type = world.get(tile.x, tile.y);
-  // Water is always visible, so always label it.
-  if (type === 'sea') return 'Sea';
-  if (type === 'freshwater') return 'Freshwater';
-  if (world.known[tile.y]![tile.x] === null) return 'Unknown';
+  if (type === 'sea') return { label: 'Sea', tile };
+  if (world.known[tile.y]![tile.x] === null) {
+    return { label: 'Unknown', tile };
+  }
   let label = titleCase(TILE_LABELS[type]);
   if (isBerryTile(type) && !world.hasBerries[tile.y]![tile.x]) {
     label += ' (empty)';
   }
-  return label;
+  return { label, tile };
 }
 
 function deathMessage(sim: Sim): string {

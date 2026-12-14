@@ -19,6 +19,8 @@ export interface UiCallbacks {
    * otherwise pick a random seed (caller decides how).
    */
   onNewWorld: (seedFromInput: number | null) => void;
+  /** Toggle god lightning-strike targeting mode. */
+  onStrikeToggle?: () => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`). */
@@ -41,12 +43,14 @@ export class Ui {
   private speedBtns: HTMLButtonElement[] = [];
   private speedInput: HTMLInputElement | null = null;
   private seedInput: HTMLInputElement | null = null;
+  private strikeBtn: HTMLButtonElement | null = null;
   private tooltipEl: HTMLElement;
   private toggleBtn: HTMLButtonElement;
   private paused = false;
   private following = true;
   private speed = 1;
   private panelOpen = true;
+  private strikeMode = false;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
     this.tooltipEl = document.createElement('div');
@@ -111,6 +115,7 @@ export class Ui {
                   <input type="number" data-god-seed step="1" title="World seed — Enter to load" />
                 </label>
                 <button type="button" data-reset-seed title="Load default seed ${DEFAULT_SEED}">Reset to ${DEFAULT_SEED}</button>
+                <button type="button" data-god-strike title="Click a tree to strike it with lightning">⚡ Strike</button>
                 <label class="god-speed">
                   <span>Speed</span>
                   <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
@@ -144,6 +149,7 @@ export class Ui {
     this.toggleBtn = this.root.querySelector('[data-hud-toggle]')!;
     this.speedInput = this.root.querySelector('[data-god-speed]');
     this.seedInput = this.root.querySelector('[data-god-seed]');
+    this.strikeBtn = this.root.querySelector('[data-god-strike]');
 
     this.renderInventorySlots([]);
     this.setSeed(seed);
@@ -186,6 +192,12 @@ export class Ui {
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
         callbacks.onLoadSeed(DEFAULT_SEED);
+      });
+    }
+
+    if (this.strikeBtn && callbacks.onStrikeToggle) {
+      this.strikeBtn.addEventListener('click', () => {
+        callbacks.onStrikeToggle!();
       });
     }
 
@@ -309,6 +321,18 @@ export class Ui {
     if (this.seedInput) this.seedInput.value = String(seed);
   }
 
+  setStrikeMode(on: boolean): void {
+    this.strikeMode = on;
+    if (this.strikeBtn) {
+      this.strikeBtn.classList.toggle('active', on);
+      this.strikeBtn.textContent = on ? '⚡ Click a tree…' : '⚡ Strike';
+    }
+  }
+
+  isStrikeMode(): boolean {
+    return this.strikeMode;
+  }
+
   clearLog(): void {
     this.logEl.replaceChildren();
   }
@@ -341,7 +365,13 @@ export class Ui {
             ? 'SEA'
             : type === 'freshwater'
               ? 'FRESHWATER'
-              : TILE_LABELS[type].toUpperCase();
+              : type === 'burningTree'
+                ? 'FIRE'
+                : type === 'burntStump'
+                  ? 'ASH'
+                  : type === 'campfire'
+                    ? 'CAMPFIRE'
+                    : TILE_LABELS[type].toUpperCase();
     li.textContent = `${clockLabel}: Discovered ${name}`;
     this.prependLog(li);
   }

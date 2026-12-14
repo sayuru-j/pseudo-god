@@ -1,7 +1,8 @@
 import type { GridPos } from './iso';
 import { createRng } from './worldgen';
-import { Man, MAX_STACK, RATES } from './man';
+import { Man, MAX_STACK, NEED, RATES } from './man';
 import {
+  findPlaceRecipe,
   findRecipe,
   findWorldRecipe,
   missingRecipeInputs,
@@ -9,7 +10,12 @@ import {
   RECIPES,
   type ItemId,
 } from './recipes';
-import { isBerryTile, type TileType, type World } from './world';
+import {
+  isBerryTile,
+  isFireTile,
+  type TileType,
+  type World,
+} from './world';
 
 /** Idle explore: short legs, short targets. */
 const EXPLORE_LEG_MIN = 3;
@@ -33,11 +39,16 @@ const CRAFTED_ITEMS = new Set<ItemId>([
   'bundle',
   'crushed berry',
   'log',
+  'torch',
+  'cooked berry',
+  'ash',
 ]);
 /** Energy below this (absolute %) → tired → sleep in place. */
 const TIRED_ENERGY = 25;
 /** Don't sleep while thirst satisfaction is below this. */
 const SLEEP_MIN_THIRST_SAT = 20;
+/** Smoke landmark pull range (Manhattan). */
+const SMOKE_RANGE = 15;
 
 export type Urgency =
   | 'thirst'
@@ -74,6 +85,9 @@ export class Brain {
   private loggedSalty = false;
   private loggedSearchThirst = false;
   private loggedSearchHunger = false;
+  private loggedSmokeDiscover = false;
+  /** After one close look (and optional touch), stop chasing smoke. */
+  private fireCuriosityDone = false;
   private craftAccHours = 0;
   private craftDay = 1;
   private combineAttemptsToday = 0;
@@ -171,6 +185,16 @@ export class Brain {
       return this.lastDecision;
     }
 
+    // ——— Fire curiosity (needs all > 30%): smoke landmark + approach ———
+    if (
+      man.thirstSat > NEED.critical &&
+      man.hungerSat > NEED.critical &&
+      man.energySat > NEED.critical
+    ) {
+      const fire = this.reactToFire(man, world);
+      if (fire) return fire;
+    }
+
     // ——— c) Needs 30–60%: proactively visit known sources ———
     if (man.satProactive(man.thirstSat) && this.hasKnownWater(man, world)) {
       return this.seekDrink(man, world, 'proactive drink');
@@ -209,6 +233,12 @@ export class Brain {
         }
       }
 
+      const place = this.tryPlaceCampfire(man, world);
+      if (place) return place;
+
+      const fireCraft = this.tryFireCraft(man, world);
+      if (fireCraft) return fireCraft;
+
       const chop = this.tryChopTree(man, world);
       if (chop) return chop;
 
@@ -243,8 +273,198 @@ export class Brain {
   }
 
   private hasKnownFood(man: Man, world: World): boolean {
-    if (man.hasItem('berry') || man.hasItem('crushed berry')) return true;
+    if (
+      man.hasItem('berry') ||
+      man.hasItem('crushed berry') ||
+      man.hasItem('cooked berry')
+    ) {
+      return true;
+    }
     return world.knowsEdibleFood(this.avoidedFood);
+  }
+
+  /**
+   * One-shot smoke landmark: walk over, look (maybe touch), then release.
+   * After that, only opportunistic crafts if already adjacent — no re-chase.
+   */
+  private reactToFire(man: Man, world: World): BrainDecision | null {
+    const fire = world.nearestFire(man.pos);
+    if (!fire) return null;
+    const dist = Math.abs(man.x - fire.x) + Math.abs(man.y - fire.y);
+
+    if (dist <= SMOKE_RANGE && !this.loggedSmokeDiscover) {
+      this.loggedSmokeDiscover = true;
+      this.pendingLogs.push('Discovered SMOKE');
+      this.pendingFloats.push({ text: 'SMOKE', life: 1.5 });
+    }
+
+    // Standing on fire: burn once or step off; never park here.
+    if (dist === 0 && isFireTile(world.get(man.x, man.y))) {
+      if (!man.knowsFireIsHot) {
+        man.burnOnFire();
+        this.fireCuriosityDone = true;
+        this.pendingLogs.push('touched FIRE. Hot! Burned.');
+        this.pendingLogs.push('Learned: fire is hot');
+        this.lastDecision = { urgency: 'gather', detail: 'burned by fire' };
+        return this.lastDecision;
+      }
+      const away = world.randomStep(man.pos);
+      if (away) {
+        man.beginMove(away);
+        this.lastDecision = { urgency: 'explore', detail: 'backing from fire' };
+        return this.lastDecision;
+      }
+      return null;
+    }
+
+    // Curiosity finished: don't pull him back; crafts run from idle band.
+    if (this.fireCuriosityDone || man.knowsFireIsHot) return null;
+
+    if (dist > SMOKE_RANGE) return null;
+
+    // Arrived: one close look, optional touch, then move on.
+    if (dist === 1) {
+      if (!man.knowsFireIsHot && man.intelligence < 6 && this.rng() < 0.55) {
+        man.burnOnFire();
+        this.fireCuriosityDone = true;
+        this.pendingLogs.push('touched FIRE. Hot! Burned.');
+        this.pendingLogs.push('Learned: fire is hot');
+        this.lastDecision = { urgency: 'gather', detail: 'burned by fire' };
+        return this.lastDecision;
+      }
+
+      // Watched from a tile away — curiosity satisfied, resume exploring.
+      this.fireCuriosityDone = true;
+      man.action = 'idle';
+      this.lastDecision = { urgency: 'explore', detail: 'watched fire — moving on' };
+      return this.lastDecision;
+    }
+
+    // Still approaching for the first look.
+    const ring = world.walkableNeighbours(fire);
+    if (ring.length === 0) {
+      this.fireCuriosityDone = true;
+      return null;
+    }
+    const goal = ring.reduce((b, p) => {
+      const db = Math.abs(b.x - man.x) + Math.abs(b.y - man.y);
+      const dp = Math.abs(p.x - man.x) + Math.abs(p.y - man.y);
+      return dp < db ? p : b;
+    });
+    if (goal.x === man.x && goal.y === man.y) {
+      this.fireCuriosityDone = true;
+      return null;
+    }
+
+    const step = world.stepTowardWobbly(man.pos, goal);
+    if (!step) {
+      this.fireCuriosityDone = true;
+      return null;
+    }
+    man.beginMove(step);
+    this.lastDecision = {
+      urgency: 'explore',
+      detail: `drawn to smoke (${fire.x},${fire.y})`,
+    };
+    return this.lastDecision;
+  }
+
+  private tryFireCraft(man: Man, world: World): BrainDecision | null {
+    // stick + fire → torch; berry + campfire → cooked berry
+    const adjFire = this.adjacentFire(man, world);
+    if (!adjFire) return null;
+    const tile = world.get(adjFire.x, adjFire.y);
+
+    if (man.hasItem('stick') && man.hasInventorySpace()) {
+      const wr = findWorldRecipe('stick', tile);
+      if (wr && (!man.foundRecipes.has(wr.id) || man.countItem('torch') < 1)) {
+        if (!man.removeOne('stick')) return null;
+        const added = man.addItem(wr.output);
+        man.lightTorch(world.gameTime);
+        const first = man.markRecipeFound(wr.id);
+        const outLabel = man.itemLabel(wr.output);
+        this.pendingLogs.push(`stick + fire = ${outLabel}!`);
+        if (added.newDiscovery) {
+          this.pendingLogs.push(`Discovered ${outLabel.toUpperCase()}`);
+        }
+        if (first) this.pendingLogs.push(wr.description);
+        this.pendingFloats.push({ text: outLabel, life: 1.8 });
+        man.action = 'craft';
+        this.lastDecision = { urgency: 'craft', detail: `crafted ${outLabel}` };
+        return this.lastDecision;
+      }
+    }
+
+    if (man.hasItem('berry') && man.hasInventorySpace() && tile === 'campfire') {
+      const wr = findWorldRecipe('berry', 'campfire');
+      if (wr && (!man.foundRecipes.has(wr.id) || man.countItem('cooked berry') < 1)) {
+        if (!man.removeOne('berry')) return null;
+        const added = man.addItem(wr.output);
+        const first = man.markRecipeFound(wr.id);
+        const outLabel = man.itemLabel(wr.output);
+        this.pendingLogs.push(`berry + campfire = ${outLabel}!`);
+        if (added.newDiscovery) {
+          this.pendingLogs.push(`Discovered ${outLabel.toUpperCase()}`);
+        }
+        if (first) this.pendingLogs.push(wr.description);
+        this.pendingFloats.push({ text: outLabel, life: 1.8 });
+        man.action = 'craft';
+        this.lastDecision = { urgency: 'craft', detail: `crafted ${outLabel}` };
+        return this.lastDecision;
+      }
+    }
+
+    return null;
+  }
+
+  private tryPlaceCampfire(man: Man, world: World): BrainDecision | null {
+    if (!man.hasItem('torch') || !man.hasItem('bundle')) return null;
+    const recipe = findPlaceRecipe('torch', 'bundle');
+    if (!recipe) return null;
+    if (man.foundRecipes.has(recipe.id) && world.nearestFire(man.pos)) {
+      // Already knows how; only place if no fire nearby and we want one — skip spam.
+      return null;
+    }
+
+    const here = world.get(man.x, man.y);
+    if (
+      here !== 'grass' &&
+      here !== 'sand' &&
+      here !== 'stump' &&
+      here !== 'burntStump'
+    ) {
+      return null;
+    }
+    if (!man.removeOne('torch') || !man.removeOne('bundle')) return null;
+    if (!world.placeCampfire(man.x, man.y)) {
+      man.addItem('torch');
+      man.addItem('bundle');
+      return null;
+    }
+    man.torchExpiresAt = -1;
+    const first = man.markRecipeFound(recipe.id);
+    this.pendingLogs.push('torch + bundle = campfire!');
+    this.pendingLogs.push('Discovered CAMPFIRE');
+    if (first) this.pendingLogs.push(recipe.description);
+    this.pendingFloats.push({ text: 'CAMPFIRE', life: 1.8 });
+    man.action = 'craft';
+    this.lastDecision = { urgency: 'craft', detail: 'built campfire' };
+    return this.lastDecision;
+  }
+
+  private adjacentFire(man: Man, world: World): GridPos | null {
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const x = man.x + d.x;
+      const y = man.y + d.y;
+      if (!world.inBounds(x, y)) continue;
+      if (isFireTile(world.get(x, y))) return { x, y };
+    }
+    return null;
   }
 
   private surviveDrink(man: Man, world: World): BrainDecision {
@@ -326,7 +546,11 @@ export class Brain {
     world: World,
     mode: string,
   ): BrainDecision {
-    if (man.hasItem('berry') || man.hasItem('crushed berry')) {
+    if (
+      man.hasItem('berry') ||
+      man.hasItem('crushed berry') ||
+      man.hasItem('cooked berry')
+    ) {
       return this.eatCarried(man);
     }
 
@@ -476,6 +700,8 @@ export class Brain {
    * for an undiscovered recipe, and never past 1 of that crafted item.
    */
   private pairIsUseful(man: Man, a: ItemId, b: ItemId): boolean {
+    // Place recipes are handled by tryPlaceCampfire, not inventory combine.
+    if (findPlaceRecipe(a, b)) return false;
     const recipe = findRecipe(a, b);
     if (!recipe || !man.foundRecipes.has(recipe.id)) return true;
     if (man.countItem(recipe.output) >= 1) return false;
