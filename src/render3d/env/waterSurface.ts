@@ -14,13 +14,9 @@ const FRUSTUM_CORNERS = [
 ] as const
 
 /**
- * Reliable TSL water, adapted from folio WaterSurface.js without physics, ice,
- * weather or the viewport hash-blur.
- *
- * Infinite sea (folio technique): unit plane scaled to cover the camera's
- * ground footprint (screen-corner raycasts onto the sea plane), xz snapped to
- * that footprint's centre each tick. Depth colour uses the palette; foam,
- * ripples and man-edge rings ride on top.
+ * Infinite sea plane: scaled to the camera ground footprint, xz snapped each
+ * tick. Depth colour uses the palette; foam and fine noise stay in the shallow
+ * band only — deep water is a smooth gradient with subtle large ripples.
  */
 export class WaterSurface {
   readonly geometry: THREE.PlaneGeometry
@@ -68,41 +64,50 @@ export class WaterSurface {
       const fresh = data.a
       const localDepth = water.surfaceElevationUniform.sub(terrain.elevationNode(xz))
 
-      // Depth colour — open ocean (clamped UV past the island edge) reads deep.
-      const depthNoise = texture(perlin, xz.mul(0.045)).r.sub(0.5)
-      const depth = data.b.add(depthNoise.mul(0.07)).clamp(0, 1)
-      const seaDepth = mix(this.seaShallow, this.seaDeep, smoothstep(0.08, 0.85, depth))
-      // Optional warm shore mix at the waterline (very shallow only).
-      const shoreMix = smoothstep(0.14, 0.0, depth).mul(0.55)
+      // Smooth depth gradient — no fine speckles in the deep.
+      const depthSlow = texture(perlin, xz.mul(0.012)).r.sub(0.5)
+      const depth = data.b.add(depthSlow.mul(0.04)).clamp(0, 1)
+      // Shallow #5bc2b9 → deep #13375f; warm shore only at the waterline.
+      const seaDepth = mix(this.seaShallow, this.seaDeep, smoothstep(0.05, 0.9, depth))
+      const shoreMix = smoothstep(0.12, 0.0, depth).mul(0.5)
       const seaColor = mix(seaDepth, this.seaShore, shoreMix)
       const freshColor = mix(this.freshShallow, this.freshDeep, smoothstep(0.1, 0.65, depth))
       const base = mix(seaColor, freshColor, fresh).toVar()
 
-      // Ripples: two scrolling octaves, calmer on freshwater.
-      const amplitude = this.rippleStrength.mul(mix(1, 0.35, fresh))
-      const scroll = wind.direction.mul(wind.localTime.mul(2.5))
-      const ripple1 = texture(perlin, xz.mul(0.16).add(scroll)).r
-      const ripple2 = texture(perlin, xz.mul(0.37).sub(scroll.mul(0.7)).add(vec2(0.5, 0.25))).r
+      // Shallow band mask: foam / fine noise only where depth < 0.3.
+      const shallow = float(1).sub(smoothstep(0.18, 0.32, depth))
+
+      // Deep: subtle large-scale ripples only.
+      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.55))
+      const deepRipple = texture(perlin, xz.mul(0.028).add(scrollSlow)).r
+      base.addAssign(deepRipple.sub(0.5).mul(0.035).mul(this.rippleStrength).mul(float(1).sub(shallow.mul(0.5))))
+
+      // Shallow: finer ripples + foam glints (gated by shallow mask).
+      const amplitude = this.rippleStrength.mul(mix(1, 0.35, fresh)).mul(shallow)
+      const scroll = wind.direction.mul(wind.localTime.mul(2.2))
+      const ripple1 = texture(perlin, xz.mul(0.14).add(scroll)).r
+      const ripple2 = texture(perlin, xz.mul(0.32).sub(scroll.mul(0.7)).add(vec2(0.5, 0.25))).r
       const ripples = ripple1.mul(0.6).add(ripple2.mul(0.4))
-      base.addAssign(ripples.sub(0.5).mul(0.14).mul(amplitude))
-      const glint = smoothstep(0.64, 0.76, ripples).mul(amplitude)
-      base.assign(mix(base, this.foamColor, glint.mul(0.2)))
+      base.addAssign(ripples.sub(0.5).mul(0.1).mul(amplitude))
+      const glint = smoothstep(0.66, 0.78, ripples).mul(amplitude)
+      base.assign(mix(base, this.foamColor, glint.mul(0.16)))
 
       // Rings around the man when he is at the water's edge.
       const toMan = xz.sub(this.manPosition.xz).length()
       const manNearWater = smoothstep(1.0, 0.25, this.manPosition.y.sub(water.surfaceElevationUniform))
       const manFalloff = smoothstep(1.7, 0.2, toMan)
       const ringWave = sin(toMan.mul(15).sub(this.time.mul(4.5))).mul(0.5).add(0.5)
-      const ring = smoothstep(0.72, 0.9, ringWave).mul(manFalloff).mul(manNearWater)
+      const ring = smoothstep(0.72, 0.9, ringWave).mul(manFalloff).mul(manNearWater).mul(shallow)
       base.assign(mix(base, this.foamColor, ring.mul(0.55)))
 
-      // Shore foam: static band at the waterline + a slow outward pulse.
+      // Shore foam line (kept) — waterline band + slow outward pulse, shallow only.
+      const depthNoise = texture(perlin, xz.mul(0.045)).r.sub(0.5)
       const edge = localDepth.add(depthNoise.mul(0.05))
       const foamBand = smoothstep(0.06, 0.018, edge)
       const phase = fract(this.time.mul(0.11).add(depthNoise.mul(0.6)))
       const pulseCentre = phase.mul(0.16).add(0.05)
       const pulse = smoothstep(0.03, 0.0, abs(edge.sub(pulseCentre))).mul(float(1).sub(phase)).mul(0.7)
-      const foam = foamBand.add(pulse).clamp(0, 1).mul(mix(1, 0.6, fresh))
+      const foam = foamBand.add(pulse).clamp(0, 1).mul(mix(1, 0.6, fresh)).mul(shallow)
       base.assign(mix(base, this.foamColor, foam))
 
       return base
