@@ -189,6 +189,8 @@ export class Foliage {
       alphaNode,
       // Solid leaf pixels only — soft edges discard before depth write.
       alphaTest: 0.35,
+      // Opaque survivors write depth so GreaterDepth man outline sees canopy.
+      depthWrite: true,
       // Cards face the camera; DoubleSide covers backfaces when clusters overlap.
       side: THREE.DoubleSide,
       // Bounce off dark ground was washing foliage toward purple/mud.

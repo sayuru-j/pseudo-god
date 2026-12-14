@@ -68,7 +68,8 @@ export class Trees {
   private readonly ownsModel: boolean
   private readonly burning: boolean
   private readonly leafBoost: number
-  private readonly trunkMaterial: MeshDefaultMaterial
+  /** Opaque bark — depthWrite true so man outline GreaterDepth can see trunks. */
+  readonly trunkMaterial: MeshDefaultMaterial
   private readonly flicker = uniform(0)
   private bodies: THREE.InstancedMesh | null = null
   private references: THREE.Object3D[] = []

@@ -2,7 +2,6 @@ import * as THREE from 'three/webgpu'
 import { pass, renderOutput } from 'three/tsl'
 import { createRng } from '../../worldgen'
 import type { TileType, World } from '../../world'
-import type { ManOutline } from '../manOutline'
 import { Palette } from '../palette'
 import { Bushes } from './bushes'
 import type { EnvContext, EnvQuality } from './context'
@@ -292,14 +291,6 @@ export class Environment {
     this.burningTrees?.leaves.setNearManFade(on)
   }
 
-  /**
-   * Outline is in-scene (GreaterDepth); kept so Renderer3D can attach the
-   * toggle callback without rebuilding the beauty pipeline.
-   */
-  setManOutline(outline: ManOutline | null): void {
-    outline?.setOnEnabledChange(null)
-  }
-
   setWorld(world: World, seed: number): void {
     this.world = world
     this.seed = seed
@@ -361,11 +352,7 @@ export class Environment {
     }
   }
 
-  /**
-   * Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom.
-   * Man X-ray outline is drawn in-scene (GreaterDepth ghosts), not here —
-   * a viewZ composite of a second pass wiped the beauty buffer on 0.187.
-   */
+  /** Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom. */
   private buildPipeline(scene: THREE.Scene, camera: THREE.Camera): void {
     const renderer = this.ctx.renderer as THREE.WebGPURenderer
     const quality = this.ctx.quality
@@ -383,11 +370,39 @@ export class Environment {
 
     this.pipeline = new THREE.RenderPipeline(renderer)
     if (quality === 'high') {
+      // Additive composite: DOF'd beauty + bloom (folio Rendering.js).
       this.pipeline.outputNode = this.dofPass.node.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
     } else {
+      // Low: bloom only (no DOF), matching folio quality level 1.
       this.pipeline.outputNode = scenePassColor.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
     }
     this.pipeline.needsUpdate = true
+  }
+
+  private depthWritersLogged = false
+
+  /** Dev: log which env materials write depth (outline needs opaque writers). */
+  logDepthWriters(extras?: { name: string; depthWrite: boolean }[]): void {
+    if (!import.meta.env.DEV || this.depthWritersLogged) return
+    if (!this.terrainMesh || !this.grass || !this.oakTrees) return
+    const rows: { name: string; depthWrite: boolean }[] = []
+    const note = (name: string, mat: { depthWrite?: boolean } | null | undefined) => {
+      if (!mat) return
+      rows.push({ name, depthWrite: mat.depthWrite !== false })
+    }
+    note('terrain', this.terrainMesh.material)
+    note('grass', this.grass.material)
+    note('oak-trunk', this.oakTrees.trunkMaterial)
+    note('oak-foliage', this.oakTrees.leaves.material.instance)
+    note('birch-trunk', this.birchTrees?.trunkMaterial)
+    note('birch-foliage', this.birchTrees?.leaves.material.instance)
+    note('cherry-trunk', this.cherryTrees?.trunkMaterial)
+    note('cherry-foliage', this.cherryTrees?.leaves.material.instance)
+    note('bush-foliage', this.bushes?.foliage.material.instance)
+    note('water', this.water?.surface.material)
+    if (extras) rows.push(...extras)
+    console.info('[render3d] depthWrite', rows)
+    this.depthWritersLogged = true
   }
 
   private releasePipeline(): void {

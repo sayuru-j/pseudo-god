@@ -14,50 +14,51 @@ const FILL_HEX = '#c8c2c1'
 const RIM_HEX = '#fff2e8'
 const FILL_ALPHA = 0.4
 const RIM_ALPHA = 0.95
+const DEBUG_HEX = '#ff00ff'
+const DEBUG_ALPHA = 0.6
+
+/** `?debugOutline=1` — magenta overlay, no depth test, to verify ghost binding. */
+function debugOutlineEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugOutline') === '1'
+  } catch {
+    return false
+  }
+}
 
 /**
- * Occlusion X-ray for the man.
+ * In-scene occlusion X-ray for the man.
  *
- * Ghost meshes share the man's skeleton (or local transform), live in the
- * same scene graph, and use GreaterDepth so they only draw where solid
- * occluders (foliage with depthWrite, trunks, rocks, terrain) already wrote
- * closer depth. Grass keeps depthWrite false and never triggers this.
- *
- * Drawn in-scene (renderOrder 1000) rather than a post composite — the
- * two-pass viewZ mix broke the beauty buffer (cyan void) on three@0.187.
+ * Ghost meshes share each source's skeleton (or local transform) and use
+ * GreaterDepth so they only draw where solid occluders already wrote closer
+ * depth (foliage alphaTest 0.35, trunks, rocks, terrain). Grass and the
+ * contact-shadow blob keep depthWrite false and never trigger this.
  */
 export class ManOutline {
   enabled = true
 
-  /** Kept for Environment API compat; ghosts are not in a separate scene. */
-  readonly outlineScene = new THREE.Scene()
-
   private readonly root: THREE.Object3D
   private readonly material: THREE.MeshBasicNodeMaterial
   private readonly ghosts: THREE.Object3D[] = []
-  private built = false
-  private onEnabledChange: ((on: boolean) => void) | null = null
+  private readonly debug = debugOutlineEnabled()
 
   constructor(manRoot: THREE.Object3D) {
     this.root = manRoot
-    this.outlineScene.background = null
-    this.material = createOutlineMaterial()
+    this.material = createOutlineMaterial(this.debug)
+    if (this.debug) {
+      console.info('[render3d] manOutline debug mode (?debugOutline=1): magenta, depthTest off')
+    }
   }
 
-  setOnEnabledChange(cb: ((on: boolean) => void) | null): void {
-    this.onEnabledChange = cb
-  }
-
+  /** Drop ghost meshes (call before clearing the man visual tree). */
   clear(): void {
     this.disposeGhosts()
   }
 
+  /** Rebuild ghosts after the man visual is swapped (GLB / low-poly). */
   rebuild(): void {
     this.disposeGhosts()
-    if (!this.enabled) {
-      this.built = false
-      return
-    }
+    if (!this.enabled) return
 
     this.root.updateMatrixWorld(true)
     this.root.traverse((obj) => {
@@ -81,8 +82,8 @@ export class ManOutline {
       ghost.castShadow = false
       ghost.receiveShadow = false
       ghost.renderOrder = 1000
-      ghost.layers.set(0)
 
+      // Same parent + local transform as the source so pose stays locked.
       ghost.position.copy(mesh.position)
       ghost.quaternion.copy(mesh.quaternion)
       ghost.scale.copy(mesh.scale)
@@ -90,7 +91,11 @@ export class ManOutline {
       mesh.parent?.add(ghost)
       this.ghosts.push(ghost)
     })
-    this.built = true
+    if (import.meta.env.DEV) {
+      console.info(
+        `[render3d] manOutline ghosts ×${this.ghosts.length}${this.debug ? ' (debug)' : ''}`,
+      )
+    }
   }
 
   setEnabled(on: boolean): void {
@@ -98,27 +103,33 @@ export class ManOutline {
     this.enabled = on
     if (on) this.rebuild()
     else this.disposeGhosts()
-    this.onEnabledChange?.(on)
-  }
-
-  sync(): void {
-    if (!this.built || !this.enabled) return
   }
 
   dispose(): void {
     this.disposeGhosts()
     this.material.dispose()
-    this.onEnabledChange = null
   }
 
   private disposeGhosts(): void {
     for (const ghost of this.ghosts) ghost.removeFromParent()
     this.ghosts.length = 0
-    this.built = false
   }
 }
 
-function createOutlineMaterial(): THREE.MeshBasicNodeMaterial {
+function createOutlineMaterial(debug: boolean): THREE.MeshBasicNodeMaterial {
+  if (debug) {
+    const mat = new THREE.MeshBasicNodeMaterial({
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      fog: false,
+    })
+    mat.toneMapped = false
+    mat.outputNode = Fn(() => vec4(color(DEBUG_HEX), float(DEBUG_ALPHA)))()
+    return mat
+  }
+
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: true,
@@ -131,7 +142,7 @@ function createOutlineMaterial(): THREE.MeshBasicNodeMaterial {
     polygonOffsetUnits: -4,
   })
   mat.toneMapped = false
-  // Solid fill + crisp fresnel rim (no discard).
+  // Fill #c8c2c1 @ 0.40 + rim #fff2e8 up to 0.95. Values stay ≤ 1 (no bloom).
   mat.outputNode = Fn(() => {
     const nDotV = abs(normalView.dot(positionViewDirection)).clamp(0, 1)
     const rim = float(1).sub(nDotV).smoothstep(0.25, 0.75)
