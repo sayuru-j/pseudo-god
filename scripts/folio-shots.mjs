@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-const url = 'http://localhost:5173/?r=3d&seed=69'
+const url = 'http://localhost:5173/?seed=69'
 const port = 9344
 const userData = await mkdtemp(join(tmpdir(), 'r3d-folio-'))
 const outDir = join(process.cwd(), 'art', 'folio-match')

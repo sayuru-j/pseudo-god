@@ -12,8 +12,8 @@ const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const outDir = join(process.cwd(), 'art', 'coast-accept')
 await mkdir(outDir, { recursive: true })
 
-const base = 'http://localhost:5173/?r=3d&seed=1000&time=12:00'
-const debugUrl = 'http://localhost:5173/?r=3d&seed=1000&time=12:00&debugWater=1'
+const base = 'http://localhost:5173/?seed=1000&time=12:00'
+const debugUrl = 'http://localhost:5173/?seed=1000&time=12:00&debugWater=1'
 
 async function withPage(url, fn) {
   const port = 9345 + Math.floor(Math.random() * 200)

@@ -1,5 +1,5 @@
 /**
- * Headless GPU sample of ?r=3d at zoom 1 and max zoom.
+ * Headless GPU sample of 3D at zoom 1 and max zoom.
  * Usage: node scripts/bench-3d.mjs [url]
  */
 import { spawn } from 'node:child_process';
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const url = process.argv[2] ?? 'http://localhost:5173/?r=3d&seed=69';
+const url = process.argv[2] ?? 'http://localhost:5173/?seed=69';
 const port = 9333;
 const userData = await mkdtemp(join(tmpdir(), 'r3d-bench-'));
 const outDir = join(tmpdir(), 'r3d-shots');

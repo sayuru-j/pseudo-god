@@ -43,9 +43,7 @@ export interface UiCallbacks {
   /** Cinematic photo still (P) — opens overlay; Enter downloads. */
   onPhoto?: () => void;
   onVolume?: (volume: number) => void;
-  /** Switch between the Pixi (2D) and three.js (3D) clients; caller reloads the page. */
-  onRendererToggle?: () => void;
-  /** Flip 3D quality (High / Low). Only shown in 3D mode. */
+  /** Flip 3D quality (High / Low). */
   onQualityToggle?: () => void;
   /** 3D view-settings panel changes (visual only). */
   onViewSettingsChange?: (patch: Record<string, unknown>) => void;
@@ -53,11 +51,9 @@ export interface UiCallbacks {
   onViewSettingsReset?: () => void;
 }
 
-export type RendererMode = '2d' | '3d';
 export type UiQuality = 'low' | 'high';
 
 export interface UiOptions {
-  rendererMode?: RendererMode;
   quality?: UiQuality;
 }
 
@@ -102,9 +98,7 @@ export class Ui {
   private volumeInput: HTMLInputElement;
   private volumeLabel: HTMLElement;
   private muted = false;
-  private rendererBtn: HTMLButtonElement;
   private qualityBtn: HTMLButtonElement;
-  private rendererMode: RendererMode;
   private quality: UiQuality;
 
   constructor(
@@ -113,7 +107,6 @@ export class Ui {
     callbacks: UiCallbacks,
     options: UiOptions = {},
   ) {
-    this.rendererMode = options.rendererMode ?? '2d';
     this.quality = options.quality ?? 'high';
     this.tooltipEl = document.createElement('div');
     this.tooltipEl.id = 'hover-label';
@@ -169,7 +162,6 @@ export class Ui {
         <button type="button" data-rec-mode title="Clean camera + HUD for filming (R)">Rec Mode</button>
         <button type="button" data-video-rec title="Start/stop video capture (F9)">● Record</button>
         <button type="button" data-photo title="Cinematic photo (P)">Photo</button>
-        <button type="button" data-renderer-toggle></button>
         <button type="button" data-quality title="Toggle 3D render quality"></button>
         <label class="vol" title="Master volume (M to mute)">
           <span data-vol-label>Vol</span>
@@ -204,9 +196,7 @@ export class Ui {
               </div>`
             : ''
         }
-        ${
-          this.rendererMode === '3d'
-            ? `<details class="view-panel" data-view-panel>
+        <details class="view-panel" data-view-panel>
                 <summary>View</summary>
                 <div class="view-grid">
                   <label>Time
@@ -256,9 +246,7 @@ export class Ui {
                   <label class="view-check"><input type="checkbox" data-view-fade-trees /> Fade trees near man</label>
                   <button type="button" data-view-reset>Reset to default</button>
                 </div>
-              </details>`
-            : ''
-        }
+              </details>
       </section>
       <section class="log-panel" aria-label="Discovery log">
         <h2>Discoveries</h2>
@@ -435,11 +423,9 @@ export class Ui {
     });
     this.syncVideoButtons();
 
-    this.rendererBtn = this.root.querySelector('[data-renderer-toggle]')!;
     this.qualityBtn = this.root.querySelector('[data-quality]')!;
-    this.rendererBtn.addEventListener('click', () => callbacks.onRendererToggle?.());
     this.qualityBtn.addEventListener('click', () => callbacks.onQualityToggle?.());
-    this.syncRendererButtons();
+    this.syncQualityButton();
     this.wireViewPanel(callbacks);
   }
 
@@ -602,28 +588,15 @@ export class Ui {
     setCheck('[data-view-fade-trees]', s.fadeTreesNearMan ?? false);
   }
 
-  /** Show which client is running (`2D` Pixi / `3D` three.js). */
-  setRendererMode(mode: RendererMode): void {
-    this.rendererMode = mode;
-    this.syncRendererButtons();
-  }
-
   /** Update the 3D quality label. */
   setQuality(quality: UiQuality): void {
     this.quality = quality;
-    this.syncRendererButtons();
+    this.syncQualityButton();
   }
 
-  private syncRendererButtons(): void {
-    const is3d = this.rendererMode === '3d';
-    this.rendererBtn.textContent = is3d ? '3D' : '2D';
-    this.rendererBtn.classList.toggle('active', is3d);
-    this.rendererBtn.title = is3d
-      ? 'Rendering with three.js — click for 2D (reloads)'
-      : 'Rendering with Pixi — click for 3D (reloads)';
-    this.qualityBtn.hidden = !is3d;
-    this.qualityBtn.style.display = is3d ? '' : 'none';
-    this.qualityBtn.textContent = this.quality === 'high' ? 'Quality: High' : 'Quality: Low';
+  private syncQualityButton(): void {
+    this.qualityBtn.textContent =
+      this.quality === 'high' ? 'Quality: High' : 'Quality: Low';
   }
 
   /** Parsed god-panel seed, or null if empty / invalid. */
@@ -927,19 +900,7 @@ function parseClockValue(raw: string): number | null {
   return h + min / 60;
 }
 
-/** CSS sprite from public/sprites/icons.png atlas (16×16 cells). */
-const ICON_SHEET: Partial<Record<ItemId, { x: number; y: number }>> = {
-  stick: { x: 0, y: 0 },
-  'sharp stone': { x: 16, y: 0 },
-  axe: { x: 32, y: 0 },
-};
-
-function inventoryIconEl(item: ItemId): HTMLElement | null {
-  const cell = ICON_SHEET[item];
-  if (!cell) return null;
-  const el = document.createElement('span');
-  el.className = 'inv-icon';
-  el.style.backgroundImage = 'url(/sprites/icons.png)';
-  el.style.backgroundPosition = `-${cell.x}px -${cell.y}px`;
-  return el;
+/** Inventory icons used the retired 2D sprite sheet — labels only now. */
+function inventoryIconEl(_item: ItemId): HTMLElement | null {
+  return null;
 }

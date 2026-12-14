@@ -107,7 +107,7 @@ async function main() {
     )
   }
 
-  console.log('\nDone. Reload ?r=3d.')
+  console.log('\nDone. Reload the app.')
 }
 
 main().catch((err) => {

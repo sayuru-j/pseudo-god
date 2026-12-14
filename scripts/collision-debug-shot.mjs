@@ -13,7 +13,7 @@ const outDir = join(process.cwd(), 'art', 'collision-accept')
 await mkdir(outDir, { recursive: true })
 
 const url =
-  'http://localhost:5173/?r=3d&seed=1000&time=12:00&debugCollision=1'
+  'http://localhost:5173/?seed=1000&time=12:00&debugCollision=1'
 
 const port = 9401 + Math.floor(Math.random() * 200)
 const userData = await mkdtemp(join(tmpdir(), 'r3d-col-'))

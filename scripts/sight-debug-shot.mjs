@@ -12,7 +12,7 @@ const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const outDir = join(process.cwd(), 'art', 'sight-accept')
 await mkdir(outDir, { recursive: true })
 
-const url = 'http://localhost:5173/?r=3d&seed=1000&time=12:00&debugSight=1'
+const url = 'http://localhost:5173/?seed=1000&time=12:00&debugSight=1'
 
 const port = 9501 + Math.floor(Math.random() * 200)
 const userData = await mkdtemp(join(tmpdir(), 'r3d-sight-'))

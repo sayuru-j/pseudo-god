@@ -1,4 +1,3 @@
-import type { Application } from 'pixi.js';
 import { gameAudio } from './audio';
 
 export const CAPTURE_W = 1920;
@@ -68,28 +67,20 @@ function slugEvent(name: string): string {
 }
 
 export interface VideoCaptureOptions {
-  /** Live canvas to capture (Pixi or three.js). */
+  /** Live WebGPU canvas to capture. */
   getCanvas: () => HTMLCanvasElement;
   host: HTMLElement;
   parent: HTMLElement;
   getMeta: () => CaptureMeta;
   getClock: () => string;
   onLog: (msg: string) => void;
-  /**
-   * Optional Pixi 1080p lock. When omitted (three.js), capture uses the live
-   * canvas size — WebGPU streams whatever is on screen.
-   */
-  pixi?: Application;
 }
 
 /**
- * Full-session recorder + rolling highlight buffer.
- * Pixi path locks to 1080p; three.js path captures the live WebGPU canvas.
+ * Full-session recorder + rolling highlight buffer (live WebGPU canvas).
  */
 export class VideoCapture {
   private readonly getCanvas: () => HTMLCanvasElement;
-  private readonly pixi: Application | null;
-  private readonly host: HTMLElement;
   private readonly badge: HTMLElement;
   private readonly getMeta: () => CaptureMeta;
   private readonly onLog: (msg: string) => void;
@@ -107,14 +98,12 @@ export class VideoCapture {
   private startedAt = 0;
   private meta: CaptureMeta | null = null;
   private dayEnd = 1;
-  private prevResizeTo: HTMLElement | Window | null = null;
   private fpsWarnAt = 0;
   private badgeTimer = 0;
 
   constructor(opts: VideoCaptureOptions) {
     this.getCanvas = opts.getCanvas;
-    this.pixi = opts.pixi ?? null;
-    this.host = opts.host;
+    void opts.host;
     this.getMeta = opts.getMeta;
     this.onLog = opts.onLog;
     void opts.getClock;
@@ -162,11 +151,8 @@ export class VideoCapture {
     this.pendingClips = [];
     this.startedAt = performance.now();
 
-    this.lock1080();
-
     const canvas = this.getCanvas();
     if (!canvas || typeof canvas.captureStream !== 'function') {
-      this.unlockResolution();
       this.onLog('Video capture failed: canvas stream unavailable');
       return;
     }
@@ -174,13 +160,11 @@ export class VideoCapture {
     try {
       videoStream = canvas.captureStream(CAPTURE_FPS);
     } catch (err) {
-      this.unlockResolution();
       console.warn('[video] captureStream failed', err);
       this.onLog('Video capture failed: captureStream error');
       return;
     }
     if (!videoStream.getVideoTracks().length) {
-      this.unlockResolution();
       this.onLog('Video capture failed: no video track');
       return;
     }
@@ -216,7 +200,6 @@ export class VideoCapture {
       };
       this.bufRec.start(CHUNK_MS);
     } catch (err) {
-      this.unlockResolution();
       this.mixedStream.getTracks().forEach((t) => {
         if (t.kind === 'video') t.stop();
       });
@@ -247,8 +230,6 @@ export class VideoCapture {
       if (t.kind === 'video') t.stop();
     });
     this.mixedStream = null;
-
-    this.unlockResolution();
 
     const meta = this.meta ?? this.getMeta();
     const dayA = meta.dayStart;
@@ -414,32 +395,6 @@ export class VideoCapture {
         );
       }
     });
-  }
-
-  private lock1080(): void {
-    const pixi = this.pixi;
-    if (!pixi) return;
-    this.prevResizeTo = pixi.resizeTo ?? null;
-    pixi.resizeTo = null!;
-    pixi.renderer.resize(CAPTURE_W, CAPTURE_H);
-    const canvas = pixi.canvas;
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.objectFit = 'contain';
-  }
-
-  private unlockResolution(): void {
-    const pixi = this.pixi;
-    if (!pixi) return;
-    pixi.resizeTo = this.prevResizeTo ?? this.host;
-    const w = this.host.clientWidth || window.innerWidth;
-    const h = this.host.clientHeight || window.innerHeight;
-    pixi.renderer.resize(w, h);
-    pixi.resize();
-    const canvas = pixi.canvas;
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.objectFit = '';
   }
 
   private updateBadge(elapsedSec: number): void {

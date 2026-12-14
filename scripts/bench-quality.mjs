@@ -1,5 +1,5 @@
 /**
- * Sample fps/draws at high and low quality for ?r=3d.
+ * Sample fps/draws at high and low quality for 3D.
  */
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -21,7 +21,7 @@ const proc = spawn(
     '--disable-gpu-sandbox',
     '--enable-unsafe-webgpu',
     '--window-size=1600,900',
-    'http://localhost:5173/?r=3d&seed=69',
+    'http://localhost:5173/?seed=69',
   ],
   { stdio: 'ignore' },
 );

@@ -1,7 +1,16 @@
 import { gameAudio } from '../audio';
-import { GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
+import { formatGameClock, GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
 import { PhotoCapture } from '../photoCapture';
-import { readRecFlag } from '../recording';
+import {
+  applyGameState,
+  captureGameState,
+  clearAutosave,
+  downloadGameState,
+  parseGameStateJson,
+  readAutosave,
+  writeAutosave,
+  type GameState,
+} from '../save';
 import type { SimStepEvent } from '../simCore';
 import {
   clockLabel,
@@ -11,11 +20,11 @@ import {
   type SimCore,
 } from '../simCore';
 import { GOD_MODE, Ui } from '../ui';
+import { readFastFlag, readRecFlag, speedFromKey } from '../urlFlags';
 import { VideoCapture } from '../videoCapture';
-import { DEFAULT_SEED } from '../world';
+import { DEFAULT_SEED, TILE_LABELS, type TileType } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
 import type { EnvQuality, EnvSyncExtras } from './env';
-import { switchRenderer } from './flags';
 import {
   gameHoursToProgress,
   progressToGameHours,
@@ -60,8 +69,7 @@ declare global {
 const MAX_STEPS_PER_FRAME = 12_000;
 
 /**
- * Same sim as the Pixi client (`createSimCore` / `stepSimMinute`), drawn with three.js.
- * Pixi is not started. Open with `?r=3d`.
+ * Sole client: same sim (`createSimCore` / `stepSimMinute`), drawn with three.js.
  */
 export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   appRoot.innerHTML = '';
@@ -87,18 +95,27 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   let paused = false;
   let extrasOverride: EnvSyncExtras | null = null;
-  let speed = 1;
+  let speed = readFastFlag() ? 10 : 1;
   let sim!: SimCore;
   let hourAcc = 0;
   let diedLogged = false;
   let strikeMode = false;
   let pendingTilesDirty = false;
   let recording = readRecFlag();
+  let lastAutosaveHour = -1;
   /** Previous man render position (tiles), for velocity (grass push, foliage). */
   let prevPos: { x: number; y: number } | null = null;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
+
+  let pendingContinue: GameState | null = null;
+  const autosave = readAutosave();
+  if (autosave && !readRecFlag()) {
+    const choice = await offerContinue(appRoot, autosave);
+    if (choice === 'continue') pendingContinue = autosave;
+    else if (choice === 'new') clearAutosave();
+  }
 
   const setStrikeMode = (on: boolean): void => {
     strikeMode = on;
@@ -146,73 +163,134 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
   };
 
-  const ui = new Ui(appRoot, readSeed(), {
-    onPauseToggle: () => {
-      paused = !paused;
-    },
-    onSpeedChange: (next) => {
-      speed = Math.max(0, next);
-    },
-    onFollowToggle: () => {
-      if (recording) return;
-      if (view.isFollowing()) view.setFollow(false);
-      else view.setFollow(true);
-    },
-    onLoadSeed: (seed) => load(seed),
-    onNewWorld: (seedFromInput) => {
-      load(seedFromInput ?? rollSeed());
-    },
-    onStrikeToggle: GOD_MODE
-      ? () => {
-          setStrikeMode(!strikeMode);
+  const snapshot = (): GameState =>
+    captureGameState(sim, speed, ui.getLogEntries());
+
+  const exportSave = (): void => {
+    downloadGameState(snapshot());
+    ui.logEvent(clockLabel(sim), 'Game saved.');
+  };
+
+  const doAutosave = (): void => {
+    writeAutosave(snapshot());
+    lastAutosaveHour = Math.floor(sim.gameHours);
+  };
+
+  const applyLoadedState = (state: GameState): void => {
+    const next = applyGameState(state);
+    sim = next;
+    hourAcc = 0;
+    diedLogged = sim.diedLogged;
+    setStrikeMode(false);
+    applyTimeLock();
+    lastAutosaveHour = Math.floor(sim.gameHours);
+    writeSeed(sim.seed);
+    ui.setSeed(sim.seed);
+    ui.restoreLog(state.log);
+    speed = Math.max(0, state.speed);
+    ui.setSpeedExternal(speed, {
+      onPauseToggle: () => {
+        paused = !paused;
+      },
+      onSpeedChange: (nextSpeed) => {
+        speed = Math.max(0, nextSpeed);
+      },
+      onFollowToggle: () => {},
+      onLoadSeed: () => {},
+      onNewWorld: () => {},
+    });
+    view.setWorld(sim.world);
+    view.setFollow(true);
+    prevPos = null;
+    pushHud(ui, sim);
+    ui.logEvent(clockLabel(sim), 'Game loaded.');
+  };
+
+  const importSaveFile = async (file: File): Promise<void> => {
+    try {
+      const text = await file.text();
+      const state = parseGameStateJson(text);
+      applyLoadedState(state);
+      writeAutosave(state);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      ui.logMessage(clockLabel(sim), `Load failed: ${msg}`);
+    }
+  };
+
+  const ui = new Ui(
+    appRoot,
+    pendingContinue?.seed ?? readSeed(),
+    {
+      onPauseToggle: () => {
+        paused = !paused;
+      },
+      onSpeedChange: (next) => {
+        speed = Math.max(0, next);
+      },
+      onFollowToggle: () => {
+        if (recording) return;
+        if (view.isFollowing()) view.setFollow(false);
+        else view.setFollow(true);
+      },
+      onLoadSeed: (seed) => load(seed),
+      onNewWorld: (seedFromInput) => {
+        load(seedFromInput ?? rollSeed());
+      },
+      onStrikeToggle: GOD_MODE
+        ? () => {
+            setStrikeMode(!strikeMode);
+          }
+        : undefined,
+      onSave: () => exportSave(),
+      onLoadFile: (file) => {
+        void importSaveFile(file);
+      },
+      onRecModeToggle: () => {
+        if (video.isRecording) {
+          ui.logMessage(
+            clockLabel(sim),
+            'Stop video capture before leaving Recording Mode',
+          );
+          return;
         }
-      : undefined,
-    onRecModeToggle: () => {
-      if (video.isRecording) {
-        ui.logMessage(
-          clockLabel(sim),
-          'Stop video capture before leaving Recording Mode',
-        );
-        return;
-      }
-      applyRecordingMode(!recording);
+        applyRecordingMode(!recording);
+      },
+      onVideoToggle: () => {
+        void toggleVideoCapture();
+      },
+      onClipsToggle: () => {
+        if (!recording) {
+          ui.logMessage(clockLabel(sim), 'Turn on Rec Mode first');
+          return;
+        }
+        video.setClipsEnabled(!video.clipsEnabled);
+        ui.setClipsEnabled(video.clipsEnabled);
+      },
+      onPhoto: () => {
+        void photo.snap();
+      },
+      onVolume: (v) => {
+        gameAudio.setMuted(false);
+        gameAudio.setVolume(v);
+        ui.setMuted(false);
+      },
+      onQualityToggle: () => {
+        quality = quality === 'high' ? 'low' : 'high';
+        viewSettings.grassQuality = quality;
+        saveViewSettings(viewSettings);
+        view.setQuality(quality);
+        ui.setQuality(quality);
+      },
+      onViewSettingsChange: (patch) => {
+        applyViewPatch(patch as Partial<ViewSettings>);
+      },
+      onViewSettingsReset: () => {
+        applyViewPatch({ ...DEFAULT_VIEW_SETTINGS });
+      },
     },
-    onVideoToggle: () => {
-      void toggleVideoCapture();
-    },
-    onClipsToggle: () => {
-      if (!recording) {
-        ui.logMessage(clockLabel(sim), 'Turn on Rec Mode first');
-        return;
-      }
-      video.setClipsEnabled(!video.clipsEnabled);
-      ui.setClipsEnabled(video.clipsEnabled);
-    },
-    onPhoto: () => {
-      void photo.snap();
-    },
-    onVolume: (v) => {
-      gameAudio.setMuted(false);
-      gameAudio.setVolume(v);
-      ui.setMuted(false);
-    },
-    onRendererToggle: () => {
-      switchRenderer('pixi');
-    },
-    onQualityToggle: () => {
-      quality = quality === 'high' ? 'low' : 'high';
-      viewSettings.grassQuality = quality;
-      saveViewSettings(viewSettings);
-      view.setQuality(quality);
-      ui.setQuality(quality);
-    },
-    onViewSettingsChange: (patch) => {
-      applyViewPatch(patch as Partial<ViewSettings>);
-    },
-    onViewSettingsReset: () => {
-      applyViewPatch({ ...DEFAULT_VIEW_SETTINGS });
-    },
-  }, { rendererMode: '3d', quality });
+    { quality },
+  );
 
   video = new VideoCapture({
     getCanvas: () => view.canvas,
@@ -226,21 +304,14 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     getClock: () => clockLabel(sim),
     onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
   });
-
   photo = new PhotoCapture({
     parent: appRoot,
-    getCanvas: () => {
-      view.render();
-      return view.canvas;
-    },
-    getMeta: () => {
-      const label = clockLabel(sim);
-      return {
-        seed: sim.seed,
-        day: Math.floor(sim.gameHours / 24) + 1,
-        clock: label.replace(/^Day \d+\s+/, ''),
-      };
-    },
+    getCanvas: () => view.canvas,
+    getMeta: () => ({
+      seed: sim.seed,
+      day: Math.floor(sim.gameHours / 24) + 1,
+      clock: clockLabel(sim).replace(/^Day \d+\s+/, ''),
+    }),
     beforeCapture: () => {
       appRoot.classList.add('photo-capturing');
       view.render();
@@ -248,8 +319,6 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     afterCapture: () => appRoot.classList.remove('photo-capturing'),
     onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
   });
-
-  applyRecordingMode(recording);
 
   view.setOnFollowChange((following) => {
     ui.setFollowing(following);
@@ -294,13 +363,31 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     prevPos = null;
     ui.setSeed(sim.seed);
     writeSeed(sim.seed);
+    ui.clearLog();
     ui.logMessage(clockLabel(sim), `Renderer: three.js · seed ${sim.seed}`);
     for (const ev of events) noteEvent(ui, sim, ev, video);
     pushHud(ui, sim);
+    lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
-  load(readSeed());
+  if (pendingContinue) {
+    applyLoadedState(pendingContinue);
+  } else {
+    load(readSeed());
+  }
   ui.setFollowing(view.isFollowing());
+  applyRecordingMode(recording);
+  if (speed !== 1) ui.setSpeedExternal(speed, {
+    onPauseToggle: () => {
+      paused = !paused;
+    },
+    onSpeedChange: (next) => {
+      speed = Math.max(0, next);
+    },
+    onFollowToggle: () => {},
+    onLoadSeed: () => {},
+    onNewWorld: () => {},
+  });
 
   // God strike: click a tree while targeting to ignite + visual bolt.
   if (GOD_MODE) {
@@ -336,6 +423,26 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     });
   }
 
+  // Tile hover label via terrain raycast (same role as 2D screenToGrid pick).
+  canvasHost.addEventListener('pointermove', (e) => {
+    if (recording || strikeMode) {
+      ui.setHoverLabel(null);
+      return;
+    }
+    const tile = view.pickTile(e.clientX, e.clientY);
+    if (!tile) {
+      ui.setHoverLabel(null);
+      return;
+    }
+    const known = sim.world.known[tile.y]![tile.x];
+    const label =
+      known === null
+        ? 'Unknown'
+        : TILE_LABELS[known as TileType] ?? String(known);
+    ui.setHoverLabel(`${label} (${tile.x},${tile.y})`, e.clientX, e.clientY);
+  });
+  canvasHost.addEventListener('pointerleave', () => ui.setHoverLabel(null));
+
   window.addEventListener('keydown', (e) => {
     if (
       e.target instanceof HTMLInputElement ||
@@ -344,6 +451,28 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       return;
     }
     void gameAudio.unlock();
+    const fromKey = speedFromKey(e.key);
+    if (fromKey !== null) {
+      e.preventDefault();
+      speed = fromKey;
+      ui.setSpeedFromHotkey(fromKey, {
+        onPauseToggle: () => {
+          paused = !paused;
+        },
+        onSpeedChange: (next) => {
+          speed = Math.max(0, next);
+        },
+        onFollowToggle: () => {},
+        onLoadSeed: () => {},
+        onNewWorld: () => {},
+      });
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault();
+      exportSave();
+      return;
+    }
     if (e.key === 'm' || e.key === 'M') {
       e.preventDefault();
       ui.setMuted(gameAudio.toggleMute());
@@ -410,6 +539,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     void gameAudio.unlock();
   });
 
+  // Drop files onto the stage to load a save.
+  window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.name.endsWith('.json')) void importSaveFile(file);
+  });
+
   window.__R3D = {
     getStats: () => view.getStats(),
     setZoom: (z) => view.setZoom(z),
@@ -461,15 +600,18 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         if (result.tilesDirty) tilesDirty = true;
         for (const ev of result.events) {
           noteEvent(ui, sim, ev, video);
-          // Visual-only bolt where the sim already struck (tile centre).
           if (ev.kind === 'lightning' && ev.x !== undefined && ev.y !== undefined) {
             view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
           }
         }
         sim.brain.takePendingFloats();
       }
-      // Snap the displayed / lighting clock back after sim minutes advance.
       if (lockedClockHours() !== null) applyTimeLock();
+
+      const hour = Math.floor(sim.gameHours);
+      if (hour !== lastAutosaveHour && !recording) {
+        doAutosave();
+      }
     } else if (lockedClockHours() !== null) {
       applyTimeLock();
     }
@@ -478,6 +620,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       diedLogged = true;
       sim.diedLogged = true;
       ui.logMessage(clockLabel(sim), deathLine(sim.man.deathCause));
+      if (!recording) doAutosave();
     }
 
     const cur = sim.man.renderPos();
@@ -486,8 +629,6 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         ? { x: (cur.x - prevPos.x) / dt, y: (cur.y - prevPos.y) / dt }
         : { x: 0, y: 0 };
     prevPos = { x: cur.x, y: cur.y };
-    // Read-only sim inputs for the environment: clock + weather flags.
-    // The sim treats a storm as the only rain; snow is not simulated.
     const simStorm = sim.weather.isStorming(sim.gameHours);
     const weather = viewSettings.weather;
     const storming =
@@ -598,12 +739,42 @@ function formatTimeLock(hours: number): string {
 function writeSeed(seed: number): void {
   const url = new URL(window.location.href);
   url.searchParams.set('seed', String(seed >>> 0));
-  url.searchParams.set('r', '3d');
+  url.searchParams.delete('r');
   history.replaceState(null, '', url.toString());
 }
 
 function rollSeed(): number {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
-  return buf[0] ?? 1;
+  return buf[0]!;
+}
+
+function offerContinue(
+  parent: HTMLElement,
+  save: GameState,
+): Promise<'continue' | 'new'> {
+  return new Promise((resolve) => {
+    const clock = formatGameClock(save.gameHours);
+    const overlay = document.createElement('div');
+    overlay.id = 'continue-modal';
+    overlay.innerHTML = `
+      <div class="continue-card">
+        <h2>Continue?</h2>
+        <p>Autosave found — seed <strong>${save.seed}</strong>, ${clock}</p>
+        <div class="continue-actions">
+          <button type="button" data-continue>Continue</button>
+          <button type="button" data-new>New world</button>
+        </div>
+      </div>
+    `;
+    parent.appendChild(overlay);
+    overlay.querySelector('[data-continue]')!.addEventListener('click', () => {
+      overlay.remove();
+      resolve('continue');
+    });
+    overlay.querySelector('[data-new]')!.addEventListener('click', () => {
+      overlay.remove();
+      resolve('new');
+    });
+  });
 }
