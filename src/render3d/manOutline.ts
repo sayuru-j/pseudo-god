@@ -4,22 +4,23 @@ import {
   abs,
   color,
   float,
-  mix,
   normalView,
   positionViewDirection,
   pow,
   vec4,
 } from 'three/tsl'
 
-/** Soft rim / faint fill (kept under bloom threshold 1). */
+/** Soft rim only (kept under bloom threshold 1). No soft fill — that read as a highlight blob. */
 const RIM_HEX = '#fff2e8'
-const FILL_HEX = '#c8c2c1'
 const RIM_ALPHA = 0.85
-const FILL_ALPHA = 0.12
 
 /**
  * Occlusion X-ray for the man: duplicate meshes sharing the same skeleton,
- * drawn only where scene depth is already closer (behind trees / rocks / terrain).
+ * drawn only where solid scene depth is already closer (trunks / rocks / terrain).
+ *
+ * Foliage and grass do not write depth, so canopy shade / tree *shadows* never
+ * turn this on — the man must be geometrically behind something solid.
+ * Visible parts keep the normal lit material (GreaterDepth fails there).
  */
 export class ManOutline {
   enabled = true
@@ -86,8 +87,6 @@ export class ManOutline {
   /** Keep non-skinned ghosts aligned if parents animate (low-poly limbs). */
   sync(): void {
     if (!this.built || !this.enabled) return
-    // Skinned ghosts follow bones automatically; low-poly ghosts share parents
-    // and local transforms set at rebuild — limb pivots move the parents.
   }
 
   dispose(): void {
@@ -113,17 +112,20 @@ function createOutlineMaterial(): THREE.MeshBasicNodeMaterial {
     transparent: true,
     depthTest: true,
     depthWrite: false,
+    // Strictly behind solid depth — never on the visible lit man, never from shadows.
     depthFunc: THREE.GreaterDepth,
     side: THREE.DoubleSide,
     fog: false,
   })
-  // Thin fresnel rim + faint fill — only fragments that fail the usual depth test.
+  // Thin fresnel rim only (no inner fill) so open ground / shade never reads as a glow.
   mat.outputNode = Fn(() => {
     const nDotV = abs(normalView.dot(positionViewDirection)).clamp(0, 1)
-    const rim = pow(float(1).sub(nDotV), float(2.8))
-    const rimMask = rim.smoothstep(0.12, 0.72)
-    const rgb = mix(color(FILL_HEX), color(RIM_HEX), rimMask)
-    const alpha = mix(float(FILL_ALPHA), float(RIM_ALPHA), rimMask)
+    const rim = pow(float(1).sub(nDotV), float(3.2))
+    const rimMask = rim.smoothstep(0.35, 0.85)
+    const rgb = color(RIM_HEX)
+    const alpha = rimMask.mul(RIM_ALPHA)
+    // Discard the flat face fill so only the silhouette edge draws.
+    rimMask.lessThan(0.02).discard()
     return vec4(rgb, alpha)
   })()
   return mat

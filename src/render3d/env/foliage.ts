@@ -187,11 +187,15 @@ export class Foliage {
     const mat = new MeshDefaultMaterial(ctx, {
       colorNode,
       alphaNode,
-      alphaTest: 0.1,
+      // Harder cut so near-transparent leaf edges never claim depth.
+      alphaTest: 0.35,
       // Cards face the camera; DoubleSide covers backfaces when clusters overlap.
       side: THREE.DoubleSide,
       // Bounce off dark ground was washing foliage toward purple/mud.
       hasLightBounce: false,
+      // Leaf cards must not occlude the man X-ray — only trunks/rocks/terrain.
+      // Canopy shade / soft foliage must not turn the rim on.
+      depthWrite: false,
     })
     mat.emissiveNode = color(0x000000)
 
