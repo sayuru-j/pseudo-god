@@ -8,6 +8,7 @@ export type SpeedPreset = 1 | 2 | 4;
 export interface UiCallbacks {
   onPauseToggle: () => void;
   onSpeedChange: (speed: number) => void;
+  onNewWorld: () => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`). */
@@ -65,6 +66,7 @@ export class Ui {
       </section>
       <section class="controls" aria-label="Simulation controls">
         <button type="button" data-pause>Pause</button>
+        <button type="button" data-new-world title="Reroll world seed">New World</button>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
@@ -99,13 +101,17 @@ export class Ui {
     this.pauseBtn = this.root.querySelector('[data-pause]')!;
     this.speedInput = this.root.querySelector('[data-god-speed]');
 
-    this.seedEl.textContent = String(seed);
+    this.setSeed(seed);
 
     this.pauseBtn.addEventListener('click', () => {
       this.paused = !this.paused;
       this.pauseBtn.textContent = this.paused ? 'Resume' : 'Pause';
       this.pauseBtn.classList.toggle('active', this.paused);
       callbacks.onPauseToggle();
+    });
+
+    this.root.querySelector('[data-new-world]')!.addEventListener('click', () => {
+      callbacks.onNewWorld();
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
@@ -164,6 +170,14 @@ export class Ui {
     this.clockEl.textContent = clockLabel;
     this.actionEl.textContent = alive ? action : 'DEAD';
     this.actionEl.classList.toggle('dead', !alive);
+  }
+
+  setSeed(seed: number): void {
+    this.seedEl.textContent = String(seed);
+  }
+
+  clearLog(): void {
+    this.logEl.replaceChildren();
   }
 
   /** Floating label under the cursor; pass null to hide. */

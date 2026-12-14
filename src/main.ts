@@ -13,6 +13,7 @@ import { Man } from './man';
 import { Ui } from './ui';
 import {
   isBerryTile,
+  randomSeed,
   TILE_COLORS,
   TILE_LABELS,
   World,
@@ -20,9 +21,19 @@ import {
 } from './world';
 import './style.css';
 
-const SEED = 42;
+const DEFAULT_SEED = 42;
 /** Start just after dawn. */
 const START_GAME_HOURS = 6;
+
+interface Sim {
+  world: World;
+  man: Man;
+  brain: Brain;
+  seed: number;
+  gameHours: number;
+  diedLogged: boolean;
+  seenTypes: Set<TileType>;
+}
 
 async function boot(): Promise<void> {
   const appRoot = document.querySelector<HTMLElement>('#app');
@@ -33,28 +44,10 @@ async function boot(): Promise<void> {
   canvasHost.id = 'stage';
   appRoot.appendChild(canvasHost);
 
-  const world = new World(SEED);
-  const man = new Man(world.findSpawn());
-  const brain = new Brain();
-
   let paused = false;
   let speed = 1;
-  let gameHours = START_GAME_HOURS;
-  let diedLogged = false;
-  const seenTypes = new Set<TileType>();
 
-  const ui = new Ui(appRoot, SEED, {
-    onPauseToggle: () => {
-      paused = !paused;
-    },
-    onSpeedChange: (s) => {
-      speed = Math.max(0, s);
-    },
-  });
-
-  const clock = () => formatGameClock(gameHours);
-  world.advanceTime(gameHours);
-  logNewTypes(world.revealAround(man.pos), seenTypes, ui, clock());
+  const sim: Sim = createSim(DEFAULT_SEED);
 
   const pixi = new Application();
   await pixi.init({
@@ -70,73 +63,125 @@ async function boot(): Promise<void> {
   worldLayer.addChild(tileLayer, entityLayer);
   pixi.stage.addChild(worldLayer);
 
-  const mapCentre = gridToScreen(world.size / 2, world.size / 2);
-  worldLayer.x = pixi.screen.width / 2 - mapCentre.x;
-  worldLayer.y = pixi.screen.height / 2 - mapCentre.y * 0.55;
-  worldLayer.scale.set(0.85);
-
-  redrawTiles(tileLayer, world);
   const manGfx = drawMan();
   entityLayer.addChild(manGfx);
-  updateManSprite(manGfx, man);
+
+  const ui = new Ui(appRoot, sim.seed, {
+    onPauseToggle: () => {
+      paused = !paused;
+    },
+    onSpeedChange: (s) => {
+      speed = Math.max(0, s);
+    },
+    onNewWorld: () => {
+      const next = randomSeed();
+      Object.assign(sim, createSim(next));
+      ui.setSeed(sim.seed);
+      ui.clearLog();
+      recenterCamera(worldLayer, pixi, sim.world);
+      revealStart(sim, ui);
+      redrawTiles(tileLayer, sim.world);
+      updateManSprite(manGfx, sim.man);
+    },
+  });
+
+  const clock = () => formatGameClock(sim.gameHours);
+  revealStart(sim, ui);
+  recenterCamera(worldLayer, pixi, sim.world);
+  redrawTiles(tileLayer, sim.world);
+  updateManSprite(manGfx, sim.man);
 
   setupCamera(worldLayer, canvasHost);
-  setupHoverLabels(worldLayer, canvasHost, world, man, ui);
+  setupHoverLabels(worldLayer, canvasHost, () => sim, ui);
 
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
-    updateManSprite(manGfx, man);
+    updateManSprite(manGfx, sim.man);
 
-    if (!man.alive) {
-      if (!diedLogged) {
-        diedLogged = true;
+    if (!sim.man.alive) {
+      if (!sim.diedLogged) {
+        sim.diedLogged = true;
         const cause =
-          man.deathCause === 'hunger' ? 'Died of hunger' : 'Died of thirst';
+          sim.man.deathCause === 'hunger' ? 'Died of hunger' : 'Died of thirst';
         ui.logMessage(clock(), cause);
       }
-      ui.updateStats(man.stats, 'dead', clock(), false);
+      ui.updateStats(sim.man.stats, 'dead', clock(), false);
       return;
     }
 
     if (paused || speed === 0) {
-      ui.updateStats(man.stats, brain.lastDecision.detail, clock(), true);
+      ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), true);
       return;
     }
 
     const simMs = dt * speed;
     const hoursDelta = realMsToGameHours(simMs);
-    gameHours += hoursDelta;
+    sim.gameHours += hoursDelta;
 
-    if (world.advanceTime(gameHours)) {
-      redrawTiles(tileLayer, world);
+    if (sim.world.advanceTime(sim.gameHours)) {
+      redrawTiles(tileLayer, sim.world);
     }
 
-    const sleeping = man.action === 'sleep';
-    man.advanceNeeds(hoursDelta, sleeping);
+    const sleeping = sim.man.action === 'sleep';
+    sim.man.advanceNeeds(hoursDelta, sleeping);
 
-    if (!man.alive) {
-      ui.updateStats(man.stats, 'dead', clock(), false);
+    if (!sim.man.alive) {
+      ui.updateStats(sim.man.stats, 'dead', clock(), false);
       return;
     }
 
-    // Smooth tile-to-tile walk (no snap).
-    if (man.moving) {
-      man.advanceMove(simMs / TILE_WALK_MS);
-      if (man.moving) {
-        ui.updateStats(man.stats, brain.lastDecision.detail, clock(), true);
+    if (sim.man.moving) {
+      sim.man.advanceMove(simMs / TILE_WALK_MS);
+      if (sim.man.moving) {
+        ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), true);
         return;
       }
-      // Arrived on the new tile.
-      revealAndLog(world, man, ui, clock(), tileLayer, seenTypes);
+      revealAndLog(sim, ui, clock(), tileLayer);
     }
 
-    // Decide next action when standing still.
-    brain.decide(man, world);
-    flushBrainLogs(brain, ui, clock());
-    revealAndLog(world, man, ui, clock(), tileLayer, seenTypes);
-    if (man.action === 'eat') redrawTiles(tileLayer, world);
-    ui.updateStats(man.stats, brain.lastDecision.detail, clock(), man.alive);
+    sim.brain.decide(sim.man, sim.world);
+    flushBrainLogs(sim.brain, ui, clock());
+    revealAndLog(sim, ui, clock(), tileLayer);
+    if (sim.man.action === 'eat') redrawTiles(tileLayer, sim.world);
+    ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), sim.man.alive);
   });
+}
+
+function createSim(seed: number): Sim {
+  const world = new World(seed);
+  const man = new Man(world.findSpawn());
+  const brain = new Brain();
+  const sim: Sim = {
+    world,
+    man,
+    brain,
+    seed: world.seed,
+    gameHours: START_GAME_HOURS,
+    diedLogged: false,
+    seenTypes: new Set(),
+  };
+  world.advanceTime(sim.gameHours);
+  return sim;
+}
+
+function revealStart(sim: Sim, ui: Ui): void {
+  logNewTypes(
+    sim.world.revealAround(sim.man.pos),
+    sim.seenTypes,
+    ui,
+    formatGameClock(sim.gameHours),
+  );
+}
+
+function recenterCamera(
+  worldLayer: Container,
+  pixi: Application,
+  world: World,
+): void {
+  const mapCentre = gridToScreen(world.size / 2, world.size / 2);
+  worldLayer.x = pixi.screen.width / 2 - mapCentre.x;
+  worldLayer.y = pixi.screen.height / 2 - mapCentre.y * 0.55;
+  worldLayer.scale.set(0.7);
 }
 
 function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
@@ -146,16 +191,14 @@ function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
 }
 
 function revealAndLog(
-  world: World,
-  man: Man,
+  sim: Sim,
   ui: Ui,
   clockLabel: string,
   tileLayer: Container,
-  seenTypes: Set<TileType>,
 ): void {
-  const discovered = world.revealAround(man.pos);
-  logNewTypes(discovered, seenTypes, ui, clockLabel);
-  if (discovered.length) redrawTiles(tileLayer, world);
+  const discovered = sim.world.revealAround(sim.man.pos);
+  logNewTypes(discovered, sim.seenTypes, ui, clockLabel);
+  if (discovered.length) redrawTiles(tileLayer, sim.world);
 }
 
 function logNewTypes(
@@ -314,12 +357,17 @@ function setupCamera(worldLayer: Container, host: HTMLElement): void {
 function setupHoverLabels(
   worldLayer: Container,
   host: HTMLElement,
-  world: World,
-  man: Man,
+  getSim: () => Sim,
   ui: Ui,
 ): void {
   const update = (e: PointerEvent): void => {
-    const label = pickHoverLabel(worldLayer, host, world, man, e.clientX, e.clientY);
+    const label = pickHoverLabel(
+      worldLayer,
+      host,
+      getSim(),
+      e.clientX,
+      e.clientY,
+    );
     ui.setHoverLabel(label, e.clientX, e.clientY);
   };
 
@@ -330,11 +378,11 @@ function setupHoverLabels(
 function pickHoverLabel(
   worldLayer: Container,
   host: HTMLElement,
-  world: World,
-  man: Man,
+  sim: Sim,
   clientX: number,
   clientY: number,
 ): string | null {
+  const { world, man } = sim;
   const rect = host.getBoundingClientRect();
   const sx = clientX - rect.left;
   const sy = clientY - rect.top;
@@ -342,7 +390,6 @@ function pickHoverLabel(
   const worldX = (sx - worldLayer.x) / scale;
   const worldY = (sy - worldLayer.y) / scale;
 
-  // Prefer the man when the cursor is near his sprite.
   const manPos = man.renderPos();
   const manScreen = gridToScreen(manPos.x, manPos.y);
   const manDx = worldX - manScreen.x;
