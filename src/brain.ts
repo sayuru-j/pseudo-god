@@ -211,12 +211,14 @@ export class Brain {
 
     // ——— d) All needs > 60%: IDLE gather / combine / explore ———
     if (man.isIdleBand) {
+      const frontierNear = this.hasNearbyFog(man, world, 10);
+
       // Prefer untried slot pairs first (includes stone+stone via two slots).
       const craft = this.tryCuriosity(man, /* untriedOnly */ true);
       if (craft) return craft;
 
-      // Stay put so craftAccHours can build — don't wander mid-curiosity.
-      if (this.hasUntriedPair(man)) {
+      // Stay put to build craftAccHours — but not when fog is close; go discover.
+      if (this.hasUntriedPair(man) && !frontierNear) {
         return this.ponderCombinations(man);
       }
 
@@ -228,7 +230,7 @@ export class Brain {
       if (!man.remembersFailures()) {
         const retry = this.tryCuriosity(man, /* untriedOnly */ false);
         if (retry) return retry;
-        if (this.hasComboPair(man, false)) {
+        if (this.hasComboPair(man, false) && !frontierNear) {
           return this.ponderCombinations(man);
         }
       }
@@ -242,8 +244,15 @@ export class Brain {
       const chop = this.tryChopTree(man, world);
       if (chop) return chop;
 
-      const gather = this.tryGather(man, world);
-      if (gather) return gather;
+      // Don't farm the same tree forever while unexplored land is nearby.
+      if (!frontierNear) {
+        const gather = this.tryGather(man, world);
+        if (gather) return gather;
+      } else {
+        // Still allow a quick adjacent pickup, but don't path across the map.
+        const local = this.harvestAdjacent(man, world);
+        if (local) return local;
+      }
 
       return this.exploreNatural(man, world, false, 'exploring');
     }
@@ -1152,9 +1161,52 @@ export class Brain {
     const legMin = search ? SEARCH_LEG_MIN : EXPLORE_LEG_MIN;
     const legMax = search ? SEARCH_LEG_MAX : EXPLORE_LEG_MAX;
 
-    this.exploreGoal = this.pickExploreTarget(man, world, minR, maxR, search);
+    // Prefer short-horizon fog; if the pocket is fully known, widen then face fog.
+    let goal = this.pickExploreTarget(man, world, minR, maxR, search);
+    if (!goal) {
+      goal = this.pickExploreTarget(man, world, maxR + 1, maxR + 14, search);
+    }
+    if (!goal) {
+      this.steerHeadingTowardFog(man, world);
+    }
+
+    this.exploreGoal = goal;
     this.exploreLegLeft =
       legMin + Math.floor(this.rng() * (legMax - legMin + 1));
+    // Leave explored pockets faster when chasing distant fog.
+    if (!goal && !search) {
+      this.exploreLegLeft = Math.max(this.exploreLegLeft, 6);
+    }
+  }
+
+  /** True if any unexplored walkable tile lies within Manhattan `range`. */
+  private hasNearbyFog(man: Man, world: World, range: number): boolean {
+    return world.unexploredInRange(man.pos, 1, range).length > 0;
+  }
+
+  /** Point correlated walk at the nearest fog so he leaves tree orbits. */
+  private steerHeadingTowardFog(man: Man, world: World): void {
+    const fog = this.nearestUnexplored(man, world);
+    if (!fog) return;
+    this.exploreHeading = Math.atan2(fog.y - man.y, fog.x - man.x);
+  }
+
+  private nearestUnexplored(man: Man, world: World): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    // Scan a wide ring first (cheap), then fall back to full map if needed.
+    for (const r of [20, 40, 80, world.size]) {
+      const found = world.unexploredInRange(man.pos, 1, r);
+      for (const c of found) {
+        const d = Math.abs(c.x - man.x) + Math.abs(c.y - man.y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = c;
+        }
+      }
+      if (best) return best;
+    }
+    return best;
   }
 
   private finishExploreLeg(): void {
@@ -1240,7 +1292,7 @@ export class Brain {
     return candidates[candidates.length - 1]!;
   }
 
-  /** One step most aligned with heading; downhill tie-break when searching. */
+  /** One step most aligned with heading; prefer fog; downhill when searching. */
   private stepAlongHeading(
     man: Man,
     world: World,
@@ -1263,6 +1315,8 @@ export class Brain {
           dx * -this.exploreLastStep.x + dy * -this.exploreLastStep.y;
         if (back > 0) score -= 0.85 * back;
       }
+      // Strongly prefer stepping into fog so he keeps discovering.
+      if (world.known[o.y]![o.x] === null) score += 2.5;
       if (search) {
         score -= world.heightAt(o.x, o.y) * 0.35;
       }
