@@ -28,7 +28,8 @@ export class EnvLighting {
   readonly bounceColor = uniform(new THREE.Color(Palette.bounce))
 
   readonly shadowColor = uniform(new THREE.Color(Palette.shadow))
-  readonly shadowGain = uniform(float(0.5))
+  /** Debug / unused — source material blends shadow at full strength. */
+  readonly shadowGain = uniform(float(1))
   readonly shadowTint = uniform(float(0.4))
   readonly coreShadowEdgeLow = uniform(float(-0.25))
   readonly coreShadowEdgeHigh = uniform(float(1))
@@ -66,8 +67,8 @@ export class EnvLighting {
 
   setQuality(quality: EnvQuality): void {
     this.mapSize = quality === 'high' ? 2048 : 512
-    // Soft PCF radius so the man's drop shadow reads as a violet wash, not a hard disc.
-    this.shadowRadius = quality === 'high' ? 5 : 3
+    // Match source lighting: high 3, low 2 — soft but not a purple wash.
+    this.shadowRadius = quality === 'high' ? 3 : 2
     this.updateShadow()
   }
 

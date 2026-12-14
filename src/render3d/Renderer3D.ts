@@ -242,13 +242,17 @@ export class Renderer3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Match source renderer: no extra tone map; sRGB output.
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setClearColor(PaletteHex.fog, 1);
 
     this.cam = new Camera3D({ qualityHigh: quality === 'high' });
 
-    // The sun (DirectionalLight) and fog/background belong to Environment.
-    // Warm, soft fill (the key light + purple shadows come from Environment).
-    this.amb = new THREE.AmbientLight(PaletteHex.sun, 0.35);
+    // Key light + violet shadows live in Environment / MeshDefaultMaterial.
+    // No ambient fill — midday brightness comes from day intensity × 1.2.
+    this.amb = new THREE.AmbientLight(0xffffff, 0);
     this.scene.add(this.amb);
 
     this.env = new Environment({

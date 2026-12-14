@@ -131,7 +131,7 @@ export class MeshDefaultMaterial extends THREE.MeshLambertNodeMaterial {
       let dropShadowMix: THREE.Node<'float'> = float(0)
       if (this.hasDropShadows) dropShadowMix = catchedShadow.oneMinus()
 
-      // Combined shadows (folio: baseColor × preset violet shadowColor)
+      // Combined shadows (source MeshDefaultMaterial: full mix, no gain).
       if (this.hasCoreShadows || this.hasDropShadows) {
         const combinedShadowMix = max(coreShadowMix, dropShadowMix, this.baseShadowNode).clamp(0, 1)
         const shadowColor = baseColor.rgb.mul(lighting.shadowColor).rgb
