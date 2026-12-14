@@ -3,12 +3,11 @@ import {
   Fn,
   abs,
   attribute,
-  color,
-  cos,
   float,
   mix,
   mod,
   modelWorldMatrix,
+  cos,
   sin,
   smoothstep,
   step,
@@ -22,33 +21,28 @@ import {
   vertexIndex,
 } from 'three/tsl'
 import { createRng } from '../../worldgen'
-import { Palette } from '../palette'
 import type { EnvContext, EnvQuality } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 
 /**
- * Grass carpet is baked at MAX radius so zoom-out still covers the view.
- * Each frame only `sizeUniform` (wrap window) and `center` change — blade
- * size/layout stay put (no rebuild on zoom).
+ * Dense knee-high grass carpet. Positions are baked once; each frame only the
+ * wrap window (`sizeUniform`) and `center` move. Blade colour comes from the
+ * terrain underneath (darker base → lighter tip). Wind sway is always on.
  */
-const SUBDIVISIONS: Record<EnvQuality, number> = { low: 200, high: 280 }
-const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 2, high: 3 }
-/** Bake extent — must cover zoom 0 / overview (camera radius up to ~100). */
+const SUBDIVISIONS: Record<EnvQuality, number> = { low: 240, high: 320 }
+const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 3, high: 4 }
+/** Bake extent — covers zoom-out / overview. */
 const MAX_CARPET_RADIUS = 95
 const MIN_CARPET_RADIUS = 20
-const BLADE_WIDTH = 0.085
-const BLADE_HEIGHT = 0.36
+/** Thin blades, ~0.25–0.4 tiles tall (knee-high next to a ~1.75 m man). */
+const BLADE_WIDTH = 0.055
+const BLADE_HEIGHT = 0.32
 const BLADE_SEED_SALT = 0x6a55e5
-
-const ROOT_HEX = '#5a6e28'
-const MID_HEX = '#7a9434'
-const TIP_HEX = '#9aad48'
 
 export class Grass {
   subdivisions: number
   bladesPerCell: number
-  /** Fixed bake size (world units); wrap window is `sizeUniform`. */
   size: number
   count: number
   fragmentSize: number
@@ -57,14 +51,14 @@ export class Grass {
   readonly sizeUniform = uniform(1)
   readonly bladeWidth = uniform(BLADE_WIDTH)
   readonly bladeHeight = uniform(BLADE_HEIGHT)
-  readonly bladeHeightRandomness = uniform(0.5)
+  readonly bladeHeightRandomness = uniform(0.55)
 
   readonly manPosition = uniform(new THREE.Vector3(0, -1000, 0))
   readonly manVelocity = uniform(new THREE.Vector3())
-  readonly bendRadius = uniform(1.0)
-  readonly bendStrength = uniform(0.4)
-  readonly velocityPush = uniform(0.28)
-  readonly flatten = uniform(0.45)
+  readonly bendRadius = uniform(0.85)
+  readonly bendStrength = uniform(0.35)
+  readonly velocityPush = uniform(0.22)
+  readonly flatten = uniform(0.4)
 
   geometry!: THREE.BufferGeometry
   material!: MeshDefaultMaterial
@@ -97,7 +91,6 @@ export class Grass {
     this.ctx.ticker.events.on('tick', this.onTick, 10)
   }
 
-  /** Wrap window follows the camera frustum; clamped to the baked carpet. */
   private carpetSizeForView(): number {
     const view = this.ctx.viewRadius
     const half = Math.min(MAX_CARPET_RADIUS, Math.max(MIN_CARPET_RADIUS, view * 1.25))
@@ -122,6 +115,7 @@ export class Grass {
           const i6 = blade * 6
           const positionX = fragmentX + (rng() - 0.5) * this.fragmentSize
           const positionZ = fragmentZ + (rng() - 0.5) * this.fragmentSize
+          // Fixed yaw (not camera-billboard) so isometric view stays thin blades.
           const angle = rng() * Math.PI * 2 + (b % 2 === 1 ? Math.PI * 0.5 : 0)
 
           position[i6] = positionX
@@ -173,28 +167,26 @@ export class Grass {
     const terrainData = terrain.terrainNode(bladePosition)
     const terrainDataGrass = terrainData.g
     const groundColor = terrain.groundColorNode(bladePosition)
+    const biome = texture(terrain.biomeTexture, bladePosition.div(terrain.worldSizeUniform))
 
-    const hidden = step(terrainDataGrass.sub(0.28), 0.08).max(
-      step(terrain.elevationNode(bladePosition), SEA_LEVEL + 0.06),
-    )
+    // Hide: low grass density, underwater, sand/rock biome, bare dirt weight.
+    const hidden = step(terrainDataGrass.sub(0.4), 0.1)
+      .max(step(terrain.elevationNode(bladePosition), SEA_LEVEL + 0.06))
+      .max(step(0.45, biome.y))
+      .max(step(0.55, biome.z))
+      .max(step(0.72, biome.w))
 
-    const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass).mul(0.35)
+    const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
 
-    const rootColor = uniform(color(ROOT_HEX))
-    const midColor = uniform(color(MID_HEX))
-    const tipColor = uniform(color(TIP_HEX))
-    const vertical = mix(mix(rootColor, midColor, tipness), tipColor, tipness.mul(0.55))
+    // Colour from terrain: darker at the base, lighter toward the tip.
     const bladeColor = mix(
-      groundColor,
-      vertical,
-      smoothstep(0.15, 0.75, terrainDataGrass).mul(mix(0.55, 1, tipness)),
+      groundColor.mul(0.72),
+      mix(groundColor, groundColor.mul(1.18), 0.55),
+      tipness,
     )
-
-    const patchNoise = texture(ctx.noises.perlin, bladePosition.mul(0.055)).r
-    const tinted = mix(bladeColor, color(Palette.grassMain), patchNoise.mul(0.18))
 
     this.material = new MeshDefaultMaterial(ctx, {
-      colorNode: tinted,
+      colorNode: bladeColor,
       normalNode: vec3(0, 1, 0),
       side: THREE.DoubleSide,
       hasLightBounce: false,
@@ -207,7 +199,6 @@ export class Grass {
       const position = attribute('position', 'vec2')
       const yaw = attribute('bladeYaw', 'float')
 
-      // World-anchored wrap into the camera carpet window (`sizeUniform`).
       const loopPosition = position.sub(this.center).toVar()
       const halfSize = this.sizeUniform.mul(0.5)
       loopPosition.x.assign(mod(loopPosition.x.add(halfSize), this.sizeUniform).sub(halfSize))
@@ -220,18 +211,22 @@ export class Grass {
       bladePosition.assign(worldPosition.xz)
 
       const elevation = terrain.elevationNode(bladePosition)
-      position3.y.assign(elevation.add(0.006))
+      position3.y.assign(elevation.add(0.004))
 
       const heightRand = attribute('heightRandomness', 'float')
-      const heightVariation = texture(ctx.noises.perlin, bladePosition.mul(0.04)).r.add(0.45)
+      const heightVariation = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r.add(0.5)
+      // Height scales fully with grass density (bare → no blade).
       const height = this.bladeHeight
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
         .mul(heightVariation)
-        .mul(mix(0.45, 1.05, terrainDataGrass))
+        .mul(terrainDataGrass)
+        .mul(mix(0.78, 1.15, heightRand))
 
       const shapeIndex = vertexLoopIndex.mod(3).mul(2).toInt()
-      const widthScale = mix(1.2, 0.25, tipness).mul(mix(0.65, 1, terrainDataGrass))
-      const localX = shapeAt(shapeIndex).mul(this.bladeWidth).mul(widthScale)
+      const localX = shapeAt(shapeIndex)
+        .mul(this.bladeWidth)
+        .mul(terrainDataGrass)
+        .mul(mix(1.05, 0.35, tipness))
       const localY = shapeAt(shapeIndex.add(1)).mul(height)
 
       const c = cos(yaw)
@@ -239,17 +234,19 @@ export class Grass {
       const offset = vec3(localX.mul(c), localY, localX.mul(s))
       const vertexPosition = position3.add(offset).toVar()
 
+      // Wind sway (stronger at tip).
       const phase = heightRand.mul(6.283)
       const wind = ctx.wind
         .offsetNode(worldPosition.xz.add(vec2(phase, phase.mul(0.7))))
         .mul(tipness)
         .mul(height)
-        .mul(1.35)
+        .mul(2)
       vertexPosition.addAssign(vec3(wind.x, 0, wind.y))
 
+      // Man push / flatten.
       const rootToMan = worldPosition.xz.sub(this.manPosition.xz)
       const manDistance = rootToMan.length()
-      const manFalloff = float(1).sub(smoothstep(0.08, this.bendRadius, manDistance))
+      const manFalloff = float(1).sub(smoothstep(0.06, this.bendRadius, manDistance))
       const sameLevel = step(abs(this.manPosition.y.sub(elevation)), 1.2)
       const influence = manFalloff.mul(sameLevel)
       const awayDirection = rootToMan.div(manDistance.max(0.0001))
@@ -270,7 +267,7 @@ export class Grass {
   private setMesh(): void {
     this.mesh = new THREE.Mesh(this.geometry, this.material)
     this.mesh.frustumCulled = false
-    this.mesh.receiveShadow = false
+    this.mesh.receiveShadow = true
     this.mesh.name = 'env-grass'
     this.ctx.scene.add(this.mesh)
   }
@@ -303,8 +300,6 @@ export class Grass {
   }
 
   update(): void {
-    // Prefer the ground footprint center so the carpet tracks the visible area,
-    // not only the follow target (matters when zoomed out / panning).
     const area = this.ctx.optimalArea
     if (area) this.center.value.set(area.position.x, area.position.z)
     else this.center.value.copy(this.ctx.focusXZ)

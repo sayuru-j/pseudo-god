@@ -123,21 +123,65 @@ function bareGroundMask(world: World, x: number, y: number, type: TileType): num
   return Math.min(1, bare)
 }
 
+/** Props / rocks that clear blades within ~0.7 tiles of their centre. */
+function isPropTile(type: TileType): boolean {
+  return (
+    type === 'stone' ||
+    type === 'stump' ||
+    type === 'burntStump' ||
+    type === 'campfire' ||
+    type === 'tree' ||
+    type === 'burningTree'
+  )
+}
+
+/** 1 when this cell sits under / beside a prop (exclusion radius ~0.7). */
+function propExclusion(world: World, x: number, y: number): number {
+  let nearest = 1e6
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = x + dx
+      const ny = y + dy
+      if (!world.inBounds(nx, ny)) continue
+      if (!isPropTile(world.get(nx, ny))) continue
+      // Distance from this tile centre to the prop tile centre.
+      const d = Math.hypot(dx, dy)
+      if (d < nearest) nearest = d
+    }
+  }
+  if (nearest > 0.85) return 0
+  // Soft falloff: full clear at centre, none past ~0.85 tiles.
+  const t = 1 - nearest / 0.85
+  return t * t * (3 - 2 * t)
+}
+
 /**
- * 0..1 grass density (data.g): high on meadow tiles, soft-edged, none on bare.
- * Sand / water / rock stay 0.
+ * 0..1 grass density (data.g): high on meadow tiles, soft-edged, none on bare,
+ * sand, water, rock, under props, or within 0.5 of spawn.
  */
-function grassDensity(world: World, x: number, y: number, type: TileType): number {
+function grassDensity(
+  world: World,
+  x: number,
+  y: number,
+  type: TileType,
+  spawnX: number,
+  spawnY: number,
+): number {
   if (!isGrassBiomeTile(type)) return 0
+  if (type === 'sand' || type === 'sea' || type === 'freshwater' || type === 'stone') return 0
+  const spawnDist = Math.hypot(x + 0.5 - (spawnX + 0.5), y + 0.5 - (spawnY + 0.5))
+  if (spawnDist < 0.5) return 0
+  const propClear = propExclusion(world, x, y)
+  if (propClear > 0.55) return 0
   const bare = bareGroundMask(world, x, y, type)
   if (bare > 0.55) return 0
   const seed = (world.seed ^ GRASS_CLUMP_SALT) >>> 0
   const n0 = valueNoise2D(seed, x * 0.28, y * 0.28)
   const n1 = valueNoise2D(seed ^ 0x9e3779b9, x * 0.71 + 3.1, y * 0.71 + 1.7)
   let score = n0 * 0.55 + n1 * 0.45
-  // Soft falloff into bare patches (no hard blobs).
   score *= 1 - bare
-  return Math.min(1, 0.55 + score * 0.45)
+  score *= 1 - propClear
+  return Math.min(1, 0.62 + score * 0.38)
 }
 
 /**
@@ -580,6 +624,8 @@ export class IslandTerrain {
     const seaDist = distanceField(size, (i) => world.tiles[(i / size) | 0]![i % size] !== 'sea')
     const freshDist = distanceField(size, (i) => world.tiles[(i / size) | 0]![i % size] !== 'freshwater')
 
+    const spawn = world.findSpawn()
+
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const type = world.get(x, y)
@@ -587,7 +633,9 @@ export class IslandTerrain {
         const i4 = i * 4
         const elevation = this.tileElev[i]!
         data[i4] = Math.round(Math.min(1, Math.max(0, elevation / ELEVATION_RANGE)) * 255)
-        data[i4 + 1] = Math.round(grassDensity(world, x, y, type) * 255)
+        data[i4 + 1] = Math.round(
+          grassDensity(world, x, y, type, spawn.x, spawn.y) * 255,
+        )
 
         let depth = 0
         if (type === 'sea') depth = Math.min(1, Math.max(0, (seaDist[i]! - 0.5) / DEEP_TILES))
