@@ -264,23 +264,27 @@ export class Renderer3D {
     this.manGroup.scale.setScalar(1.3);
     this.mountLowPolyPerson();
 
-    // Soft contact blob (r=0.35 m, 25% opacity, day shadow colour). Real
-    // drop shadow comes from the sun shadow map — man meshes castShadow.
+    // Soft dark contact blob (r=0.35 m, 25% black). Not coloured / additive —
+    // real drop shadow comes from the sun shadow map.
     const shadowGeo = new THREE.CircleGeometry(0.35, 24);
     shadowGeo.rotateX(-Math.PI / 2);
     this.ownedGeos.push(shadowGeo);
     const shadowMat = new THREE.MeshBasicNodeMaterial({
-      color: PaletteHex.shadow,
+      color: 0x000000,
       opacity: 0.25,
       transparent: true,
       depthWrite: false,
+      depthTest: true,
     });
+    // Normal blend of black @ 25% reads as a soft multiply-style darkening.
+    shadowMat.blending = THREE.NormalBlending;
     this.manMaterials.push(shadowMat);
     this.manShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.manShadow.renderOrder = -1;
     this.manShadow.scale.set(1, 1, 1);
     this.manShadow.receiveShadow = false;
     this.manShadow.castShadow = false;
+    this.manShadow.name = 'man-contact-shadow';
 
     this.scene.add(this.propRoot, this.manGroup, this.manShadow);
     this.manGroup.traverse((obj) => {

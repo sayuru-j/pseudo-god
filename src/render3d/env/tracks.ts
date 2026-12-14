@@ -65,6 +65,7 @@ export class Tracks {
     this.camera = new THREE.OrthographicCamera(-this.halfSize, this.halfSize, this.halfSize, -this.halfSize, 0.1, 10)
     this.camera.position.y = 5
     this.camera.rotation.x = -Math.PI * 0.5
+    this.camera.layers.enable(1)
     this.scene.add(this.camera)
 
     this.renderTarget = new THREE.RenderTarget(this.resolution, this.resolution, {
@@ -121,6 +122,9 @@ export class Tracks {
     const renderer = this.ctx.renderer as THREE.WebGPURenderer
     const state = THREE.RendererUtils.resetRendererState(renderer, {} as never)
     renderer.setRenderTarget(this.renderTarget)
+    // Clear every frame so old ribbons never linger as soft purple patches.
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, true, true)
     renderer.render(this.scene, this.camera)
     renderer.setRenderTarget(null)
     THREE.RendererUtils.restoreRendererState(renderer, state)
@@ -214,6 +218,8 @@ export class Track {
     this.mesh = new THREE.Mesh(this.geometry, this.material)
     this.mesh.frustumCulled = false
     this.mesh.name = 'env-track'
+    // Tracks only render into the offscreen RT — never the main scene.
+    this.mesh.layers.set(1)
   }
 
   update(position: THREE.Vector3, touching: boolean): void {
