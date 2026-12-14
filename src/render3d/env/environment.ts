@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { float, mix, pass, renderOutput, vec4 } from 'three/tsl'
+import { pass, renderOutput } from 'three/tsl'
 import { createRng } from '../../worldgen'
 import type { TileType, World } from '../../world'
 import type { ManOutline } from '../manOutline'
@@ -368,13 +368,13 @@ export class Environment {
   }
 
   /**
-   * Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom, then
-   * optional man outline where outline viewZ is farther than scene by 0.05 m.
+   * Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom.
+   * Man X-ray outline is drawn in-scene (GreaterDepth ghosts), not here —
+   * a viewZ composite of a second pass wiped the beauty buffer on 0.187.
    */
   private buildPipeline(scene: THREE.Scene, camera: THREE.Camera): void {
     const renderer = this.ctx.renderer as THREE.WebGPURenderer
     const quality = this.ctx.quality
-
     const scenePass = pass(scene, camera)
     const scenePassColor = scenePass.getTextureNode('output')
 
@@ -387,29 +387,11 @@ export class Environment {
       strength: this.dofStrength,
     })
 
-    const beauty =
-      quality === 'high'
-        ? this.dofPass.node.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
-        : scenePassColor.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
-
     this.pipeline = new THREE.RenderPipeline(renderer)
-
-    const outline = this.manOutline
-    if (outline?.enabled) {
-      // Ghosts only — cleared with alpha 0; no fog / bloom / DOF on this pass.
-      const outlinePass = pass(outline.outlineScene, camera)
-      const outlineColor = outlinePass.getTextureNode('output')
-      // viewZ is negative in front of the camera; farther ⇒ more negative.
-      const sceneViewZ = scenePass.getViewZNode()
-      const outlineViewZ = outlinePass.getViewZNode()
-      const hidden = outlineViewZ.lessThan(sceneViewZ.sub(0.05)).select(float(1), float(0))
-      const outlineA = outlineColor.a.mul(hidden)
-      this.pipeline.outputNode = vec4(
-        mix(beauty.rgb, outlineColor.rgb, outlineA),
-        float(1),
-      )
+    if (quality === 'high') {
+      this.pipeline.outputNode = this.dofPass.node.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
     } else {
-      this.pipeline.outputNode = beauty
+      this.pipeline.outputNode = scenePassColor.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
     }
     this.pipeline.needsUpdate = true
   }

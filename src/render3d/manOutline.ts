@@ -15,29 +15,26 @@ const RIM_HEX = '#fff2e8'
 const FILL_ALPHA = 0.4
 const RIM_ALPHA = 0.95
 
-interface GhostPair {
-  source: THREE.Mesh | THREE.SkinnedMesh
-  ghost: THREE.Mesh | THREE.SkinnedMesh
-}
-
 /**
  * Occlusion X-ray for the man.
  *
- * Ghost meshes live in a dedicated `outlineScene` (not the main beauty pass),
- * share the man's skeleton / local transforms, and are composited after DOF +
- * bloom where their viewZ is farther than the scene by ≥ 0.05 m. Visible body
- * fails that test; foliage / trunks / rocks pass. Grass does not write depth,
- * so blades never trigger the rim.
+ * Ghost meshes share the man's skeleton (or local transform), live in the
+ * same scene graph, and use GreaterDepth so they only draw where solid
+ * occluders (foliage with depthWrite, trunks, rocks, terrain) already wrote
+ * closer depth. Grass keeps depthWrite false and never triggers this.
+ *
+ * Drawn in-scene (renderOrder 1000) rather than a post composite — the
+ * two-pass viewZ mix broke the beauty buffer (cyan void) on three@0.187.
  */
 export class ManOutline {
   enabled = true
 
-  /** Separate scene for the post outline pass (no fog / background). */
+  /** Kept for Environment API compat; ghosts are not in a separate scene. */
   readonly outlineScene = new THREE.Scene()
 
   private readonly root: THREE.Object3D
   private readonly material: THREE.MeshBasicNodeMaterial
-  private readonly pairs: GhostPair[] = []
+  private readonly ghosts: THREE.Object3D[] = []
   private built = false
   private onEnabledChange: ((on: boolean) => void) | null = null
 
@@ -47,17 +44,14 @@ export class ManOutline {
     this.material = createOutlineMaterial()
   }
 
-  /** Environment rebuilds the post graph when the toggle flips. */
   setOnEnabledChange(cb: ((on: boolean) => void) | null): void {
     this.onEnabledChange = cb
   }
 
-  /** Drop ghost meshes (call before clearing the man visual tree). */
   clear(): void {
     this.disposeGhosts()
   }
 
-  /** Rebuild ghost meshes after the man visual is swapped (GLB / low-poly). */
   rebuild(): void {
     this.disposeGhosts()
     if (!this.enabled) {
@@ -86,13 +80,17 @@ export class ManOutline {
       ghost.frustumCulled = false
       ghost.castShadow = false
       ghost.receiveShadow = false
-      ghost.matrixAutoUpdate = false
+      ghost.renderOrder = 1000
+      ghost.layers.set(0)
 
-      this.outlineScene.add(ghost)
-      this.pairs.push({ source: mesh, ghost })
+      ghost.position.copy(mesh.position)
+      ghost.quaternion.copy(mesh.quaternion)
+      ghost.scale.copy(mesh.scale)
+
+      mesh.parent?.add(ghost)
+      this.ghosts.push(ghost)
     })
     this.built = true
-    this.sync()
   }
 
   setEnabled(on: boolean): void {
@@ -103,17 +101,8 @@ export class ManOutline {
     this.onEnabledChange?.(on)
   }
 
-  /**
-   * Copy source world matrices onto ghosts so skinned / low-poly limbs stay
-   * locked to the man without living in the beauty scene.
-   */
   sync(): void {
     if (!this.built || !this.enabled) return
-    for (const { source, ghost } of this.pairs) {
-      source.updateWorldMatrix(true, false)
-      ghost.matrix.copy(source.matrix)
-      ghost.matrixWorld.copy(source.matrixWorld)
-    }
   }
 
   dispose(): void {
@@ -123,10 +112,8 @@ export class ManOutline {
   }
 
   private disposeGhosts(): void {
-    for (const { ghost } of this.pairs) {
-      ghost.removeFromParent()
-    }
-    this.pairs.length = 0
+    for (const ghost of this.ghosts) ghost.removeFromParent()
+    this.ghosts.length = 0
     this.built = false
   }
 }
@@ -135,12 +122,16 @@ function createOutlineMaterial(): THREE.MeshBasicNodeMaterial {
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: true,
-    depthWrite: true,
+    depthWrite: false,
+    depthFunc: THREE.GreaterDepth,
     side: THREE.FrontSide,
     fog: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -4,
   })
   mat.toneMapped = false
-  // Solid fill + crisp fresnel rim (no discard). Composited after DOF/bloom.
+  // Solid fill + crisp fresnel rim (no discard).
   mat.outputNode = Fn(() => {
     const nDotV = abs(normalView.dot(positionViewDirection)).clamp(0, 1)
     const rim = float(1).sub(nDotV).smoothstep(0.25, 0.75)
