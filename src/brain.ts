@@ -429,6 +429,7 @@ export class Brain {
       for (let j = i + 1; j < items.length; j++) {
         const a = items[i]!;
         const b = items[j]!;
+        if (!this.pairIsUseful(man, a, b)) continue;
         const key = pairKey(a, b);
         if (untriedOnly && man.failedCombos.has(key)) continue;
         if (
@@ -444,6 +445,17 @@ export class Brain {
     return options;
   }
 
+  /**
+   * Known recipes are not repeated unless the output is still needed
+   * for an undiscovered recipe, and never past 1 of that crafted item.
+   */
+  private pairIsUseful(man: Man, a: ItemId, b: ItemId): boolean {
+    const recipe = findRecipe(a, b);
+    if (!recipe || !man.foundRecipes.has(recipe.id)) return true;
+    if (man.countItem(recipe.output) >= 1) return false;
+    return missingRecipeInputs(man.foundRecipes).has(recipe.output);
+  }
+
   private attemptCombine(
     man: Man,
     untriedOnly: boolean,
@@ -457,6 +469,8 @@ export class Brain {
     const recipe = findRecipe(a, b);
     const labelA = man.itemLabel(a);
     const labelB = man.itemLabel(b);
+
+    if (recipe && !this.pairIsUseful(man, a, b)) return null;
 
     if (!recipe) {
       // Only mark failed for pairs we actually tried with both items in hand.
@@ -603,8 +617,9 @@ export class Brain {
   private tryChopTree(man: Man, world: World): BrainDecision | null {
     const needed = missingRecipeInputs(man.foundRecipes);
     const wantLog =
-      man.wantsToGather('log', needed) || !man.foundRecipes.has('chop-log');
-    if (!wantLog) return null;
+      !man.foundRecipes.has('chop-log') ||
+      (needed.has('log') && man.countItem('log') < 1);
+    if (!wantLog || man.countItem('log') >= 1) return null;
     if (!man.hasItem('axe') || !man.hasInventorySpace()) return null;
 
     const tree = world.adjacentKnownOf(man.pos, 'tree');

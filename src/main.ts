@@ -145,6 +145,8 @@ async function boot(): Promise<void> {
     tileMap.rebuild(sim.world);
     props.rebuild(sim.world);
     revealStart(sim, ui);
+    tileMap.setViewer(sim.man.x, sim.man.y);
+    props.applyFog(sim.man.x, sim.man.y);
     tileMap.markAllDirty();
     tileMap.redrawDirty();
     manActor.update(sim.man);
@@ -164,6 +166,8 @@ async function boot(): Promise<void> {
   tileMap.rebuild(sim.world);
   props.rebuild(sim.world);
   revealStart(sim, ui);
+  tileMap.setViewer(sim.man.x, sim.man.y);
+  props.applyFog(sim.man.x, sim.man.y);
   tileMap.markAllDirty();
   tileMap.redrawDirty();
   manActor.update(sim.man);
@@ -186,6 +190,8 @@ async function boot(): Promise<void> {
     const dt = ticker.deltaMS;
     tickFloats(floats, floatLayer, sim.man, dt / 1000);
     cam.tick(sim.man, pixi, worldLayer, sim.world.size);
+    tileMap.setViewer(sim.man.x, sim.man.y);
+    props.applyFog(sim.man.x, sim.man.y);
     tileMap.tickShimmer(dt / 1000, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
 

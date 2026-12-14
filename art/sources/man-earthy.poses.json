@@ -4,46 +4,46 @@
   "name": "man",
   "width": 24,
   "height": 24,
-  "palette": { "x": "#2a1f18", "s": "#6e6e6e", "h": "#e8b89a", "t": "#c45c26", "b": "#3d2a1f" },
+  "palette": { "x": "#1a120c", "s": "#e8b89a", "h": "#f2c9a0", "t": "#f4ead2", "b": "#6b3a1f" },
   "parts": {
     "down-boot-a": {
       "rows": [
         "xxxx",
-        "xbbx",
-        "xhhx"
+        "xhhx",
+        "xxxx"
       ]
     },
     "down-boot-b": {
       "rows": [
         "xxxx",
-        "xbbx",
-        "xhhx"
+        "xhhx",
+        "xxxx"
       ]
     },
     "down-body": {
       "rows": [
         "....xxxx....",
-        "..xxxxxxxx..",
-        ".xxxxhhxxxx.",
-        "xxxshhhhsxxx",
-        "xxbshhhhsbxx",
-        "xxssssssssxx",
-        "xxssxsxsxsxx",
-        "xxssxsxsxsxx",
-        "xxssssssssxx",
-        "..hxxxxxxh..",
-        "..hshhhhsh..",
-        "..sshbbhss..",
-        "..xttttttx.."
+        "..xxbbbbxx..",
+        ".xxbbbbbbxx.",
+        "xxxhhhhhhxxx",
+        "xxhhhhhhhhxx",
+        "xxhhhhhhhhxx",
+        "xxhhhhhhhhxx",
+        "xxxttttttxxx",
+        "xxxttttttxxx",
+        "..xhhhhhhx..",
+        "..xhhhhhhx..",
+        "..xhhhhhhx..",
+        "..xxxxxxxx.."
       ]
     },
     "down-arm-a": {
       "rows": [
         "..xx",
-        ".xxh",
-        "xxxh",
-        "xxbb",
-        "xxbb",
+        ".xhx",
+        "xxhx",
+        "xhhx",
+        "xhhx",
         "xxxx",
         ".xxx"
       ]
@@ -51,56 +51,56 @@
     "down-arm-b": {
       "rows": [
         "xx..",
-        "hxx.",
-        "hxxx",
-        "bbxx",
-        "bbxx",
+        "xhx.",
+        "xhxx",
+        "xhhx",
+        "xhhx",
         "xxxx",
         "xxx."
       ]
     },
     "up-boot-a": {
       "rows": [
-        "xbbx",
-        "xbbx",
+        "xhhx",
+        "xhhx",
         "xxxx",
-        "xbbx",
-        "xssx"
+        "xhhx",
+        "xxxx"
       ]
     },
     "up-boot-b": {
       "rows": [
-        "xbbx",
-        "xbbx",
+        "xhhx",
+        "xhhx",
         "xxxx",
-        "xbbx",
-        "xssx"
+        "xhhx",
+        "xxxx"
       ]
     },
     "up-body": {
       "rows": [
         "....xxxx....",
-        "..xxxxxxxx..",
-        ".xxxxhhxxxx.",
-        "xxxshhhhsxxx",
-        "xxbshhhhsbxx",
-        "xxssshhsssxx",
-        "xxbssssssbxx",
-        "xxbbssssbbxx",
+        "..xxbbbbxx..",
+        ".xxbbbbbbxx.",
+        "xxxbbbbbbxxx",
         "xxbbbbbbbbxx",
-        "..hxssssxh..",
-        "..hssssssh..",
-        "..ssbtbbss..",
-        "..xttttttx.."
+        "xxhhhhhhhhxx",
+        "xxhhhhhhhhxx",
+        "xxxttttttxxx",
+        "xxxttttttxxx",
+        "..xhhhhhhx..",
+        "..xhhhhhhx..",
+        "..xhhhhhhx..",
+        "..xxxxxxxx.."
       ]
     },
     "up-arm-a": {
       "rows": [
         "..xx",
-        ".xxh",
-        "xxxh",
-        "xxbb",
-        "xxbb",
+        ".xhx",
+        "xxhx",
+        "xhhx",
+        "xhhx",
         "xxxx",
         ".xxx"
       ]
@@ -108,10 +108,10 @@
     "up-arm-b": {
       "rows": [
         "xx..",
-        "hxx.",
-        "hxxx",
-        "bbxx",
-        "bbxx",
+        "xhx.",
+        "xhxx",
+        "xhhx",
+        "xhhx",
         "xxxx",
         "xxx."
       ]
@@ -119,46 +119,46 @@
     "right-arm-a": {
       "rows": [
         ".xxx.",
-        "xsssx",
-        "xbbsx",
-        "xbbbx",
-        "xbbbx",
+        "xhhhx",
+        "xhhhx",
+        "xhhhx",
+        "xhhhx",
         ".xxx."
       ]
     },
     "right-boot-a": {
       "rows": [
         ".xxx.",
-        "xbbx.",
-        ".xbx.",
-        ".xssx",
+        "xhhx.",
+        ".xhx.",
+        ".xhhx",
         ".xxxx"
       ]
     },
     "right-boot-b": {
       "rows": [
         ".xxx.",
-        "xbbx.",
-        "xssx.",
-        "xshhx",
+        "xhhx.",
+        "xhhx.",
+        "xhhhx",
         "..xxx"
       ]
     },
     "right-body": {
       "rows": [
         "..xxxxx.....",
-        ".xxxxxxx....",
-        "xxxshhhxx...",
-        "xxbshhhhsx..",
-        "xxbssssssxx.",
-        "xxbssshhhhxx",
-        "xxbbsssxsxsx",
-        ".xbbsssxsxsx",
-        ".xxbbssssxx.",
-        "..xxssbbxx..",
-        "..xbshhssx..",
-        "..xbssbbbx..",
+        ".xxbbbxx....",
+        "xxxbbbbxx...",
+        "xxbbbbbbbx..",
+        "xxbhhhhhhxx.",
+        "xxbhhhhhhhhx",
+        "xxhhhhhhhhhx",
+        ".xhhhhhhhhhx",
+        ".xxxtttttxx.",
         "..xxttttxx..",
+        "..xhhhhhhx..",
+        "..xhhhhhhx..",
+        "..xxxxxxxx..",
         "...xxxxxx..."
       ]
     },
@@ -166,9 +166,9 @@
       "rows": [
         ".xxx.",
         "xhhhx",
-        "xsshx",
-        "xbbbx",
-        "xsssx",
+        "xhhhx",
+        "xhhhx",
+        "xxxx.",
         ".xxx."
       ]
     }

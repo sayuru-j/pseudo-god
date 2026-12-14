@@ -1,7 +1,7 @@
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { gridToScreen, screenToGrid, TILE_H, TILE_W } from './iso';
 import { grassVariant, getTexture, readDebugGridFlag } from './sprites';
-import { TILE_COLORS, type TileType, type World } from './world';
+import { TILE_COLORS, VISION_RANGE, type TileType, type World } from './world';
 
 export const CHUNK_SIZE = 16;
 export const VIEW_MARGIN_TILES = 4;
@@ -29,6 +29,8 @@ export class ChunkedTileMap {
   private chunksY = 0;
   private shimmerT = 0;
   private waterFrame = 0;
+  private viewerX = -1;
+  private viewerY = -1;
   private readonly debugGrid = readDebugGridFlag();
 
   private static key(cx: number, cy: number): string {
@@ -82,6 +84,19 @@ export class ChunkedTileMap {
     this.oceanBackdrop
       .rect(c.x - extent, c.y - extent, extent * 2, extent * 2)
       .fill({ color: TILE_COLORS.sea });
+  }
+
+  /** Retint when the man steps so the vision disc moves. */
+  setViewer(x: number, y: number): void {
+    const nx = Math.round(x);
+    const ny = Math.round(y);
+    if (nx === this.viewerX && ny === this.viewerY) return;
+    const prevX = this.viewerX;
+    const prevY = this.viewerY;
+    this.viewerX = nx;
+    this.viewerY = ny;
+    if (prevX >= 0) this.markDirtyAround(prevX, prevY, VISION_RANGE + 1);
+    this.markDirtyAround(nx, ny, VISION_RANGE + 1);
   }
 
   /** Advance water shimmer frames (~1.2s period). */
@@ -197,7 +212,14 @@ export class ChunkedTileMap {
     order.sort((a, b) => a.x + a.y - (b.x + b.y));
 
     for (const t of order) {
-      const spr = makeGroundSprite(t.x, t.y, world, this.waterFrame);
+      const spr = makeGroundSprite(
+        t.x,
+        t.y,
+        world,
+        this.waterFrame,
+        this.viewerX,
+        this.viewerY,
+      );
       if (!spr) continue;
       container.addChild(spr);
       if (spr.label === 'sea' || spr.label === 'freshwater') {
@@ -226,9 +248,10 @@ function makeGroundSprite(
   y: number,
   world: World,
   waterFrame: number,
+  viewerX: number,
+  viewerY: number,
 ): Sprite | null {
   const type = world.get(x, y);
-  const known = world.known[y]![x] !== null;
   const frame = groundFrame(type, world.seed, x, y, waterFrame);
   if (!frame) return null;
 
@@ -238,43 +261,59 @@ function makeGroundSprite(
   spr.x = sx;
   spr.y = sy;
 
+  const bright = fogBrightness(world, x, y, viewerX, viewerY);
   if (type === 'sea') {
     spr.label = 'sea';
     spr.tint = 0xffffff;
   } else if (type === 'freshwater') {
     spr.label = 'freshwater';
-    spr.tint = known ? 0xffffff : 0x999999;
+    spr.tint = grayTint(bright);
   } else {
     spr.label = type;
-    spr.tint = known ? elevTint(world, x, y) : 0x999999;
+    spr.tint = grayTint(elevFactor(world, x, y) * bright);
   }
   return spr;
 }
 
-/** Grayscale multiply tint ±10% from elevation (known land only). */
-function elevTint(world: World, x: number, y: number): number {
+/**
+ * 100% in current vision, 85% explored-but-out-of-sight, 55% never seen.
+ * Sea stays full so it matches the backdrop.
+ */
+export function fogBrightness(
+  world: World,
+  x: number,
+  y: number,
+  viewerX: number,
+  viewerY: number,
+): number {
+  if (world.get(x, y) === 'sea') return 1;
+  if (world.known[y]![x] === null) return 0.55;
+  if (viewerX < 0) return 1;
+  const d = Math.abs(viewerX - x) + Math.abs(viewerY - y);
+  return d <= VISION_RANGE ? 1 : 0.85;
+}
+
+function elevFactor(world: World, x: number, y: number): number {
   const span = world.landHMax - world.landHMin;
-  if (span < 1e-6) return 0xffffff;
+  if (span < 1e-6) return 1;
   const t = (world.height[y]![x]! - world.landHMin) / span;
-  const factor = 0.9 + Math.min(1, Math.max(0, t)) * 0.2;
-  const c = Math.min(255, Math.round(255 * Math.min(1, factor)));
+  return 0.9 + Math.min(1, Math.max(0, t)) * 0.2;
+}
+
+function grayTint(factor: number): number {
+  const c = Math.min(255, Math.max(0, Math.round(255 * factor)));
   return (c << 16) | (c << 8) | c;
 }
 
-/** 60% brightness + 40% desaturation for unknown land / freshwater. */
 export function fogTint(color: number): number {
-  const r = (color >> 16) & 0xff;
-  const g = (color >> 8) & 0xff;
-  const b = color & 0xff;
-  const gray = 0.3 * r + 0.59 * g + 0.11 * b;
-  const desat = 0.4;
-  let nr = r + (gray - r) * desat;
-  let ng = g + (gray - g) * desat;
-  let nb = b + (gray - b) * desat;
-  nr *= 0.6;
-  ng *= 0.6;
-  nb *= 0.6;
-  return (Math.round(nr) << 16) | (Math.round(ng) << 8) | Math.round(nb);
+  return scaleColor(color, 0.55);
+}
+
+function scaleColor(color: number, factor: number): number {
+  const r = Math.min(255, Math.round(((color >> 16) & 0xff) * factor));
+  const g = Math.min(255, Math.round(((color >> 8) & 0xff) * factor));
+  const b = Math.min(255, Math.round((color & 0xff) * factor));
+  return (r << 16) | (g << 8) | b;
 }
 
 function viewTileBounds(

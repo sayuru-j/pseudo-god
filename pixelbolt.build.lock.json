@@ -5,9 +5,9 @@
       "outputs": {
         "sheet public/sprites/man.png": {
           "pixelbolt": "0.24.0",
-          "inputs": "sha256:137ee35fec21be28f5a799115ecd07ab629d65f3ab592446efeead7edf888c30",
+          "inputs": "sha256:e2844526438976810b727c7942308f4a518245f3ef57a576315762a3038113e5",
           "files": {
-            "public/sprites/man.png": "sha256:128e59cefe28b902cb012a86ecc78bcbbaa3840c93860d4140dfbb25171f6d57",
+            "public/sprites/man.png": "sha256:bd5b99011349d4aea1863ea57677e6364ee189d8030616c7dd87fc8198ef3f8c",
             "public/sprites/man.atlas.json": "sha256:a743d8b87847dfeb6b4db966e590ff0b5da0cffdd82a092a220665b61e0702be"
           }
         }

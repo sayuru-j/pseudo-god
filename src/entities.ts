@@ -10,6 +10,7 @@ import {
   stoneVariant,
   treeVariant,
 } from './sprites';
+import { fogBrightness } from './tilesRender';
 import { type TileType, type World } from './world';
 
 export type Facing = 'down' | 'up' | 'left' | 'right';
@@ -89,6 +90,8 @@ export class PropLayer {
   private readonly byKey = new Map<string, Container>();
   private world: World | null = null;
   private readonly parent: Container;
+  private fogX = -999;
+  private fogY = -999;
 
   constructor(parent: Container) {
     this.parent = parent;
@@ -101,6 +104,8 @@ export class PropLayer {
     }
     this.byKey.clear();
     this.world = null;
+    this.fogX = -999;
+    this.fogY = -999;
   }
 
   rebuild(world: World): void {
@@ -110,6 +115,26 @@ export class PropLayer {
       for (let x = 0; x < world.size; x++) {
         this.syncProp(x, y);
       }
+    }
+  }
+
+  /** Dim props the same way as the ground under them. */
+  applyFog(viewerX: number, viewerY: number): void {
+    if (!this.world) return;
+    const vx = Math.round(viewerX);
+    const vy = Math.round(viewerY);
+    if (vx === this.fogX && vy === this.fogY) return;
+    this.fogX = vx;
+    this.fogY = vy;
+    for (const [key, node] of this.byKey) {
+      const comma = key.indexOf(',');
+      const x = Number(key.slice(0, comma));
+      const y = Number(key.slice(comma + 1));
+      const spr = node.children[1] as Sprite | undefined;
+      if (!spr) continue;
+      const bright = fogBrightness(this.world, x, y, vx, vy);
+      const c = Math.min(255, Math.max(0, Math.round(255 * bright)));
+      spr.tint = (c << 16) | (c << 8) | c;
     }
   }
 
@@ -166,6 +191,11 @@ export class PropLayer {
     shadow.y = 4;
     const spr = new Sprite(getTexture('props', frame));
     spr.anchor.set(0.5, 0.85);
+    if (this.fogX > -900) {
+      const bright = fogBrightness(world, x, y, this.fogX, this.fogY);
+      const c = Math.min(255, Math.max(0, Math.round(255 * bright)));
+      spr.tint = (c << 16) | (c << 8) | c;
+    }
     node.addChild(shadow, spr);
     this.parent.addChild(node);
     this.byKey.set(key, node);
