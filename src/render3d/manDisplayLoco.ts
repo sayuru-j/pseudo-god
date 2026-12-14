@@ -10,25 +10,29 @@ const EASE_TAU_S = 0.3
 const TURN_RATE_RAD_S = Math.PI * 2 // 360°/s
 const SHARP_TURN_RAD = (120 * Math.PI) / 180
 const SHARP_TURN_SLOW = 0.4
-const MAX_LAG_TILES = 0.5
 const ARRIVE_EPS = 0.02
 const SPEED_JITTER = 0.05
-/** Sub-samples per tile-edge for the string-pulled polyline. */
-const EDGE_SAMPLES = 6
+/** Sub-samples per tile-edge for the curve polyline. */
+const EDGE_SAMPLES = 8
+/** EMA blend for waypoint-push intervals. */
+const INTERVAL_EMA_ALPHA = 0.35
+const CADENCE_MIN_FACTOR = 0.35
+const CADENCE_MAX_FACTOR = 1.2
 
 export interface LocoState {
   x: number
   y: number
   yaw: number
-  /** Ground speed in tiles/sec (includes simSpeed). */
+  /** Actual distance moved this frame / dt (0 if he didn't move). */
   groundSpeed: number
   /** True when fully stopped on the sim tile. */
   arrived: boolean
 }
 
 /**
- * Render-only locomotion: string-pulled path (walkability-safe), ease,
- * capped turn rate, lag cap. Sim tile path / timing stay authoritative.
+ * Render-only locomotion: hold-back buffer (always know the next tile),
+ * cadence-matched speed, Catmull-Rom with look-ahead, ease, capped turn.
+ * Sim tile path / timing stay authoritative.
  */
 export class ManDisplayLoco {
   private ready = false
@@ -39,15 +43,22 @@ export class ManDisplayLoco {
   private readonly waypoints: { x: number; y: number }[] = []
   private lastSimX = Number.NaN
   private lastSimY = Number.NaN
-  /** Recent tile centres (for string-pull look-ahead). */
+  /** Recent tile centres for Catmull-Rom `prev`. */
   private readonly history: { x: number; y: number }[] = []
-  /** Dense samples for the active path (walkability-validated). */
+  /** Dense samples for the active segment (walkability-validated). */
   private samples: { x: number; y: number }[] = []
   private sampleI = 0
   private jitter = 1
   private seed = 0
   /** Desired facing for this frame (applied once in update). */
   private faceYaw: number | null = null
+
+  /** Accumulated real time (seconds) for cadence measurement. */
+  private clock = 0
+  private lastPushClock = -1
+  /** EMA of real-time interval between waypoint pushes. */
+  private intervalEma = -1
+  private logAcc = 0
 
   reset(seed: number): void {
     this.ready = false
@@ -61,6 +72,10 @@ export class ManDisplayLoco {
     this.seed = seed >>> 0
     this.jitter = 1
     this.faceYaw = null
+    this.clock = 0
+    this.lastPushClock = -1
+    this.intervalEma = -1
+    this.logAcc = 0
   }
 
   /**
@@ -75,6 +90,8 @@ export class ManDisplayLoco {
     scared: boolean,
   ): LocoState {
     this.faceYaw = null
+    const dtClamped = Math.max(0, dt)
+    this.clock += dtClamped
 
     if (!this.ready) {
       this.bootstrap(man)
@@ -92,8 +109,12 @@ export class ManDisplayLoco {
       this.waypoints.push({ x: man.x, y: man.y })
       this.lastSimX = man.x
       this.lastSimY = man.y
+      this.noteWaypointPush()
       this.refreshJitter(man.x, man.y)
-      this.rebuildSamples(world)
+      // Rebuild only when we have look-ahead (or flushing) and no active samples.
+      if (this.samples.length < 2 && this.canAdvance(man)) {
+        this.rebuildSamples(world)
+      }
     }
 
     const paused = simSpeed <= 1e-6
@@ -107,23 +128,38 @@ export class ManDisplayLoco {
       }
     }
 
-    if (this.samples.length < 2) this.rebuildSamples(world)
-
     const sick = man.walkSpeedFactor
     const base =
       (scared ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC) * sick * this.jitter
+    const canAdvance = this.canAdvance(man)
 
-    const simTarget = man.moving
-      ? man.renderPos()
-      : { x: man.x, y: man.y }
-    const lagToSim = Math.hypot(simTarget.x - this.x, simTarget.y - this.y)
-    const queueDepth = this.waypoints.length
-    const movingVisually =
-      queueDepth > 0 ||
-      man.moving ||
+    if (canAdvance && this.samples.length < 2) this.rebuildSamples(world)
+
+    // Cadence: one tile in roughly the measured push interval.
+    const segLen = this.nextSegmentLength()
+    const interval =
+      this.intervalEma > 0.05 ? this.intervalEma : segLen / Math.max(base, 1e-3)
+    let cadence = segLen / interval
+    cadence = Math.min(
+      CADENCE_MAX_FACTOR * base,
+      Math.max(CADENCE_MIN_FACTOR * base, cadence),
+    )
+
+    // Hold-back: while waiting for look-ahead, keep visualSpeed near cadence
+    // (no collapse → spike). Only travel when canAdvance.
+    let desired = 0
+    if (canAdvance && this.waypoints.length > 0) {
+      desired = cadence * simSpeed
+    } else if (man.moving && this.waypoints.length > 0) {
+      // Stalled briefly for look-ahead — hold speed target, don't move yet.
+      desired = cadence * simSpeed
+    } else if (
+      !man.moving &&
+      this.waypoints.length === 0 &&
       Math.hypot(man.x - this.x, man.y - this.y) > ARRIVE_EPS
-
-    let desired = movingVisually ? base * simSpeed : 0
+    ) {
+      desired = cadence * simSpeed
+    }
 
     const look = this.peekDirection()
     if (look) {
@@ -133,27 +169,20 @@ export class ManDisplayLoco {
       if (turn > SHARP_TURN_RAD) desired *= SHARP_TURN_SLOW
     }
 
-    if (lagToSim > MAX_LAG_TILES) {
-      desired = Math.max(
-        desired,
-        base * simSpeed * (1 + (lagToSim - MAX_LAG_TILES) * 2),
-      )
-    }
-
-    const alpha = 1 - Math.exp(-Math.max(0, dt) / EASE_TAU_S)
+    const alpha = 1 - Math.exp(-dtClamped / EASE_TAU_S)
     this.visualSpeed += (desired - this.visualSpeed) * alpha
     if (this.visualSpeed < 1e-4) this.visualSpeed = 0
 
-    let travel = this.visualSpeed * Math.max(0, dt)
+    const x0 = this.x
+    const y0 = this.y
 
-    if (lagToSim > MAX_LAG_TILES + 1e-3 && man.moving && queueDepth <= 1) {
-      travel = Math.max(travel, lagToSim - MAX_LAG_TILES)
+    if (canAdvance) {
+      const travel = this.visualSpeed * dtClamped
+      this.advanceAlongSamples(travel, world, man)
     }
 
-    this.advanceAlongSamples(travel, world)
-
     // One capped turn per frame (never per micro-step).
-    if (this.faceYaw !== null) this.turnToward(this.faceYaw, dt)
+    if (this.faceYaw !== null) this.turnToward(this.faceYaw, dtClamped)
 
     if (!man.moving && this.waypoints.length === 0) {
       const dx = man.x - this.x
@@ -165,20 +194,24 @@ export class ManDisplayLoco {
         this.visualSpeed = 0
         this.samples = []
         this.sampleI = 0
-      } else if (this.samples.length < 2) {
-        const step = Math.min(d, Math.max(this.visualSpeed * dt, d * alpha))
+      } else {
+        const step = Math.min(d, Math.max(this.visualSpeed * dtClamped, d * alpha))
         this.x += (dx / d) * step
         this.y += (dy / d) * step
-        this.turnToward(Math.atan2(dx, dy), dt)
+        this.turnToward(Math.atan2(dx, dy), dtClamped)
       }
     }
 
-    const groundSpeed =
-      this.visualSpeed > 1e-4
-        ? this.visualSpeed
-        : Math.hypot(man.x - this.x, man.y - this.y) > ARRIVE_EPS
-          ? this.visualSpeed
-          : 0
+    const moved = Math.hypot(this.x - x0, this.y - y0)
+    const groundSpeed = dtClamped > 1e-6 && moved > 1e-6 ? moved / dtClamped : 0
+
+    this.logAcc += dtClamped
+    if (this.logAcc >= 1) {
+      this.logAcc = 0
+      console.info(
+        `[render3d] loco vSpeed=${this.visualSpeed.toFixed(3)} gSpeed=${groundSpeed.toFixed(3)} queue=${this.waypoints.length} moved=${moved.toFixed(4)}`,
+      )
+    }
 
     return {
       x: this.x,
@@ -190,9 +223,46 @@ export class ManDisplayLoco {
   }
 
   /**
+   * Hold-back: while the sim is walking we need look-ahead (queue ≥ 2).
+   * When the sim has stopped, flush whatever remains.
+   */
+  private canAdvance(man: Man): boolean {
+    if (!man.moving) return this.waypoints.length > 0
+    return this.waypoints.length >= 2
+  }
+
+  private noteWaypointPush(): void {
+    if (this.lastPushClock >= 0) {
+      const interval = this.clock - this.lastPushClock
+      if (interval > 0.05) {
+        this.intervalEma =
+          this.intervalEma < 0
+            ? interval
+            : this.intervalEma * (1 - INTERVAL_EMA_ALPHA) +
+              interval * INTERVAL_EMA_ALPHA
+      }
+    }
+    this.lastPushClock = this.clock
+  }
+
+  private nextSegmentLength(): number {
+    const next = this.waypoints[0]
+    if (!next) return 1
+    const ax =
+      this.history.length > 0
+        ? this.history[this.history.length - 1]!.x
+        : Math.round(this.x)
+    const ay =
+      this.history.length > 0
+        ? this.history[this.history.length - 1]!.y
+        : Math.round(this.y)
+    const len = Math.hypot(next.x - ax, next.y - ay)
+    return Math.max(len, 1e-3)
+  }
+
+  /**
    * Seed feet + waypoint queue. If the sim is already mid-stride, queue the
-   * destination so we never skip the first tile (that skip caused diagonal
-   * shortcuts through trees).
+   * destination so we never skip the first tile.
    */
   private bootstrap(man: Man): void {
     if (man.moving) {
@@ -202,6 +272,7 @@ export class ManDisplayLoco {
       this.history.push({ x: man.fromX, y: man.fromY })
       this.faceYaw = Math.atan2(man.x - man.fromX, man.y - man.fromY)
       if (Number.isFinite(this.faceYaw)) this.yaw = this.faceYaw
+      this.noteWaypointPush()
     } else {
       const p = man.renderPos()
       this.x = p.x
@@ -227,10 +298,8 @@ export class ManDisplayLoco {
   }
 
   /**
-   * Build samples for the NEXT waypoint only.
-   * Corridor-safe quadratic chamfer (stays inside the two tiles of this edge)
-   * so turns read as curves without clipping blockers. Falls back to a
-   * densified straight edge when the chamfer would leave the corridor.
+   * Catmull-Rom through [prev, from, to, ahead] with corridor/walkability
+   * checks; fall back to chamfer, then straight.
    */
   private rebuildSamples(world: World): void {
     const next = this.waypoints[0]
@@ -246,20 +315,32 @@ export class ManDisplayLoco {
         : { x: Math.round(this.x), y: Math.round(this.y) }
     const from = { x: this.x, y: this.y }
     const to = { x: next.x, y: next.y }
-    const ahead = this.waypoints.length >= 2 ? this.waypoints[1]! : null
+    const ahead =
+      this.waypoints.length >= 2
+        ? this.waypoints[1]!
+        : { x: to.x * 2 - anchor.x, y: to.y * 2 - anchor.y }
+    const prev =
+      this.history.length >= 2
+        ? this.history[this.history.length - 2]!
+        : { x: anchor.x * 2 - to.x, y: anchor.y * 2 - to.y }
 
-    const curved = corridorCurve(from, to, anchor, ahead, world)
-    if (curved) {
-      this.samples = curved
-    } else if (segmentWalkable(world, from.x, from.y, to.x, to.y)) {
-      this.samples = densify(from, to, EDGE_SAMPLES)
+    const cr = catmullRomSegment(prev, from, to, ahead, anchor, world)
+    if (cr) {
+      this.samples = cr
     } else {
-      this.samples = densify(
-        { x: anchor.x, y: anchor.y },
-        { x: next.x, y: next.y },
-        EDGE_SAMPLES,
-      )
-      this.samples[0] = { x: this.x, y: this.y }
+      const curved = corridorCurve(from, to, anchor, this.waypoints[1] ?? null, world)
+      if (curved) {
+        this.samples = curved
+      } else if (segmentWalkable(world, from.x, from.y, to.x, to.y)) {
+        this.samples = densify(from, to, EDGE_SAMPLES)
+      } else {
+        this.samples = densify(
+          { x: anchor.x, y: anchor.y },
+          { x: next.x, y: next.y },
+          EDGE_SAMPLES,
+        )
+        this.samples[0] = { x: this.x, y: this.y }
+      }
     }
     this.sampleI = 0
   }
@@ -279,17 +360,31 @@ export class ManDisplayLoco {
     return null
   }
 
-  private advanceAlongSamples(travel: number, world: World): void {
+  private advanceAlongSamples(travel: number, world: World, man: Man): void {
     if (travel <= 0) return
     let remaining = travel
     let guard = 64
     while (remaining > 1e-6 && guard-- > 0) {
       if (this.sampleI >= this.samples.length - 1) {
         if (this.waypoints.length === 0) break
+        // Hold-back: don't consume into a segment without look-ahead while sim walks.
+        if (man.moving && this.waypoints.length < 2) break
+
         const arrived = this.waypoints.shift()!
-        this.x = arrived.x
-        this.y = arrived.y
+        // Never move backward: only snap forward onto the waypoint.
+        const dx = arrived.x - this.x
+        const dy = arrived.y - this.y
+        if (dx * dx + dy * dy > 1e-10) {
+          this.x = arrived.x
+          this.y = arrived.y
+        }
         this.pushHistory(arrived.x, arrived.y)
+
+        if (!this.canAdvance(man)) {
+          this.samples = []
+          this.sampleI = 0
+          break
+        }
         this.rebuildSamples(world)
         if (this.samples.length < 2) break
         continue
@@ -304,7 +399,7 @@ export class ManDisplayLoco {
         continue
       }
 
-      // Facing is applied once per frame in update(); only record intent here.
+      // Curve tangent → facing (applied once per frame in update).
       this.faceYaw = Math.atan2(dx, dy)
 
       if (remaining >= dist) {
@@ -351,6 +446,52 @@ function densify(
   return out
 }
 
+function catmullRom1d(
+  p0: number,
+  p1: number,
+  p2: number,
+  p3: number,
+  t: number,
+): number {
+  const t2 = t * t
+  const t3 = t2 * t
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  )
+}
+
+/**
+ * Catmull-Rom from `from`→`to` with control `prev`/`ahead`.
+ * Samples must stay in the corridor of tileA∪to and pass walkability.
+ */
+function catmullRomSegment(
+  prev: { x: number; y: number },
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  ahead: { x: number; y: number },
+  tileA: { x: number; y: number },
+  world: World,
+): { x: number; y: number }[] | null {
+  const curve: { x: number; y: number }[] = []
+  for (let i = 0; i <= EDGE_SAMPLES; i++) {
+    const t = i / EDGE_SAMPLES
+    const x = catmullRom1d(prev.x, from.x, to.x, ahead.x, t)
+    const y = catmullRom1d(prev.y, from.y, to.y, ahead.y, t)
+    if (!inCorridor(x, y, tileA, to) || !world.isWalkable(Math.round(x), Math.round(y))) {
+      return null
+    }
+    if (i > 0 && !segmentWalkable(world, curve[i - 1]!.x, curve[i - 1]!.y, x, y)) {
+      return null
+    }
+    curve.push({ x, y })
+  }
+  return curve.length >= 2 ? curve : null
+}
+
 /**
  * Quadratic bezier from `from` → `to` with a turn chamfer that stays inside
  * the union of the two tile squares for this edge (never the blocked diagonal).
@@ -371,8 +512,6 @@ function corridorCurve(
     const ox = ahead.x - to.x
     const oy = ahead.y - to.y
     const cross = ix * oy - iy * ox
-    // Upcoming turn: pull the control point into the inside of the L, still
-    // inside this edge's two tiles.
     if (Math.abs(cross) > 0.05) {
       const ilen = Math.hypot(ix, iy) || 1
       const olen = Math.hypot(ox, oy) || 1
@@ -380,13 +519,11 @@ function corridorCurve(
         x: to.x - (ix / ilen) * 0.35 + (ox / olen) * 0.2,
         y: to.y - (iy / ilen) * 0.35 + (oy / olen) * 0.2,
       }
-      // Soften: blend toward mid so we don't over-chamfer.
       ctrl.x = mid.x * 0.35 + ctrl.x * 0.65
       ctrl.y = mid.y * 0.35 + ctrl.y * 0.65
     }
   }
 
-  // Keep control point inside the corridor of tileA ∪ tileB (= `to`).
   ctrl = clampToCorridor(ctrl, tileA, to)
 
   const curve: { x: number; y: number }[] = []
@@ -425,7 +562,6 @@ function clampToCorridor(
   b: { x: number; y: number },
 ): { x: number; y: number } {
   if (inCorridor(p.x, p.y, a, b)) return p
-  // Project onto the segment a→b (safe centre-line).
   const dx = b.x - a.x
   const dy = b.y - a.y
   const len2 = dx * dx + dy * dy || 1
@@ -477,7 +613,6 @@ function supercoverCells(
     add(Math.floor(x + 1e-6), Math.floor(y + 1e-6))
   }
 
-  // Exact diagonal between tile centres: require both ortho corner cells.
   const ax = Math.round(x0)
   const ay = Math.round(y0)
   const bx = Math.round(x1)
