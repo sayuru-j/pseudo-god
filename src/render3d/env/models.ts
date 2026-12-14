@@ -79,6 +79,14 @@ function toTreeModel(root: THREE.Object3D): TreeModel | null {
 
   const material = bodyMesh.material as THREE.MeshStandardMaterial
   const palette = material.map ?? null
+  if (palette) {
+    // Match source paletteTexture: sRGB, nearest, no mips — keeps bark under bloom.
+    palette.colorSpace = THREE.SRGBColorSpace
+    palette.minFilter = THREE.NearestFilter
+    palette.magFilter = THREE.NearestFilter
+    palette.generateMipmaps = false
+    palette.needsUpdate = true
+  }
 
   const scale = new THREE.Vector3()
   const matrices = leaves

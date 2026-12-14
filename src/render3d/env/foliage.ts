@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu'
 import {
   Fn,
+  color,
   float,
   mix,
   normalWorld,
@@ -181,7 +182,7 @@ export class Foliage {
       return alpha
     })()
 
-    // Instance
+    // Exact folio Foliage.js colours — A/B only, no saturation boost.
     const colorNode = Fn(() => {
       const mixStrength = normalWorld.dot(ctx.lighting.directionUniform).smoothstep(0, 1)
       return mix(this.colorANode, this.colorBNode, mixStrength)
@@ -193,7 +194,10 @@ export class Foliage {
       alphaTest: 0.1,
       // Cards face the camera; DoubleSide covers backfaces when clusters overlap.
       side: THREE.DoubleSide,
+      // Bounce off dark ground was washing foliage toward purple/mud.
+      hasLightBounce: false,
     })
+    mat.emissiveNode = color(0x000000)
 
     // Instancing is applied by InstancedMesh + the node material.
     mat.positionNode = Fn(() => positionLocal)()

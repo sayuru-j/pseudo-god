@@ -92,7 +92,8 @@ export class Trees {
     this.leavesColorANode = uniform(color(options.colorA))
     this.leavesColorBNode = uniform(color(options.colorB))
 
-    // Trunk material — always show a brown trunk under the canopy (palette if present).
+    // Trunk: source Materials.createPalette — MeshDefaultMaterial + sRGB palette.
+    // Flat Palette.trunk when no map. Never emissive (bloom threshold is 1).
     let colorNode: THREE.Node<'vec3'>
     if (this.burning) {
       colorNode = mix(
@@ -111,7 +112,10 @@ export class Trees {
     this.trunkMaterial = new MeshDefaultMaterial(ctx, {
       colorNode,
       side: THREE.DoubleSide,
+      // Match source tree bodies: lit bark, no bounce fill that washes pink.
+      hasLightBounce: false,
     })
+    this.trunkMaterial.emissiveNode = color(0x000000)
 
     // Leaves (empty until `rebuild`). Folio trees use see-through around the vehicle;
     // we keep it off so walking under a canopy does not punch a hole.
