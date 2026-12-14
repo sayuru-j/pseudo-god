@@ -80,7 +80,9 @@ async function boot(): Promise<void> {
   const floats: ActiveFloat[] = [];
   const minimap = new Minimap(appRoot);
   const cam = createCameraController();
-  worldLayer.scale.set(0.85);
+  worldLayer.scale.set(
+    Math.max(0.85, cam.minZoomFor(pixi, sim.world.size)),
+  );
 
   const uiCallbacks = {
     onPauseToggle: () => {
@@ -126,7 +128,10 @@ async function boot(): Promise<void> {
     tileMap.markAllDirty();
     tileMap.redrawDirty();
     updateManSprite(manGfx, sim.man);
-    cam.snapToMan(sim.man, pixi, worldLayer);
+    worldLayer.scale.set(
+      Math.max(worldLayer.scale.x, cam.minZoomFor(pixi, sim.world.size)),
+    );
+    cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
     minimap.draw(sim.world, sim.man);
     pushHud(ui, sim, clock());
@@ -141,18 +146,26 @@ async function boot(): Promise<void> {
   tileMap.markAllDirty();
   tileMap.redrawDirty();
   updateManSprite(manGfx, sim.man);
-  cam.snapToMan(sim.man, pixi, worldLayer);
+  cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
   tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
   minimap.draw(sim.world, sim.man);
   pushHud(ui, sim, clock());
 
-  setupCameraControls(worldLayer, canvasHost, cam, () => sim.man, pixi);
+  setupCameraControls(
+    worldLayer,
+    canvasHost,
+    cam,
+    () => sim.man,
+    pixi,
+    () => sim.world.size,
+  );
   setupHoverLabels(worldLayer, canvasHost, () => sim, ui);
 
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
     tickFloats(floats, floatLayer, sim.man, dt / 1000);
-    cam.tick(sim.man, pixi, worldLayer);
+    cam.tick(sim.man, pixi, worldLayer, sim.world.size);
+    tileMap.tickShimmer(dt / 1000, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
 
     minimapAcc += dt;
@@ -494,11 +507,14 @@ function pickHoverLabel(
 }
 
 function deathMessage(sim: Sim): string {
-  if (sim.man.deathCause === 'hunger') return 'Died of hunger';
-  if (sim.man.knowsSeaIsSalty && !sim.world.knowsFreshwater()) {
-    return 'Died of thirst (only sea water found)';
+  const m = sim.man;
+  const needs = `thirst ${m.thirst.toFixed(0)}, hunger ${m.hunger.toFixed(0)}, energy ${m.energy.toFixed(0)}`;
+  if (m.deathCause === 'hunger') return `Died of hunger (${needs})`;
+  if (m.deathCause === 'energy') return `Died of exhaustion (${needs})`;
+  if (m.knowsSeaIsSalty && !sim.world.knowsFreshwater()) {
+    return `Died of thirst (only sea water found; ${needs})`;
   }
-  return 'Died of thirst';
+  return `Died of thirst (${needs})`;
 }
 
 function pickTileAt(

@@ -1,10 +1,12 @@
 import { TILE_COLORS, type World } from './world';
 import type { Man } from './man';
+import { fogTint } from './tilesRender';
 
 const SIZE = 150;
 
 /**
- * Bottom-right minimap: explored tiles + man dot; unexplored stays black.
+ * Bottom-right minimap: every tile at real type;
+ * unknown = fog tint, known = full colour.
  */
 export class Minimap {
   readonly canvas: HTMLCanvasElement;
@@ -30,13 +32,14 @@ export class Minimap {
     const n = world.size;
     const cell = SIZE / n;
 
-    ctx.fillStyle = '#000000';
+    ctx.fillStyle = `#${TILE_COLORS.sea.toString(16).padStart(6, '0')}`;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     for (let y = 0; y < n; y++) {
       for (let x = 0; x < n; x++) {
-        if (world.known[y]![x] === null) continue;
-        const color = TILE_COLORS[world.get(x, y)];
+        const type = world.get(x, y);
+        const known = world.known[y]![x] !== null;
+        const color = known ? TILE_COLORS[type] : fogTint(TILE_COLORS[type]);
         ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
         ctx.fillRect(x * cell, y * cell, Math.ceil(cell), Math.ceil(cell));
       }

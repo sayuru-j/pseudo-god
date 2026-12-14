@@ -55,7 +55,7 @@ export const NEED = {
   idle: 60,
 } as const;
 
-export type DeathCause = 'thirst' | 'hunger';
+export type DeathCause = 'thirst' | 'hunger' | 'energy';
 
 export class Man {
   x: number;
@@ -407,6 +407,10 @@ export class Man {
       this.alive = false;
       this.action = 'dead';
       this.deathCause = 'hunger';
+    } else if (this.energy <= 0) {
+      this.alive = false;
+      this.action = 'dead';
+      this.deathCause = 'energy';
     }
   }
 }

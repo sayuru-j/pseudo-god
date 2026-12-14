@@ -10,6 +10,21 @@ import {
 } from './recipes';
 import { isBerryTile, type TileType, type World } from './world';
 
+/** Only these can be sought via inventory swap. */
+const GATHERABLE_RAW = new Set<ItemId>(['stick', 'stone', 'berry']);
+/** Never seek these via swap. */
+const CRAFTED_ITEMS = new Set<ItemId>([
+  'sharp stone',
+  'axe',
+  'bundle',
+  'crushed berry',
+  'log',
+]);
+/** Energy below this (absolute %) → tired → sleep in place. */
+const TIRED_ENERGY = 25;
+/** Don't sleep while thirst satisfaction is below this. */
+const SLEEP_MIN_THIRST_SAT = 20;
+
 export type Urgency =
   | 'thirst'
   | 'hunger'
@@ -48,6 +63,8 @@ export class Brain {
   private craftAccHours = 0;
   private craftDay = 1;
   private combineAttemptsToday = 0;
+  /** Hours until another inventory swap is allowed (max 1 / game hour). */
+  private swapCooldownHours = 0;
   /** After a swap, prefer gathering this item. */
   private seekItem: ItemId | null = null;
   private readonly rng: () => number;
@@ -74,6 +91,7 @@ export class Brain {
    */
   noteIdleTime(man: Man, hoursDelta: number): void {
     if (!man.alive || hoursDelta <= 0) return;
+    this.swapCooldownHours = Math.max(0, this.swapCooldownHours - hoursDelta);
     if (!man.isIdleBand || man.moving || man.action === 'sleep') {
       if (!man.isIdleBand) this.craftAccHours = 0;
       return;
@@ -111,7 +129,16 @@ export class Brain {
     if (hungerCrit) {
       return this.surviveFood(man, world);
     }
-    if (energyCrit) {
+
+    // Tired: energy < 25% → sleep in place (unless desperately thirsty).
+    if (man.energy < TIRED_ENERGY && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
+      this.sleeping = true;
+      man.startSleep();
+      this.lastDecision = { urgency: 'energy', detail: 'tired — sleeping' };
+      return this.lastDecision;
+    }
+
+    if (energyCrit && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'collapsing to rest' };
@@ -125,7 +152,7 @@ export class Brain {
     if (man.satProactive(man.hungerSat) && this.hasKnownFood(man, world)) {
       return this.seekFood(man, world, 'proactive eat');
     }
-    if (man.satProactive(man.energySat)) {
+    if (man.satProactive(man.energySat) && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'resting while able' };
@@ -138,16 +165,22 @@ export class Brain {
       const craft = this.tryCuriosity(man, /* untriedOnly */ true);
       if (craft) return craft;
 
-      // No untried pairs left with current inventory → swap toward a recipe input.
-      if (!this.hasUntriedPair(man)) {
-        const swap = this.trySwapForRecipe(man, world);
-        if (swap) return swap;
+      // Stay put so craftAccHours can build — don't wander mid-curiosity.
+      if (this.hasUntriedPair(man)) {
+        return this.ponderCombinations(man);
       }
+
+      // No untried pairs left with current inventory → swap toward a recipe input.
+      const swap = this.trySwapForRecipe(man, world);
+      if (swap) return swap;
 
       // INT < 3 may retry failed pairs after swap isn't possible.
       if (!man.remembersFailures()) {
         const retry = this.tryCuriosity(man, /* untriedOnly */ false);
         if (retry) return retry;
+        if (this.hasComboPair(man, false)) {
+          return this.ponderCombinations(man);
+        }
       }
 
       const chop = this.tryChopTree(man, world);
@@ -363,6 +396,16 @@ export class Brain {
     return acted;
   }
 
+  /** Stand still while the craft timer fills (idle-band curiosity). */
+  private ponderCombinations(man: Man): BrainDecision {
+    man.action = 'idle';
+    this.lastDecision = {
+      urgency: 'craft',
+      detail: 'pondering combinations',
+    };
+    return this.lastDecision;
+  }
+
   /** Any two inventory slots whose pair key has never been attempted. */
   private hasUntriedPair(man: Man): boolean {
     return this.hasComboPair(man, true);
@@ -463,17 +506,22 @@ export class Brain {
   }
 
   /**
-   * Drop one item and seek a type used by an undiscovered recipe.
+   * Drop one non-recipe-input item and seek a GATHERABLE raw item.
+   * Max one swap per in-game hour.
    */
   private trySwapForRecipe(man: Man, world: World): BrainDecision | null {
+    if (this.swapCooldownHours > 0) return null;
+
     const target = this.pickNeededGatherItem(man);
-    if (!target) return null;
+    if (!target || !GATHERABLE_RAW.has(target) || CRAFTED_ITEMS.has(target)) {
+      return null;
+    }
 
     const dropIdx = this.pickDropIndex(man, target);
     if (dropIdx < 0) {
-      // Inventory may already have space — just seek the target.
-      if (!man.hasInventorySpace() && man.inventory.length > 0) return null;
+      if (!man.hasInventorySpace()) return null;
       this.seekItem = target;
+      this.swapCooldownHours = 1;
       const gather = this.tryGather(man, world);
       if (gather) return gather;
       return null;
@@ -483,6 +531,7 @@ export class Brain {
     if (!dropped) return null;
 
     this.seekItem = target;
+    this.swapCooldownHours = 1;
     this.pendingLogs.push(
       `dropped ${man.itemLabel(dropped)} to seek ${man.itemLabel(target)}`,
     );
@@ -498,12 +547,13 @@ export class Brain {
     return this.lastDecision;
   }
 
-  /** Item type from undiscovered recipes that we still need more of. */
+  /** Gatherable raw items still needed for undiscovered recipes. */
   private pickNeededGatherItem(man: Man): ItemId | null {
     const needed = missingRecipeInputs(man.foundRecipes);
     const candidates: ItemId[] = [];
 
     for (const id of needed) {
+      if (!GATHERABLE_RAW.has(id) || CRAFTED_ITEMS.has(id)) continue;
       const dual = RECIPES.some(
         (r) =>
           !man.foundRecipes.has(r.id) &&
@@ -512,18 +562,10 @@ export class Brain {
       );
       const have = man.countItem(id);
       if (dual) {
-        if (have < 2 && (man.hasInventorySpace() || have >= 1)) {
-          candidates.push(id);
-        }
-      } else if (have < 1 && man.hasInventorySpace()) {
+        if (have < 2) candidates.push(id);
+      } else if (have < 1) {
         candidates.push(id);
       } else if (have < MAX_STACK && man.wantsToGather(id, needed)) {
-        candidates.push(id);
-      }
-    }
-
-    for (const id of needed) {
-      if (!man.seenItems.has(id) && !candidates.includes(id)) {
         candidates.push(id);
       }
     }
@@ -532,7 +574,9 @@ export class Brain {
     return candidates[Math.floor(this.rng() * candidates.length)]!;
   }
 
-  /** Prefer dropping items that aren't needed for remaining recipes. */
+  /**
+   * Drop junk only — never an input of an undiscovered recipe.
+   */
   private pickDropIndex(man: Man, keep: ItemId): number {
     const needed = missingRecipeInputs(man.foundRecipes);
     const items = man.inventory;
@@ -541,11 +585,12 @@ export class Brain {
     for (let i = 0; i < items.length; i++) {
       const id = items[i]!;
       if (id === keep && man.countItem(keep) <= 1) continue;
-      let score = 0;
-      if (!needed.has(id)) score += 5;
+      // Protected: still needed as a recipe input.
+      if (needed.has(id)) continue;
+      let score = 1;
+      if (CRAFTED_ITEMS.has(id)) score += 4;
       if (man.countItem(id) > 1) score += 2;
-      if (id === 'bundle' || id === 'log' || id === 'crushed berry') score += 3;
-      if (id === 'axe') score -= 10;
+      if (id === 'axe') score -= 20;
       scored.push({ i, score });
     }
     if (scored.length === 0) return -1;
