@@ -248,7 +248,11 @@ export class Ui {
         ? 'BERRY'
         : type === 'poisonBerry'
           ? 'RED BERRY'
-          : TILE_LABELS[type].toUpperCase();
+          : type === 'sea'
+            ? 'SEA'
+            : type === 'freshwater'
+              ? 'FRESHWATER'
+              : TILE_LABELS[type].toUpperCase();
     li.textContent = `${clockLabel}: Discovered ${name}`;
     this.prependLog(li);
   }

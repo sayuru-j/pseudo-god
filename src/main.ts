@@ -14,6 +14,7 @@ import { Ui } from './ui';
 import {
   DEFAULT_SEED,
   isBerryTile,
+  isWaterTile,
   TILE_COLORS,
   TILE_LABELS,
   World,
@@ -110,9 +111,7 @@ async function boot(): Promise<void> {
     if (!sim.man.alive) {
       if (!sim.diedLogged) {
         sim.diedLogged = true;
-        const cause =
-          sim.man.deathCause === 'hunger' ? 'Died of hunger' : 'Died of thirst';
-        ui.logMessage(clock(), cause);
+        ui.logMessage(clock(), deathMessage(sim));
       }
       ui.updateStats(sim.man.stats, 'dead', clock(), false);
       return;
@@ -265,6 +264,20 @@ function redrawTiles(layer: Container, world: World): void {
     const { x: sx, y: sy } = gridToScreen(t.x, t.y);
     const g = new Graphics();
 
+    // Sea and freshwater are always visible — fog never hides them.
+    if (isWaterTile(t.type)) {
+      const base = TILE_COLORS[t.type];
+      const sheen = t.type === 'sea' ? 0x2a6a9e : 0x7ec8ec;
+      g.poly(diamondPoints(sx, sy)).fill({ color: base });
+      g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.18 });
+      g.poly(diamondPoints(sx, sy, TILE_W * 0.65, TILE_H * 0.65)).fill({
+        color: sheen,
+        alpha: 0.35,
+      });
+      layer.addChild(g);
+      continue;
+    }
+
     if (!t.known) {
       g.poly(diamondPoints(sx, sy)).fill({ color: 0x2a3138, alpha: 1 });
       g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.25 });
@@ -281,11 +294,6 @@ function redrawTiles(layer: Container, world: World): void {
       g.circle(sx, sy - 12, 8).fill({ color: 0x1e4d2b });
     } else if (t.type === 'stone') {
       g.ellipse(sx, sy - 2, 10, 5).fill({ color: 0x6e6e6e });
-    } else if (t.type === 'water') {
-      g.poly(diamondPoints(sx, sy, TILE_W * 0.65, TILE_H * 0.65)).fill({
-        color: 0x5eb0d4,
-        alpha: 0.4,
-      });
     } else if (isBerryTile(t.type)) {
       drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!);
     }
@@ -434,13 +442,24 @@ function pickHoverLabel(
   const tile = pickTileAt(world, worldX, worldY);
   if (!tile) return null;
 
-  if (world.known[tile.y]![tile.x] === null) return 'Unknown';
   const type = world.get(tile.x, tile.y);
+  // Water is always visible, so always label it.
+  if (type === 'sea') return 'Sea';
+  if (type === 'freshwater') return 'Freshwater';
+  if (world.known[tile.y]![tile.x] === null) return 'Unknown';
   let label = titleCase(TILE_LABELS[type]);
   if (isBerryTile(type) && !world.hasBerries[tile.y]![tile.x]) {
     label += ' (empty)';
   }
   return label;
+}
+
+function deathMessage(sim: Sim): string {
+  if (sim.man.deathCause === 'hunger') return 'Died of hunger';
+  if (sim.man.knowsSeaIsSalty && !sim.world.knowsFreshwater()) {
+    return 'Died of thirst (only sea water found)';
+  }
+  return 'Died of thirst';
 }
 
 function pickTileAt(

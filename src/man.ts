@@ -20,13 +20,13 @@ export const RATES = {
   energyDrainPerHour: 100 / 16,
   energySleepPerHour: 100 / 8,
   drinkRelief: 100,
+  /** Drinking sea water makes thirst worse. */
+  seaThirstHit: 15,
   berryHungerRelief: 30,
   poisonEnergyDrain: 35,
   poisonThirstHit: 25,
   sleepUntil: 95,
-  /** Food sickness lasts this many in-game hours. */
   sickDurationHours: 6,
-  /** Walk speed multiplier while sick. */
   sickWalkFactor: 0.45,
   maxIntelligence: 5,
 } as const;
@@ -43,9 +43,9 @@ export class Man {
   action: ManAction = 'idle';
   alive = true;
   deathCause: DeathCause | null = null;
-  /** Remaining in-game hours of food sickness. */
   sickRemainingHours = 0;
-  /** Continuous lerp between tiles (0..1). */
+  /** Learned that sea water is undrinkable. */
+  knowsSeaIsSalty = false;
   moveT = 1;
   fromX: number;
   fromY: number;
@@ -78,15 +78,10 @@ export class Man {
     return this.sickRemainingHours > 0;
   }
 
-  /** 1 = normal, lower while sick. */
   get walkSpeedFactor(): number {
     return this.isSick ? RATES.sickWalkFactor : 1;
   }
 
-  /**
-   * Advance needs by elapsed in-game hours.
-   * Energy drains while awake; refills while sleeping.
-   */
   advanceNeeds(gameHours: number, sleeping: boolean): void {
     if (!this.alive || gameHours <= 0) return;
 
@@ -104,7 +99,7 @@ export class Man {
       this.energy = Math.max(0, this.energy - RATES.energyDrainPerHour * gameHours);
       if (this.moving) this.action = 'walk';
       else if (this.action === 'drink' || this.action === 'eat') {
-        /* keep brief pose until brain overwrites */
+        /* keep brief pose */
       } else if (this.action !== 'sleep') {
         this.action = 'idle';
       }
@@ -122,13 +117,11 @@ export class Man {
     this.action = 'walk';
   }
 
-  /** Advance movement by a fraction of one tile (1 = full tile). */
   advanceMove(amount: number): void {
     if (this.moveT >= 1) return;
     this.moveT = Math.min(1, this.moveT + amount);
   }
 
-  /** Interpolated grid position for rendering (smooth, no snap). */
   renderPos(): GridPos {
     if (this.moveT >= 1) return { x: this.x, y: this.y };
     const t = this.moveT;
@@ -139,22 +132,31 @@ export class Man {
     };
   }
 
+  /** Drink freshwater — fills thirst. */
   drink(): void {
     this.thirst = Math.max(0, this.thirst - RATES.drinkRelief);
     this.action = 'drink';
   }
 
-  /** Eat safe berries — restores hunger. */
+  /**
+   * Drink sea water — thirst gets worse, sick, learn salty, intel +1.
+   */
+  drinkSea(): void {
+    this.thirst = Math.min(100, this.thirst + RATES.seaThirstHit);
+    this.sickRemainingHours = RATES.sickDurationHours;
+    this.knowsSeaIsSalty = true;
+    if (this.intelligence < RATES.maxIntelligence) {
+      this.intelligence += 1;
+    }
+    this.action = 'drink';
+    this.checkDeath();
+  }
+
   eatBerry(): void {
     this.hunger = Math.max(0, this.hunger - RATES.berryHungerRelief);
     this.action = 'eat';
   }
 
-  /**
-   * Eat poisonous berries — drains energy/thirst, starts sickness.
-   * Raises intelligence by 1 (capped at maxIntelligence).
-   * @returns true if intelligence increased.
-   */
   eatPoisonBerry(): boolean {
     this.energy = Math.max(0, this.energy - RATES.poisonEnergyDrain);
     this.thirst = Math.min(100, this.thirst + RATES.poisonThirstHit);
@@ -182,6 +184,7 @@ export class Man {
     if (this.thirst >= 100) {
       this.alive = false;
       this.action = 'dead';
+      // Log text refined in main using world knowledge (freshwater found or not).
       this.deathCause = 'thirst';
     } else if (this.hunger >= 100) {
       this.alive = false;

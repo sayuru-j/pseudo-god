@@ -7,6 +7,9 @@ const THIRST_SEEK = 50;
 const HUNGER_SEEK = 45;
 const ENERGY_URGENT = 25;
 
+const FRESH = new Set<TileType>(['freshwater']);
+const ANY_WATER = new Set<TileType>(['freshwater', 'sea']);
+
 export interface BrainDecision {
   urgency: Urgency;
   detail: string;
@@ -17,11 +20,10 @@ export interface BrainDecision {
  */
 export class Brain {
   private sleeping = false;
-  /** Bush types that made him sick — never eat again. */
   private readonly avoidedFood = new Set<TileType>();
   private firstAteBerry = false;
   private loggedSickRed = false;
-  /** One-shot discovery log lines for the UI. */
+  private loggedSalty = false;
   pendingLogs: string[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
 
@@ -74,24 +76,31 @@ export class Brain {
     return logs;
   }
 
+  /** Kinds of water he will currently try to drink. */
+  private drinkAllow(man: Man): ReadonlySet<TileType> {
+    return man.knowsSeaIsSalty ? FRESH : ANY_WATER;
+  }
+
   private seekDrink(man: Man, world: World): BrainDecision {
-    if (world.isAdjacentToKnownWater(man.pos)) {
-      man.drink();
-      this.lastDecision = { urgency: 'thirst', detail: 'drinking' };
-      return this.lastDecision;
+    const allow = this.drinkAllow(man);
+
+    const beside = world.adjacentKnownWater(man.pos, allow);
+    if (beside) {
+      return this.drinkTile(man, world, beside);
     }
 
-    const stand = world.nearestWaterApproach(man.pos);
+    const stand = world.nearestWaterApproach(man.pos, allow);
     if (!stand) {
+      // After learning salty with no freshwater known — keep exploring.
+      if (man.knowsSeaIsSalty) {
+        return this.explore(man, world, 'seeking freshwater');
+      }
       return this.explore(man, world, 'seeking water (unknown)');
     }
 
     if (stand.x === man.x && stand.y === man.y) {
-      if (world.isAdjacentToKnownWater(man.pos)) {
-        man.drink();
-        this.lastDecision = { urgency: 'thirst', detail: 'drinking' };
-        return this.lastDecision;
-      }
+      const again = world.adjacentKnownWater(man.pos, allow);
+      if (again) return this.drinkTile(man, world, again);
       return this.explore(man, world, 'blocked from water');
     }
 
@@ -100,7 +109,9 @@ export class Brain {
       man.beginMove(step);
       this.lastDecision = {
         urgency: 'thirst',
-        detail: `walking to water bank (${stand.x},${stand.y})`,
+        detail: man.knowsSeaIsSalty
+          ? `walking to freshwater (${stand.x},${stand.y})`
+          : `walking to water bank (${stand.x},${stand.y})`,
       };
       return this.lastDecision;
     }
@@ -108,8 +119,23 @@ export class Brain {
     return this.explore(man, world, 'blocked from water');
   }
 
+  private drinkTile(man: Man, _world: World, kind: TileType): BrainDecision {
+    if (kind === 'sea') {
+      man.drinkSea();
+      if (!this.loggedSalty) {
+        this.loggedSalty = true;
+        this.pendingLogs.push('drank sea water. Salty. Sick.');
+      }
+      this.lastDecision = { urgency: 'thirst', detail: 'drank sea — salty!' };
+      return this.lastDecision;
+    }
+
+    man.drink();
+    this.lastDecision = { urgency: 'thirst', detail: 'drinking freshwater' };
+    return this.lastDecision;
+  }
+
   private seekFood(man: Man, world: World): BrainDecision {
-    // Standing on a discovered bush with fruit → eat.
     const here = world.get(man.x, man.y);
     if (
       isBerryTile(here) &&

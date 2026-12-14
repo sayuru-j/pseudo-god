@@ -6,11 +6,19 @@ import {
   SPAWN_CLEARANCE,
 } from './worldgen';
 
-export type TileType = 'grass' | 'water' | 'stone' | 'tree' | 'berry' | 'poisonBerry';
+export type TileType =
+  | 'grass'
+  | 'sea'
+  | 'freshwater'
+  | 'stone'
+  | 'tree'
+  | 'berry'
+  | 'poisonBerry';
 
 export const TILE_COLORS: Record<TileType, number> = {
   grass: 0x5a9e4b,
-  water: 0x3a7ca5,
+  sea: 0x1f4e79,
+  freshwater: 0x4fa3d1,
   stone: 0x8a8a8a,
   tree: 0x2d6a3e,
   berry: 0x4a8f45,
@@ -19,7 +27,8 @@ export const TILE_COLORS: Record<TileType, number> = {
 
 export const TILE_LABELS: Record<TileType, string> = {
   grass: 'grass',
-  water: 'water',
+  sea: 'sea',
+  freshwater: 'freshwater',
   stone: 'stone',
   tree: 'tree',
   berry: 'berry bush',
@@ -35,6 +44,10 @@ export { createRng, DEFAULT_SEED, generateIsland } from './worldgen';
 
 export function isBerryTile(type: TileType): boolean {
   return type === 'berry' || type === 'poisonBerry';
+}
+
+export function isWaterTile(type: TileType): boolean {
+  return type === 'sea' || type === 'freshwater';
 }
 
 export class World {
@@ -80,7 +93,7 @@ export class World {
   isWalkable(x: number, y: number): boolean {
     if (!this.inBounds(x, y)) return false;
     const t = this.get(x, y);
-    return t !== 'water' && t !== 'tree';
+    return !isWaterTile(t) && t !== 'tree';
   }
 
   /**
@@ -144,7 +157,11 @@ export class World {
     return best;
   }
 
-  isAdjacentToKnownWater(pos: GridPos): boolean {
+  /** Known water tile adjacent to `pos`, preferring kinds in `allow`. */
+  adjacentKnownWater(
+    pos: GridPos,
+    allow: ReadonlySet<TileType>,
+  ): TileType | null {
     for (const d of [
       { x: 1, y: 0 },
       { x: -1, y: 0 },
@@ -153,18 +170,26 @@ export class World {
     ]) {
       const x = pos.x + d.x;
       const y = pos.y + d.y;
-      if (this.inBounds(x, y) && this.known[y]![x] === 'water') return true;
+      if (!this.inBounds(x, y)) continue;
+      const k = this.known[y]![x];
+      if (k && allow.has(k)) return k;
     }
-    return false;
+    return null;
   }
 
-  /** Nearest walkable bank tile beside any known water. */
-  nearestWaterApproach(from: GridPos): GridPos | null {
+  /**
+   * Nearest walkable bank beside known water of allowed kinds.
+   */
+  nearestWaterApproach(
+    from: GridPos,
+    allow: ReadonlySet<TileType>,
+  ): GridPos | null {
     let best: GridPos | null = null;
     let bestDist = Infinity;
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
-        if (this.known[y]![x] !== 'water') continue;
+        const k = this.known[y]![x];
+        if (!k || !allow.has(k)) continue;
         for (const d of [
           { x: 1, y: 0 },
           { x: -1, y: 0 },
@@ -183,6 +208,16 @@ export class World {
       }
     }
     return best;
+  }
+
+  /** True if any freshwater is known. */
+  knowsFreshwater(): boolean {
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.known[y]![x] === 'freshwater') return true;
+      }
+    }
+    return false;
   }
 
   /** Next walkable step toward `goal` via BFS. */

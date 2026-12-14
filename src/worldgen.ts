@@ -2,6 +2,10 @@ import { createNoise2D } from 'simplex-noise';
 import type { GridPos } from './iso';
 import type { TileType } from './world';
 
+function isWaterTile(t: TileType): boolean {
+  return t === 'sea' || t === 'freshwater';
+}
+
 /** Full map including ocean. */
 export const MAP_SIZE = 40;
 /** Target land diameter in tiles (~25–30). */
@@ -67,8 +71,8 @@ export function generateIsland(seed: number): GeneratedIsland {
         heightNoise(x * 0.18 + 40, y * 0.18 + 40) * 0.1;
       // Map noise from [-1,1] to roughly [0,1], then subtract falloff.
       const base = (n + 1) * 0.5;
-      const falloff = Math.pow(Math.max(0, radial), 1.25);
-      height[y]![x] = base - falloff * 0.72;
+      const falloff = Math.pow(Math.max(0, radial), 2.0);
+      height[y]![x] = base - falloff * 0.45;
     }
   }
 
@@ -76,16 +80,21 @@ export function generateIsland(seed: number): GeneratedIsland {
   // Push map-edge heights underwater so the island never touches the rim.
   enforceOceanMarginHeight(height, size, SEA_LEVEL);
 
+  // Provisional water (classified into sea vs freshwater next).
   const tiles: TileType[][] = Array.from({ length: size }, (_, y) =>
     Array.from({ length: size }, (_, x) =>
-      height[y]![x]! > SEA_LEVEL ? ('grass' as TileType) : ('water' as TileType),
+      height[y]![x]! > SEA_LEVEL ? ('grass' as TileType) : ('sea' as TileType),
     ),
   );
-  // Every below-sea-level cell is ocean water; margin ring is at least OCEAN_MARGIN wide.
-  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
+  // Flood-fill from map edge: connected water = sea; unconnected basin = freshwater.
+  classifySeaAndFreshwater(tiles, size);
 
-  const riverLength = carveRiver(tiles, height, size, SEA_LEVEL, rng);
+  const riverLength = ensureRiver(tiles, height, size, SEA_LEVEL, rng);
   console.log(`[worldgen] seed=${seed} river length=${riverLength}`);
+
+  const pondNoise = createNoise2D(rng);
+  const ponds = placeInlandPonds(tiles, height, size, SEA_LEVEL, rng, pondNoise);
+  console.log(`[worldgen] seed=${seed} inland ponds=${ponds}`);
 
   placeResources(tiles, height, size, SEA_LEVEL, {
     treeNoise,
@@ -94,14 +103,295 @@ export function generateIsland(seed: number): GeneratedIsland {
     poisonNoise,
   });
 
-  // Re-assert ocean after resources so nothing spawns in the water ring.
-  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
-
-  const spawn = findSpawn(tiles, size);
+  let spawn = findSpawn(tiles, size);
   clearAroundSpawn(tiles, spawn, size);
-  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
+  spawn = findSpawn(tiles, size);
+  ensureFreshwaterReachable(tiles, size, spawn, rng);
 
-  return { seed, size, tiles, height, spawn: findSpawn(tiles, size) };
+  const { landCount, islandWidth } = measureLand(tiles, size);
+  const fresh = countType(tiles, size, 'freshwater');
+  const seaN = countType(tiles, size, 'sea');
+  console.log(
+    `[worldgen] seed=${seed} land tiles=${landCount} island width=${islandWidth} sea=${seaN} freshwater=${fresh}`,
+  );
+
+  return { seed, size, tiles, height, spawn };
+}
+
+const MIN_RIVER_LENGTH = 8;
+
+/** Carve until we have at least MIN_RIVER_LENGTH fresh-water tiles (or give up). */
+function ensureRiver(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  seaLevel: number,
+  rng: () => number,
+): number {
+  let best = 0;
+  for (let attempt = 0; attempt < 32; attempt++) {
+    clearInlandWater(tiles, height, size, seaLevel);
+    const len = carveRiver(tiles, height, size, seaLevel, rng);
+    if (len > best) best = len;
+    if (len >= MIN_RIVER_LENGTH) return len;
+  }
+  console.warn(
+    `[worldgen] river short after retries (best=${best}, need=${MIN_RIVER_LENGTH})`,
+  );
+  return best;
+}
+
+/** Remove freshwater on land heights so a river carve can be retried. */
+function clearInlandWater(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  seaLevel: number,
+): void {
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] === 'freshwater' && height[y]![x]! > seaLevel) {
+        tiles[y]![x] = 'grass';
+      }
+    }
+  }
+}
+
+function measureLand(
+  tiles: TileType[][],
+  size: number,
+): { landCount: number; islandWidth: number } {
+  let landCount = 0;
+  let minX = size;
+  let maxX = -1;
+  let minY = size;
+  let maxY = -1;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (isWaterTile(tiles[y]![x]!)) continue;
+      landCount += 1;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX) return { landCount: 0, islandWidth: 0 };
+  const islandWidth = Math.max(maxX - minX + 1, maxY - minY + 1);
+  return { landCount, islandWidth };
+}
+
+function countType(tiles: TileType[][], size: number, type: TileType): number {
+  let n = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] === type) n += 1;
+    }
+  }
+  return n;
+}
+
+/**
+ * Flood-fill from map-edge water: connected = sea.
+ * Any remaining water tiles become freshwater (landlocked basins).
+ */
+function classifySeaAndFreshwater(tiles: TileType[][], size: number): void {
+  const key = (x: number, y: number) => y * size + x;
+  const seen = new Set<number>();
+  const queue: GridPos[] = [];
+
+  const tryEnqueue = (x: number, y: number): void => {
+    if (!inBounds(x, y, size)) return;
+    if (!isWaterTile(tiles[y]![x]!)) return;
+    const k = key(x, y);
+    if (seen.has(k)) return;
+    seen.add(k);
+    queue.push({ x, y });
+  };
+
+  for (let i = 0; i < size; i++) {
+    tryEnqueue(i, 0);
+    tryEnqueue(i, size - 1);
+    tryEnqueue(0, i);
+    tryEnqueue(size - 1, i);
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    tiles[cur.y]![cur.x] = 'sea';
+    tryEnqueue(cur.x + 1, cur.y);
+    tryEnqueue(cur.x - 1, cur.y);
+    tryEnqueue(cur.x, cur.y + 1);
+    tryEnqueue(cur.x, cur.y - 1);
+  }
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (isWaterTile(tiles[y]![x]!) && !seen.has(key(x, y))) {
+        tiles[y]![x] = 'freshwater';
+      }
+    }
+  }
+}
+
+/** 1–3 small inland ponds (2–4 tiles) in low grassy spots. */
+function placeInlandPonds(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  seaLevel: number,
+  rng: () => number,
+  pondNoise: (x: number, y: number) => number,
+): number {
+  const pondCount = 1 + Math.floor(rng() * 3); // 1..3
+  let placed = 0;
+
+  const candidates: { x: number; y: number; score: number }[] = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'grass') continue;
+      if (height[y]![x]! <= seaLevel + 0.02) continue;
+      const n = pondNoise(x * 0.15 + 200, y * 0.15 + 200);
+      const low = 1 - height[y]![x]!;
+      const score = n * 0.6 + low * 0.4;
+      if (score > 0.35) candidates.push({ x, y, score });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+
+  for (const c of candidates) {
+    if (placed >= pondCount) break;
+    if (tiles[c.y]![c.x] !== 'grass') continue;
+    if (minDistToWater(tiles, c.x, c.y, size) < 3) continue;
+
+    const body = new Set<string>();
+    body.add(`${c.x},${c.y}`);
+    tiles[c.y]![c.x] = 'freshwater';
+    const targetSize = 2 + Math.floor(rng() * 3); // 2..4
+    const frontier: GridPos[] = [{ x: c.x, y: c.y }];
+    while (body.size < targetSize && frontier.length > 0) {
+      const cur = frontier[Math.floor(rng() * frontier.length)]!;
+      const neigh = [
+        { x: cur.x + 1, y: cur.y },
+        { x: cur.x - 1, y: cur.y },
+        { x: cur.x, y: cur.y + 1 },
+        { x: cur.x, y: cur.y - 1 },
+      ];
+      let expanded = false;
+      for (const n of neigh) {
+        if (body.size >= targetSize) break;
+        if (!inBounds(n.x, n.y, size)) continue;
+        if (tiles[n.y]![n.x] !== 'grass') continue;
+        if (height[n.y]![n.x]! <= seaLevel) continue;
+        const id = `${n.x},${n.y}`;
+        if (body.has(id)) continue;
+        body.add(id);
+        tiles[n.y]![n.x] = 'freshwater';
+        frontier.push(n);
+        expanded = true;
+      }
+      if (!expanded) {
+        const idx = frontier.indexOf(cur);
+        if (idx >= 0) frontier.splice(idx, 1);
+      }
+    }
+    placed += 1;
+  }
+  return placed;
+}
+
+/** Ensure spawn can walk to a bank next to freshwater; carve a tiny pond if not. */
+function ensureFreshwaterReachable(
+  tiles: TileType[][],
+  size: number,
+  spawn: GridPos,
+  rng: () => number,
+): void {
+  if (freshwaterReachable(tiles, size, spawn)) return;
+
+  // Place a 2-tile pond on nearby grass.
+  const dirs = [
+    { x: 1, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 1 },
+    { x: 0, y: -1 },
+    { x: 2, y: 0 },
+    { x: 0, y: 2 },
+    { x: -2, y: 0 },
+    { x: 0, y: -2 },
+  ];
+  for (let i = dirs.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = dirs[i]!;
+    dirs[i] = dirs[j]!;
+    dirs[j] = tmp;
+  }
+  for (const d of dirs) {
+    const x = spawn.x + d.x;
+    const y = spawn.y + d.y;
+    if (!inBounds(x, y, size) || tiles[y]![x] !== 'grass') continue;
+    tiles[y]![x] = 'freshwater';
+    const x2 = x + (d.x !== 0 ? Math.sign(d.x) : 0);
+    const y2 = y + (d.y !== 0 ? Math.sign(d.y) : 1);
+    if (inBounds(x2, y2, size) && tiles[y2]![x2] === 'grass') {
+      tiles[y2]![x2] = 'freshwater';
+    }
+    console.log(`[worldgen] placed emergency freshwater near spawn (${x},${y})`);
+    return;
+  }
+}
+
+function freshwaterReachable(
+  tiles: TileType[][],
+  size: number,
+  spawn: GridPos,
+): boolean {
+  const key = (x: number, y: number) => y * size + x;
+  const seen = new Set<number>([key(spawn.x, spawn.y)]);
+  const queue: GridPos[] = [{ x: spawn.x, y: spawn.y }];
+  const walkable = (x: number, y: number) => {
+    if (!inBounds(x, y, size)) return false;
+    const t = tiles[y]![x]!;
+    return t !== 'sea' && t !== 'freshwater' && t !== 'tree';
+  };
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const nx = cur.x + d.x;
+      const ny = cur.y + d.y;
+      if (!inBounds(nx, ny, size)) continue;
+      if (tiles[ny]![nx] === 'freshwater') return true;
+      if (!walkable(nx, ny)) continue;
+      const k = key(nx, ny);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+  return false;
+}
+
+function minDistToWater(
+  tiles: TileType[][],
+  x: number,
+  y: number,
+  size: number,
+): number {
+  let best = Infinity;
+  for (let ty = 0; ty < size; ty++) {
+    for (let tx = 0; tx < size; tx++) {
+      if (!isWaterTile(tiles[ty]![tx]!)) continue;
+      const d = Math.abs(x - tx) + Math.abs(y - ty);
+      if (d < best) best = d;
+    }
+  }
+  return best;
 }
 
 /** Force outer OCEAN_MARGIN rings below sea level. */
@@ -120,22 +410,9 @@ function enforceOceanMarginHeight(
   }
 }
 
-/** Paint all tiles at/below sea level as water (ocean + river bed). */
-function paintOceanFromHeight(
-  tiles: TileType[][],
-  height: number[][],
-  size: number,
-  seaLevel: number,
-): void {
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (height[y]![x]! <= seaLevel) tiles[y]![x] = 'water';
-    }
-  }
-}
-
 /**
- * Carve one river downhill from an inland high point to the coast.
+ * Carve one freshwater river downhill from an inland high point to the coast.
+ * Stops adjacent to sea without converting sea tiles.
  * Returns the number of distinct river tiles painted.
  */
 function carveRiver(
@@ -192,7 +469,7 @@ function carveRiver(
 
   for (let step = 0; step < maxSteps; step++) {
     river.add(key(x, y));
-    tiles[y]![x] = 'water';
+    if (tiles[y]![x] !== 'sea') tiles[y]![x] = 'freshwater';
 
     // Occasional width-2 for visibility (stay on land heights only).
     if (rng() < 0.4) {
@@ -208,13 +485,13 @@ function carveRiver(
         !isOceanHeight(s.x, s.y) &&
         tiles[s.y]![s.x] === 'grass'
       ) {
-        tiles[s.y]![s.x] = 'water';
+        tiles[s.y]![s.x] = 'freshwater';
         river.add(key(s.x, s.y));
       }
     }
 
-    // Reached true coast (neighbour is below sea level).
-    let coast: GridPos | null = null;
+    // Reached coast — stop beside sea, keep river as freshwater.
+    let atCoast = false;
     for (const n of [
       { x: x + 1, y },
       { x: x - 1, y },
@@ -222,16 +499,12 @@ function carveRiver(
       { x, y: y - 1 },
     ]) {
       if (!inBounds(n.x, n.y, size)) continue;
-      if (isOceanHeight(n.x, n.y)) {
-        coast = n;
+      if (tiles[n.y]![n.x] === 'sea' || isOceanHeight(n.x, n.y)) {
+        atCoast = true;
         break;
       }
     }
-    if (coast) {
-      tiles[coast.y]![coast.x] = 'water';
-      river.add(key(coast.x, coast.y));
-      break;
-    }
+    if (atCoast) break;
 
     // Steepest descent among unvisited neighbours.
     const neighbours = [
@@ -262,9 +535,7 @@ function carveRiver(
 
     x = next.x;
     y = next.y;
-    if (isOceanHeight(x, y)) {
-      tiles[y]![x] = 'water';
-      river.add(key(x, y));
+    if (isOceanHeight(x, y) || tiles[y]![x] === 'sea') {
       break;
     }
   }
@@ -333,7 +604,7 @@ function placeResources(
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
       const nearTree = hasNeighbourType(tiles, x, y, size, 'tree');
-      const dw = minDistToType(tiles, x, y, size, 'water');
+      const dw = minDistToWater(tiles, x, y, size);
       if (nearTree) forestEdge.push({ x, y });
       if (dw >= 6) farGrass.push({ x, y });
     }
@@ -427,7 +698,7 @@ function findSpawn(tiles: TileType[][], size: number): GridPos {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      if (minDistToType(tiles, x, y, size, 'water') < SPAWN_CLEARANCE) continue;
+      if (minDistToWater(tiles, x, y, size) < SPAWN_CLEARANCE) continue;
       if (minDistToType(tiles, x, y, size, 'stone') < SPAWN_CLEARANCE) continue;
       const score = Math.abs(x - cx) + Math.abs(y - cy);
       if (score < bestScore) {
@@ -445,7 +716,7 @@ function findSpawn(tiles: TileType[][], size: number): GridPos {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      const d = minDistToType(tiles, x, y, size, 'water');
+      const d = minDistToWater(tiles, x, y, size);
       if (d > farD) {
         farD = d;
         far = { x, y };
