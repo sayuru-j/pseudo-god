@@ -43,6 +43,7 @@ import { loadAllSprites } from './sprites';
 import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
 import { read3dFlag, switchRenderer } from './render3d/flags';
+import { PhotoCapture } from './photoCapture';
 import { GOD_MODE, Ui } from './ui';
 import { VideoCapture } from './videoCapture';
 import {
@@ -159,6 +160,7 @@ async function boot(): Promise<void> {
   let intro: IntroSequence | null = null;
   let introDone = true;
   let video!: VideoCapture;
+  let photo!: PhotoCapture;
   const cam = createCameraController((following) => {
     ui.setFollowing(following);
   });
@@ -222,6 +224,9 @@ async function boot(): Promise<void> {
       video.setClipsEnabled(!video.clipsEnabled);
       ui.setClipsEnabled(video.clipsEnabled);
     },
+    onPhoto: () => {
+      void photo.snap();
+    },
     onVolume: (v: number) => {
       gameAudio.setMuted(false);
       gameAudio.setVolume(v);
@@ -245,6 +250,18 @@ async function boot(): Promise<void> {
       dayStart: Math.floor(sim.gameHours / 24) + 1,
     }),
     getClock: clock,
+    onLog: (msg) => ui.logEvent(clock(), msg),
+  });
+  photo = new PhotoCapture({
+    parent: appRoot,
+    getCanvas: () => pixi.canvas,
+    getMeta: () => ({
+      seed: sim.seed,
+      day: Math.floor(sim.gameHours / 24) + 1,
+      clock: clock().replace(/^Day \d+\s+/, ''),
+    }),
+    beforeCapture: () => appRoot.classList.add('photo-capturing'),
+    afterCapture: () => appRoot.classList.remove('photo-capturing'),
     onLog: (msg) => ui.logEvent(clock(), msg),
   });
   recUi.layout(pixi.screen.width);
@@ -558,6 +575,23 @@ async function boot(): Promise<void> {
       video.setClipsEnabled(!video.clipsEnabled);
       ui.setClipsEnabled(video.clipsEnabled);
       return;
+    }
+    if (e.key === 'p' || e.key === 'P') {
+      e.preventDefault();
+      void photo.snap();
+      return;
+    }
+    if (photo.isOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        photo.close();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'd' || e.key === 'D') {
+        e.preventDefault();
+        photo.download();
+        return;
+      }
     }
     if (e.key === 'r' || e.key === 'R') {
       e.preventDefault();

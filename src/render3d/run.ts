@@ -7,6 +7,7 @@ import {
   stepSimMinute,
   type SimCore,
 } from '../simCore';
+import { PhotoCapture } from '../photoCapture';
 import { GOD_MODE, Ui } from '../ui';
 import { DEFAULT_SEED } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
@@ -88,6 +89,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
   };
 
+  let photo!: PhotoCapture;
+
   const ui = new Ui(appRoot, readSeed(), {
     onPauseToggle: () => {
       paused = !paused;
@@ -108,6 +111,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
           setStrikeMode(!strikeMode);
         }
       : undefined,
+    onPhoto: () => {
+      void photo.snap();
+    },
     onRendererToggle: () => {
       switchRenderer('pixi');
     },
@@ -125,6 +131,28 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       applyViewPatch({ ...DEFAULT_VIEW_SETTINGS });
     },
   }, { rendererMode: '3d', quality });
+
+  photo = new PhotoCapture({
+    parent: appRoot,
+    getCanvas: () => {
+      view.render();
+      return view.canvas;
+    },
+    getMeta: () => {
+      const label = clockLabel(sim);
+      return {
+        seed: sim.seed,
+        day: Math.floor(sim.gameHours / 24) + 1,
+        clock: label.replace(/^Day \d+\s+/, ''),
+      };
+    },
+    beforeCapture: () => {
+      appRoot.classList.add('photo-capturing');
+      view.render();
+    },
+    afterCapture: () => appRoot.classList.remove('photo-capturing'),
+    onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
+  });
 
   view.setOnFollowChange((following) => {
     ui.setFollowing(following);
@@ -191,6 +219,23 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       e.target instanceof HTMLTextAreaElement
     ) {
       return;
+    }
+    if (e.key === 'p' || e.key === 'P') {
+      e.preventDefault();
+      void photo.snap();
+      return;
+    }
+    if (photo.isOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        photo.close();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'd' || e.key === 'D') {
+        e.preventDefault();
+        photo.download();
+        return;
+      }
     }
     if (e.key === 'f' || e.key === 'F') {
       e.preventDefault();

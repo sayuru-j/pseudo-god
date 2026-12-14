@@ -40,6 +40,8 @@ export interface UiCallbacks {
   onVideoToggle?: () => void;
   /** Toggle highlight clips (F10). */
   onClipsToggle?: () => void;
+  /** Cinematic photo still (P) — opens overlay; Enter downloads. */
+  onPhoto?: () => void;
   onVolume?: (volume: number) => void;
   /** Switch between the Pixi (2D) and three.js (3D) clients; caller reloads the page. */
   onRendererToggle?: () => void;
@@ -166,6 +168,7 @@ export class Ui {
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <button type="button" data-rec-mode title="Clean camera + HUD for filming (R)">Rec Mode</button>
         <button type="button" data-video-rec title="Start/stop video capture (F9)">● Record</button>
+        <button type="button" data-photo title="Cinematic photo (P)">Photo</button>
         <button type="button" data-renderer-toggle></button>
         <button type="button" data-quality title="Toggle 3D render quality"></button>
         <label class="vol" title="Master volume (M to mute)">
@@ -395,6 +398,7 @@ export class Ui {
     this.vidToolbar.innerHTML = `
       <button type="button" data-vid-record title="Start/stop capture (F9)">● Record</button>
       <button type="button" data-vid-clips title="Auto highlight clips (F10)">Clips</button>
+      <button type="button" data-vid-photo title="Cinematic photo (P)">Photo</button>
       <button type="button" data-vid-exit title="Leave Recording Mode (R)">Exit Rec</button>
     `;
     parent.appendChild(this.vidToolbar);
@@ -403,8 +407,15 @@ export class Ui {
     this.vidRecordBtn.addEventListener('click', () => callbacks.onVideoToggle?.());
     this.vidClipsBtn.addEventListener('click', () => callbacks.onClipsToggle?.());
     this.vidToolbar
+      .querySelector('[data-vid-photo]')!
+      .addEventListener('click', () => callbacks.onPhoto?.());
+    this.vidToolbar
       .querySelector('[data-vid-exit]')!
       .addEventListener('click', () => callbacks.onRecModeToggle?.());
+
+    this.root.querySelector('[data-photo]')!.addEventListener('click', () => {
+      callbacks.onPhoto?.();
+    });
 
     this.volumeInput = this.root.querySelector('[data-volume]')!;
     this.volumeLabel = this.root.querySelector('[data-vol-label]')!;

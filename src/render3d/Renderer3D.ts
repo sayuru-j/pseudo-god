@@ -210,6 +210,11 @@ export class Renderer3D {
     return this.cam.camera;
   }
 
+  /** Live WebGPU/WebGL canvas — used for cinematic photo capture. */
+  get canvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
   constructor(host: HTMLElement, quality: EnvQuality = 'high') {
     this.host = host;
     this.quality = quality;

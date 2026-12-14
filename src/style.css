@@ -574,8 +574,113 @@ body {
 
 #vid-toolbar button:hover,
 .controls button[data-video-rec]:hover,
-.controls button[data-rec-mode]:hover {
+.controls button[data-rec-mode]:hover,
+.controls button[data-photo]:hover {
   border-color: var(--accent);
+}
+
+/* ── Cinematic photo overlay ────────────────────────────────────── */
+
+#photo-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  background: #fff;
+  opacity: 0;
+}
+
+#photo-flash.photo-flash-on {
+  animation: photo-flash 180ms ease-out forwards;
+}
+
+@keyframes photo-flash {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+#photo-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(6 8 12 / 78%);
+  backdrop-filter: blur(4px);
+}
+
+#photo-overlay[hidden] {
+  display: none !important;
+}
+
+.photo-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: min(960px, 100%);
+  max-height: 100%;
+}
+
+.photo-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: min(72vh, 720px);
+  border: 1px solid rgb(255 255 255 / 18%);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 55%);
+  background: #050608;
+}
+
+.photo-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.photo-actions button {
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 8px 14px;
+  font-size: 0.85rem;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.photo-actions button[data-photo-dl] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.photo-actions button:hover {
+  border-color: var(--accent);
+}
+
+.photo-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+}
+
+/* Hide chrome while grabbing a still (class toggled on #app). */
+#app.photo-capturing #hud,
+#app.photo-capturing #minimap,
+#app.photo-capturing #hover-label,
+#app.photo-capturing #vid-toolbar,
+#app.photo-capturing #vid-rec-badge,
+#app.photo-capturing #r3d-stats {
+  visibility: hidden !important;
 }
 
 #vid-toolbar button.recording,
