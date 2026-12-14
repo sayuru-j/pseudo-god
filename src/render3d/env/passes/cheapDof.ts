@@ -11,7 +11,11 @@ const AMOUNT = 0.003
 /** Hash-blur taps: folio high = 25, low = 8. */
 const REPEATS_HIGH = 25
 const REPEATS_LOW = 8
-/** Scales the tilt-shift mix (folio-style strength control). */
+/**
+ * Folio View.js tweens this toward 1.5. Bruno's CheapDOFNode has no strength
+ * uniform — the live mix is the tilt mask alone — so 1.5 here means "full
+ * Bruno tilt", not `tilt × 1.5` (that was over-blurring top/bottom).
+ */
 const DEFAULT_STRENGTH = 1.5
 
 export interface CheapDofOptions {
@@ -47,16 +51,17 @@ export class CheapDof {
     const tex = input as THREE.TextureNode
 
     this.node = Fn(() => {
-      // Tilt-shift mask from screen centre row
+      // Tilt-shift mask from screen centre row (Bruno cheapDOF.js).
       const tilt = uv().y.sub(0.5).abs().smoothstep(start, end)
+      // 1.5 → full tilt; overview tweens toward 0. Never mix past 1.
+      const mixAmt = tilt.mul(strength.div(DEFAULT_STRENGTH)).clamp(0, 1)
 
-      const blurOutput = hashBlur(tex, tilt.mul(amount), {
+      const blurOutput = hashBlur(tex, mixAmt.mul(amount), {
         repeats,
         premultipliedAlpha: true,
       })
 
-      // Strength scales the blur mix (default 1.5)
-      return mix(tex, blurOutput, tilt.mul(strength))
+      return mix(tex, blurOutput, mixAmt)
     })() as unknown as THREE.Node<'vec4'>
   }
 
