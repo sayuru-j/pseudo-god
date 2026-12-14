@@ -240,6 +240,36 @@ function shade(color: number, known: boolean): number {
   return known ? color : fogTint(color);
 }
 
+/** Scale RGB by factor (1 = unchanged). */
+function scaleColor(color: number, factor: number): number {
+  const r = Math.min(255, Math.round(((color >> 16) & 0xff) * factor));
+  const g = Math.min(255, Math.round(((color >> 8) & 0xff) * factor));
+  const b = Math.min(255, Math.round((color & 0xff) * factor));
+  return (r << 16) | (g << 8) | b;
+}
+
+/**
+ * Elevation shading: ±10% brightness from land height
+ * (low = darker, high = lighter).
+ */
+function elevShade(color: number, world: World, x: number, y: number): number {
+  const span = world.landHMax - world.landHMin;
+  if (span < 1e-6) return color;
+  const t = (world.height[y]![x]! - world.landHMin) / span;
+  const factor = 0.9 + Math.min(1, Math.max(0, t)) * 0.2;
+  return scaleColor(color, factor);
+}
+
+function landShade(
+  color: number,
+  known: boolean,
+  world: World,
+  x: number,
+  y: number,
+): number {
+  return shade(elevShade(color, world, x, y), known);
+}
+
 /**
  * Soft 1px edge only on the known↔unknown frontier.
  * Sea never participates — no coastline outline for fog or coast.
@@ -305,21 +335,29 @@ function drawTileGraphics(
     return g;
   }
 
-  const base = shade(TILE_COLORS[t.type], known);
+  const base = landShade(TILE_COLORS[t.type], known, world, t.x, t.y);
   g.poly(diamondPoints(sx, sy)).fill({ color: base });
 
   if (t.type === 'tree') {
     g.rect(sx - 2, sy - 4, 4, 10).fill({
-      color: shade(0x5c3a21, known),
+      color: landShade(0x5c3a21, known, world, t.x, t.y),
     });
-    g.circle(sx, sy - 12, 8).fill({ color: shade(0x1e4d2b, known) });
+    g.circle(sx, sy - 12, 8).fill({
+      color: landShade(0x1e4d2b, known, world, t.x, t.y),
+    });
   } else if (t.type === 'stump') {
-    g.rect(sx - 4, sy - 2, 8, 5).fill({ color: shade(0x5c3a21, known) });
-    g.circle(sx, sy - 2, 5).fill({ color: shade(0x6b4423, known) });
+    g.rect(sx - 4, sy - 2, 8, 5).fill({
+      color: landShade(0x5c3a21, known, world, t.x, t.y),
+    });
+    g.circle(sx, sy - 2, 5).fill({
+      color: landShade(0x6b4423, known, world, t.x, t.y),
+    });
   } else if (t.type === 'stone') {
-    g.ellipse(sx, sy - 2, 10, 5).fill({ color: shade(0x6e6e6e, known) });
+    g.ellipse(sx, sy - 2, 10, 5).fill({
+      color: landShade(0x6e6e6e, known, world, t.x, t.y),
+    });
   } else if (isBerryTile(t.type)) {
-    drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!, known);
+    drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!, known, world, t.x, t.y);
   }
 
   if (onFogFrontier(t.x, t.y, known, world)) {
@@ -336,13 +374,22 @@ function drawBush(
   type: TileType,
   hasFruit: boolean,
   known: boolean,
+  world: World,
+  x: number,
+  y: number,
 ): void {
-  g.ellipse(sx, sy - 2, 11, 7).fill({ color: shade(0x3d6b38, known) });
-  g.circle(sx - 4, sy - 8, 5).fill({ color: shade(0x2f5a2c, known) });
-  g.circle(sx + 4, sy - 7, 5).fill({ color: shade(0x356534, known) });
+  g.ellipse(sx, sy - 2, 11, 7).fill({
+    color: landShade(0x3d6b38, known, world, x, y),
+  });
+  g.circle(sx - 4, sy - 8, 5).fill({
+    color: landShade(0x2f5a2c, known, world, x, y),
+  });
+  g.circle(sx + 4, sy - 7, 5).fill({
+    color: landShade(0x356534, known, world, x, y),
+  });
   if (!hasFruit) return;
   const berryColor = type === 'poisonBerry' ? 0xc23b3b : 0x6b4fcf;
-  const bc = shade(berryColor, known);
+  const bc = landShade(berryColor, known, world, x, y);
   g.circle(sx - 5, sy - 6, 2.2).fill({ color: bc });
   g.circle(sx + 3, sy - 9, 2.2).fill({ color: bc });
   g.circle(sx + 1, sy - 4, 2).fill({ color: bc });

@@ -83,8 +83,9 @@ async function boot(): Promise<void> {
   const cam = createCameraController((following) => {
     ui.setFollowing(following);
   });
+  const DEFAULT_ZOOM = 1.5;
   worldLayer.scale.set(
-    Math.max(0.85, cam.minZoomFor(pixi, sim.world.size)),
+    Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
   );
 
   const uiCallbacks = {
@@ -139,7 +140,7 @@ async function boot(): Promise<void> {
     tileMap.redrawDirty();
     updateManSprite(manGfx, sim.man);
     worldLayer.scale.set(
-      Math.max(worldLayer.scale.x, cam.minZoomFor(pixi, sim.world.size)),
+      Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
     );
     cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);

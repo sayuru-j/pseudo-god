@@ -108,6 +108,10 @@ export function generateIsland(seed: number): GeneratedIsland {
   const ponds = placeInlandPonds(tiles, height, size, SEA_LEVEL, rng, pondNoise);
   console.log(`[worldgen] seed=${seed} inland ponds=${ponds}`);
 
+  const beachNoise = createNoise2D(rng);
+  const beachTiles = placeBeaches(tiles, size, beachNoise);
+  console.log(`[worldgen] seed=${seed} beach tiles=${beachTiles}`);
+
   placeResources(tiles, height, size, SEA_LEVEL, scale, {
     treeNoise,
     stoneNoise,
@@ -119,6 +123,8 @@ export function generateIsland(seed: number): GeneratedIsland {
   clearAroundSpawn(tiles, spawn, size);
   spawn = findSpawn(tiles, size);
   ensureFreshwaterReachable(tiles, size, spawn, rng);
+  // Keep stones on high ground, but guarantee one cluster walkable Day 1.
+  ensureStoneNearSpawn(tiles, height, size, spawn);
 
   const { landCount, islandWidth } = measureLand(tiles, size);
   const fresh = countType(tiles, size, 'freshwater');
@@ -603,12 +609,75 @@ function minDistToOceanHeight(
   return best;
 }
 
+/**
+ * Sand band 1–2 tiles inland from sea. Freshwater banks stay grass.
+ */
+function placeBeaches(
+  tiles: TileType[][],
+  size: number,
+  beachNoise: (x: number, y: number) => number,
+): number {
+  const dist = Array.from({ length: size }, () =>
+    Array.from({ length: size }, () => Infinity),
+  );
+  const queue: GridPos[] = [];
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'sea') continue;
+      dist[y]![x] = 0;
+      queue.push({ x, y });
+    }
+  }
+
+  let qi = 0;
+  while (qi < queue.length) {
+    const cur = queue[qi++]!;
+    const d = dist[cur.y]![cur.x]!;
+    if (d >= 2) continue;
+    for (const dir of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const nx = cur.x + dir.x;
+      const ny = cur.y + dir.y;
+      if (!inBounds(nx, ny, size)) continue;
+      if (tiles[ny]![nx] !== 'grass') continue;
+      if (d + 1 >= dist[ny]![nx]!) continue;
+      dist[ny]![nx] = d + 1;
+      queue.push({ x: nx, y: ny });
+    }
+  }
+
+  let placed = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'grass') continue;
+      const d = dist[y]![x]!;
+      if (!Number.isFinite(d) || d < 1 || d > 2) continue;
+      // River / pond banks stay grass.
+      if (hasNeighbourType(tiles, x, y, size, 'freshwater')) continue;
+      if (d === 1) {
+        tiles[y]![x] = 'sand';
+        placed += 1;
+      } else if (beachNoise(x * 0.35, y * 0.35) > 0.05) {
+        // Second ring: partial — keeps beach 1–2 tiles wide.
+        tiles[y]![x] = 'sand';
+        placed += 1;
+      }
+    }
+  }
+  return placed;
+}
+
 function placeResources(
   tiles: TileType[][],
   height: number[][],
   size: number,
   seaLevel: number,
-  scale: number,
+  _scale: number,
   noise: {
     treeNoise: (x: number, y: number) => number;
     stoneNoise: (x: number, y: number) => number;
@@ -616,64 +685,222 @@ function placeResources(
     poisonNoise: (x: number, y: number) => number;
   },
 ): void {
-  // Per-tile noise freqs unchanged → same resource density as the 40× map.
+  // Large grove forests: ~2.5× lower frequency, higher threshold → few big blobs.
+  const TREE_FREQ = 0.12 / 2.5;
+  const TREE_THRESH = 0.55;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      const t = noise.treeNoise(x * 0.12, y * 0.12);
+      const t = noise.treeNoise(x * TREE_FREQ, y * TREE_FREQ);
       const h = height[y]![x]!;
-      if (t > 0.35 && h > seaLevel + 0.05) {
+      if (t > TREE_THRESH && h > seaLevel + 0.05) {
         tiles[y]![x] = 'tree';
       }
     }
   }
+  // Keep 4–6 largest groves; cull speckles.
+  keepLargestComponents(tiles, size, 'tree', 5, 40);
 
+  // Stones only on the highest 15% of land, 5–8 large clusters.
+  const landHeights: number[] = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = tiles[y]![x]!;
+      if (t === 'sea' || t === 'freshwater') continue;
+      landHeights.push(height[y]![x]!);
+    }
+  }
+  landHeights.sort((a, b) => a - b);
+  const p85 =
+    landHeights.length === 0
+      ? seaLevel + 0.2
+      : landHeights[Math.floor(landHeights.length * 0.85)]!;
+
+  // 5–8 stone clusters on high ground via noise peaks + small grow.
+  placeStoneClusters(tiles, height, size, p85, noise.stoneNoise);
+
+  // Berries only along grove edges (not scattered inland).
+  const forestEdge: GridPos[] = [];
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      const s = noise.stoneNoise(x * 0.18 + 100, y * 0.18 + 100);
-      const h = height[y]![x]!;
-      if (s > 0.45 && h > seaLevel + 0.18) {
-        tiles[y]![x] = 'stone';
+      if (hasNeighbourType(tiles, x, y, size, 'tree')) {
+        forestEdge.push({ x, y });
       }
     }
   }
 
-  const forestEdge: GridPos[] = [];
-  const farGrass: GridPos[] = [];
-  const farWater = Math.max(6, Math.floor(6 * scale));
+  for (const p of forestEdge) {
+    if (tiles[p.y]![p.x] !== 'grass') continue;
+    const b = noise.berryNoise(p.x * 0.14 + 50, p.y * 0.14 + 50);
+    const poi = noise.poisonNoise(p.x * 0.16 + 70, p.y * 0.16 + 70);
+    if (b > 0.38) {
+      tiles[p.y]![p.x] = poi > 0.55 ? 'poisonBerry' : 'berry';
+    }
+  }
+}
+
+/**
+ * Guarantee ≥2 stones in band 2–6 of spawn (enter vision after a short walk).
+ * Prefers locally higher grass; keeps high-ground stone style.
+ */
+function ensureStoneNearSpawn(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  spawn: GridPos,
+): void {
+  if (tiles[spawn.y]![spawn.x] === 'stone') {
+    tiles[spawn.y]![spawn.x] = 'grass';
+  }
+
+  // Band 1–2: dist-1 is in starting vision so Day-1 gather works.
+  const minD = 1;
+  const maxD = 2;
+  let nearby = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'stone') continue;
+      const d = Math.abs(x - spawn.x) + Math.abs(y - spawn.y);
+      if (d >= minD && d <= maxD) nearby += 1;
+    }
+  }
+  if (nearby >= 2) return;
+
+  type Cand = { x: number; y: number; h: number };
+  const cands: Cand[] = [];
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      const nearTree = hasNeighbourType(tiles, x, y, size, 'tree');
-      const dw = minDistToWater(tiles, x, y, size);
-      if (nearTree) forestEdge.push({ x, y });
-      if (dw >= farWater) farGrass.push({ x, y });
+      const d = Math.abs(x - spawn.x) + Math.abs(y - spawn.y);
+      if (d < minD || d > maxD) continue;
+      cands.push({ x, y, h: height[y]![x]! });
+    }
+  }
+  cands.sort((a, b) => b.h - a.h);
+
+  let placed = nearby;
+  for (const c of cands) {
+    if (placed >= 2) break;
+    if (tiles[c.y]![c.x] !== 'grass') continue;
+    tiles[c.y]![c.x] = 'stone';
+    placed += 1;
+  }
+}
+
+/** Place 5–8 stone clusters on the highest land, spaced by noise score. */
+function placeStoneClusters(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  hMin: number,
+  stoneNoise: (x: number, y: number) => number,
+): void {
+  const FREQ = 0.04;
+  type Cand = { x: number; y: number; score: number };
+  const cands: Cand[] = [];
+
+  for (let y = 1; y < size - 1; y++) {
+    for (let x = 1; x < size - 1; x++) {
+      if (tiles[y]![x] !== 'grass') continue;
+      if (height[y]![x]! < hMin) continue;
+      const s = stoneNoise(x * FREQ + 100, y * FREQ + 100);
+      cands.push({ x, y, score: s + height[y]![x]! * 0.2 });
     }
   }
 
-  const placeBush = (p: GridPos, poison: boolean): void => {
-    if (tiles[p.y]![p.x] !== 'grass') return;
-    tiles[p.y]![p.x] = poison ? 'poisonBerry' : 'berry';
-  };
-
-  for (const p of forestEdge) {
-    const b = noise.berryNoise(p.x * 0.22 + 50, p.y * 0.22 + 50);
-    const poi = noise.poisonNoise(p.x * 0.25 + 70, p.y * 0.25 + 70);
-    if (b > 0.42) placeBush(p, poi > 0.55);
+  cands.sort((a, b) => b.score - a.score);
+  const chosen: Cand[] = [];
+  const minSep = 14;
+  for (const c of cands) {
+    if (chosen.length >= 7) break;
+    if (
+      chosen.some(
+        (o) => Math.abs(o.x - c.x) + Math.abs(o.y - c.y) < minSep,
+      )
+    ) {
+      continue;
+    }
+    chosen.push(c);
   }
 
-  // Scale guaranteed far bushes with land area (~scale²).
-  const farTarget = Math.max(5, Math.floor(5 * scale * scale));
-  let farPlaced = 0;
-  for (const p of farGrass) {
-    if (farPlaced >= farTarget) break;
-    if (tiles[p.y]![p.x] !== 'grass') continue;
-    const b = noise.berryNoise(p.x * 0.3 + 90, p.y * 0.3 + 90);
-    if (b > 0.2) {
-      const poi = noise.poisonNoise(p.x * 0.31 + 11, p.y * 0.31 + 11) > 0.6;
-      placeBush(p, poi);
-      farPlaced += 1;
+  for (const peak of chosen) {
+    const radius = 2;
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > radius) continue;
+        const x = peak.x + dx;
+        const y = peak.y + dy;
+        if (!inBounds(x, y, size)) continue;
+        if (tiles[y]![x] !== 'grass') continue;
+        if (height[y]![x]! < hMin - 0.02) continue;
+        const s = stoneNoise(x * FREQ + 100, y * FREQ + 100);
+        if ((dx === 0 && dy === 0) || s > 0.05) {
+          tiles[y]![x] = 'stone';
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Keep the largest components of `type` (by tile count), cull the rest to grass.
+ * Among components with size ≥ minSize, keep up to maxKeep (preferring biggest).
+ */
+function keepLargestComponents(
+  tiles: TileType[][],
+  size: number,
+  type: TileType,
+  maxKeep: number,
+  minSize: number,
+): void {
+  const key = (x: number, y: number) => y * size + x;
+  const seen = new Set<number>();
+  const comps: GridPos[][] = [];
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== type || seen.has(key(x, y))) continue;
+      const cells: GridPos[] = [];
+      const q: GridPos[] = [{ x, y }];
+      seen.add(key(x, y));
+      while (q.length > 0) {
+        const c = q.pop()!;
+        cells.push(c);
+        for (const d of [
+          { x: 1, y: 0 },
+          { x: -1, y: 0 },
+          { x: 0, y: 1 },
+          { x: 0, y: -1 },
+        ]) {
+          const nx = c.x + d.x;
+          const ny = c.y + d.y;
+          if (!inBounds(nx, ny, size)) continue;
+          if (tiles[ny]![nx] !== type) continue;
+          const k = key(nx, ny);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          q.push({ x: nx, y: ny });
+        }
+      }
+      comps.push(cells);
+    }
+  }
+
+  comps.sort((a, b) => b.length - a.length);
+  const keep = new Set<number>();
+  let kept = 0;
+  for (const cells of comps) {
+    if (kept >= maxKeep) break;
+    if (cells.length < minSize) continue;
+    kept += 1;
+    for (const c of cells) keep.add(key(c.x, c.y));
+  }
+
+  for (const cells of comps) {
+    for (const c of cells) {
+      if (keep.has(key(c.x, c.y))) continue;
+      tiles[c.y]![c.x] = 'grass';
     }
   }
 }

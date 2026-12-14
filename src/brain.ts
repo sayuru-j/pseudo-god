@@ -713,6 +713,10 @@ export class Brain {
     const needed = missingRecipeInputs(man.foundRecipes);
 
     if (man.wantsToGather('stone', needed)) {
+      const here = world.get(man.x, man.y);
+      if (here === 'stone' && world.known[man.y]![man.x] === 'stone') {
+        return this.pickup(man, 'stone', 'chipped stone');
+      }
       const stone = world.adjacentKnownOf(man.pos, 'stone');
       if (stone) return this.pickup(man, 'stone', 'chipped stone');
     }

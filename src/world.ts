@@ -8,6 +8,7 @@ import {
 
 export type TileType =
   | 'grass'
+  | 'sand'
   | 'sea'
   | 'freshwater'
   | 'stone'
@@ -18,6 +19,7 @@ export type TileType =
 
 export const TILE_COLORS: Record<TileType, number> = {
   grass: 0x5a9e4b,
+  sand: 0xd9c58b,
   sea: 0x1f4e79,
   freshwater: 0x4fa3d1,
   stone: 0x8a8a8a,
@@ -29,6 +31,7 @@ export const TILE_COLORS: Record<TileType, number> = {
 
 export const TILE_LABELS: Record<TileType, string> = {
   grass: 'grass',
+  sand: 'sand',
   sea: 'sea',
   freshwater: 'freshwater',
   stone: 'stone',
@@ -58,6 +61,9 @@ export class World {
   readonly tiles: TileType[][];
   /** Height field from worldgen (lower = wetter). */
   readonly height: number[][];
+  /** Min/max height among land tiles (for elevation shading). */
+  readonly landHMin: number;
+  readonly landHMax: number;
   /** Known tile types; null = unseen. */
   readonly known: (TileType | null)[][];
   /** Whether a bush currently has fruit (only meaningful for berry tiles). */
@@ -86,6 +92,19 @@ export class World {
     this.regrowAt = Array.from({ length: this.size }, () =>
       Array.from({ length: this.size }, () => -1),
     );
+
+    let hMin = Infinity;
+    let hMax = -Infinity;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (this.tiles[y]![x] === 'sea') continue;
+        const h = this.height[y]![x]!;
+        if (h < hMin) hMin = h;
+        if (h > hMax) hMax = h;
+      }
+    }
+    this.landHMin = Number.isFinite(hMin) ? hMin : 0;
+    this.landHMax = Number.isFinite(hMax) ? hMax : 1;
   }
 
   inBounds(x: number, y: number): boolean {
