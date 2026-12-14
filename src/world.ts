@@ -94,6 +94,11 @@ export function isTreeBlocker(type: TileType): boolean {
   return type === 'tree' || type === 'burningTree';
 }
 
+/** Solid props the man cannot stand on (trunks + rocks). Bushes stay walkable. */
+export function isSolidBlocker(type: TileType): boolean {
+  return isTreeBlocker(type) || type === 'stone';
+}
+
 export class World {
   readonly size: number;
   readonly tiles: TileType[][];
@@ -172,7 +177,7 @@ export class World {
   isWalkable(x: number, y: number): boolean {
     if (!this.inBounds(x, y)) return false;
     const t = this.get(x, y);
-    return !isWaterTile(t) && !isTreeBlocker(t);
+    return !isWaterTile(t) && !isSolidBlocker(t);
   }
 
   get gameTime(): number {
@@ -546,11 +551,18 @@ export class World {
     wobbly: boolean,
   ): GridPos | null {
     if (from.x === goal.x && from.y === goal.y) return null;
-    if (!this.isWalkable(goal.x, goal.y)) return null;
+    // Blocked goals (tree/rock/water): path to nearest walkable neighbour.
+    let dest = goal;
+    if (!this.isWalkable(goal.x, goal.y)) {
+      const bank = this.approachTile(from, goal);
+      if (!bank) return null;
+      dest = bank;
+      if (from.x === dest.x && from.y === dest.y) return null;
+    }
 
     const key = (x: number, y: number) => y * this.size + x;
     const startK = key(from.x, from.y);
-    const goalK = key(goal.x, goal.y);
+    const goalK = key(dest.x, dest.y);
 
     const cameFrom = new Map<number, number>();
     const gScore = new Map<number, number>();
@@ -564,7 +576,7 @@ export class World {
     const heuristic = (k: number) => {
       const x = k % this.size;
       const y = (k / this.size) | 0;
-      return Math.abs(x - goal.x) + Math.abs(y - goal.y);
+      return Math.abs(x - dest.x) + Math.abs(y - dest.y);
     };
 
     let found = false;
@@ -633,6 +645,10 @@ export class World {
     return false;
   }
 
+  /**
+   * Orthogonal walkable neighbours only — never diagonals, so paths cannot
+   * corner-cut between two blocked tiles.
+   */
   walkableNeighbours(from: GridPos): GridPos[] {
     const options: GridPos[] = [];
     for (const d of [

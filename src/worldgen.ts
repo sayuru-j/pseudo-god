@@ -463,7 +463,13 @@ function freshwaterReachable(
   const walkable = (x: number, y: number) => {
     if (!inBounds(x, y, size)) return false;
     const t = tiles[y]![x]!;
-    return t !== 'sea' && t !== 'freshwater' && t !== 'tree';
+    // Match World.isWalkable: water + tree trunks + rocks block; bushes do not.
+    return (
+      t !== 'sea' &&
+      t !== 'freshwater' &&
+      t !== 'tree' &&
+      t !== 'stone'
+    );
   };
 
   while (queue.length > 0) {

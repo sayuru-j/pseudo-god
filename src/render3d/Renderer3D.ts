@@ -6,7 +6,17 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TILE_METERS, WALK_SPEED_MPS } from '../iso';
 import type { Man } from '../man';
 import type { TileType, World } from '../world';
+import { isSolidBlocker, isWaterTile } from '../world';
 import { createRng } from '../worldgen';
+
+/** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
+function debugCollisionEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugCollision') === '1';
+  } catch {
+    return false;
+  }
+}
 import { Camera3D } from './camera3d';
 import { Environment, type EnvQuality, type EnvSyncExtras } from './env';
 import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
@@ -199,12 +209,18 @@ export class Renderer3D {
   private mixer: THREE.AnimationMixer | null = null;
   private readonly manActions = new Map<ManAnimKey, THREE.AnimationAction>();
 
-  /** Continuous display position (tile space); chases sim dest each frame. */
+  /** Continuous display position (tile space); follows sim tile waypoints. */
   private readonly displayXZ = new THREE.Vector2();
   private displayReady = false;
+  /** Orthogonal tile destinations from beginMove — prevents corner-cutting. */
+  private readonly displayWaypoints: { x: number; y: number }[] = [];
+  private lastSimTileX = Number.NaN;
+  private lastSimTileY = Number.NaN;
   private scareUntil = 0;
   private readonly scareAt = new THREE.Vector2();
   private simSpeed = 1;
+  private readonly collisionDebugRoot = new THREE.Group();
+  private readonly debugCollision = debugCollisionEnabled();
 
   private readonly manFeet = new THREE.Vector3();
   private readonly _dofFocus = new THREE.Vector3();
@@ -299,7 +315,8 @@ export class Renderer3D {
     this.manShadow.castShadow = false;
     this.manShadow.name = 'man-contact-shadow';
 
-    this.scene.add(this.propRoot, this.manGroup, this.manShadow);
+    this.collisionDebugRoot.visible = false;
+    this.scene.add(this.propRoot, this.manGroup, this.manShadow, this.collisionDebugRoot);
     this.manGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || mesh.userData['manOutlineGhost']) return;
@@ -547,12 +564,16 @@ export class Renderer3D {
     this.world = world;
     this.hasPrevFeet = false;
     this.displayReady = false;
+    this.displayWaypoints.length = 0;
+    this.lastSimTileX = Number.NaN;
+    this.lastSimTileY = Number.NaN;
     this.scareUntil = 0;
     this.cam.setWorldSize(world.size);
     this.cam.setFollow(true);
     // Environment builds the smooth terrain mesh + water for this world.
     this.env.setWorld(world, world.seed);
     this.rebuildProps();
+    this.rebuildCollisionDebug(world);
     const rock = this.stoneMaterials[0];
     this.env.logDepthWriters(
       rock ? [{ name: 'rock', depthWrite: rock.depthWrite !== false }] : undefined,
@@ -622,6 +643,7 @@ export class Renderer3D {
 
     if (tilesDirty) {
       this.rebuildProps();
+      if (this.world) this.rebuildCollisionDebug(this.world);
     }
 
     this.winTime += dt;
@@ -1192,18 +1214,38 @@ export class Renderer3D {
   }
 
   /**
-   * Chase the sim's current tile destination every frame so motion is continuous
-   * instead of jumping once per game-minute step.
+   * Follow sim tile waypoints in order (orthogonal segments only) so the mesh
+   * never cuts a corner through a trunk/rock when the sim is ahead.
    * @returns display speed in tiles/sec
    */
   private advanceDisplay(man: Man, dt: number, scared: boolean): number {
-    const targetX = man.x;
-    const targetY = man.y;
     if (!this.displayReady) {
       const p = man.renderPos();
       this.displayXZ.set(p.x, p.y);
+      this.lastSimTileX = man.x;
+      this.lastSimTileY = man.y;
       this.displayReady = true;
       return 0;
+    }
+
+    // Record each new sim destination as a waypoint along the walked path.
+    if (man.x !== this.lastSimTileX || man.y !== this.lastSimTileY) {
+      this.displayWaypoints.push({ x: man.x, y: man.y });
+      this.lastSimTileX = man.x;
+      this.lastSimTileY = man.y;
+    }
+
+    let targetX: number;
+    let targetY: number;
+    if (this.displayWaypoints.length > 0) {
+      const wp = this.displayWaypoints[0]!;
+      targetX = wp.x;
+      targetY = wp.y;
+    } else {
+      // Caught up: stick to the current tile lerp so mid-stride matches sim.
+      const p = man.renderPos();
+      targetX = p.x;
+      targetY = p.y;
     }
 
     const dx = targetX - this.displayXZ.x;
@@ -1211,6 +1253,7 @@ export class Renderer3D {
     const dist = Math.hypot(dx, dy);
     if (dist < 1e-4) {
       this.displayXZ.set(targetX, targetY);
+      if (this.displayWaypoints.length > 0) this.displayWaypoints.shift();
       return 0;
     }
 
@@ -1225,6 +1268,7 @@ export class Renderer3D {
     const step = tilesPerSec * Math.max(0, dt);
     if (step >= dist) {
       this.displayXZ.set(targetX, targetY);
+      if (this.displayWaypoints.length > 0) this.displayWaypoints.shift();
     } else {
       this.displayXZ.x += (dx / dist) * step;
       this.displayXZ.y += (dy / dist) * step;
@@ -1233,6 +1277,45 @@ export class Renderer3D {
     const targetYaw = Math.atan2(dx, dy);
     this.yaw = dampAngle(this.yaw, targetYaw, YAW_SMOOTH, dt);
     return Math.min(tilesPerSec, dist / Math.max(dt, 1e-4));
+  }
+
+  /** Red ground squares for solid blockers when `?debugCollision=1`. */
+  private rebuildCollisionDebug(world: World): void {
+    const prev = this.collisionDebugRoot.children.slice();
+    this.collisionDebugRoot.clear();
+    // Shared geo/mat across tiles — dispose once after clearing.
+    if (prev[0] instanceof THREE.Mesh) {
+      prev[0].geometry.dispose();
+      const mat = prev[0].material;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat.dispose();
+    }
+    this.collisionDebugRoot.visible = this.debugCollision;
+    if (!this.debugCollision) return;
+
+    const geo = new THREE.PlaneGeometry(0.92, 0.92);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xff2222,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    let count = 0;
+    for (let y = 0; y < world.size; y++) {
+      for (let x = 0; x < world.size; x++) {
+        const t = world.get(x, y);
+        if (isWaterTile(t) || !isSolidBlocker(t)) continue;
+        const mesh = new THREE.Mesh(geo, mat);
+        const fy = this.env.sampleSurfaceY(x + 0.5, y + 0.5) + 0.04;
+        mesh.position.set(x + 0.5, fy, y + 0.5);
+        this.collisionDebugRoot.add(mesh);
+        count += 1;
+      }
+    }
+    console.info(
+      `[render3d] collision debug (?debugCollision=1): ${count} blocked tiles (tree/rock)`,
+    );
   }
 
   /** Lightning nearby or burning trees close by → brief run. */
