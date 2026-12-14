@@ -11,7 +11,13 @@ import {
 } from './iso';
 import { Man } from './man';
 import { Ui } from './ui';
-import { TILE_COLORS, TILE_LABELS, World, type TileType } from './world';
+import {
+  isBerryTile,
+  TILE_COLORS,
+  TILE_LABELS,
+  World,
+  type TileType,
+} from './world';
 import './style.css';
 
 const SEED = 42;
@@ -47,6 +53,7 @@ async function boot(): Promise<void> {
   });
 
   const clock = () => formatGameClock(gameHours);
+  world.advanceTime(gameHours);
   logNewTypes(world.revealAround(man.pos), seenTypes, ui, clock());
 
   const pixi = new Application();
@@ -100,6 +107,10 @@ async function boot(): Promise<void> {
     const hoursDelta = realMsToGameHours(simMs);
     gameHours += hoursDelta;
 
+    if (world.advanceTime(gameHours)) {
+      redrawTiles(tileLayer, world);
+    }
+
     const sleeping = man.action === 'sleep';
     man.advanceNeeds(hoursDelta, sleeping);
 
@@ -121,9 +132,17 @@ async function boot(): Promise<void> {
 
     // Decide next action when standing still.
     brain.decide(man, world);
+    flushBrainLogs(brain, ui, clock());
     revealAndLog(world, man, ui, clock(), tileLayer, seenTypes);
+    if (man.action === 'eat') redrawTiles(tileLayer, world);
     ui.updateStats(man.stats, brain.lastDecision.detail, clock(), man.alive);
   });
+}
+
+function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
+  for (const msg of brain.takePendingLogs()) {
+    ui.logMessage(clockLabel, msg);
+  }
 }
 
 function revealAndLog(
@@ -193,10 +212,29 @@ function redrawTiles(layer: Container, world: World): void {
         color: 0x5eb0d4,
         alpha: 0.4,
       });
+    } else if (isBerryTile(t.type)) {
+      drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!);
     }
 
     layer.addChild(g);
   }
+}
+
+function drawBush(
+  g: Graphics,
+  sx: number,
+  sy: number,
+  type: TileType,
+  hasFruit: boolean,
+): void {
+  g.ellipse(sx, sy - 2, 11, 7).fill({ color: 0x3d6b38 });
+  g.circle(sx - 4, sy - 8, 5).fill({ color: 0x2f5a2c });
+  g.circle(sx + 4, sy - 7, 5).fill({ color: 0x356534 });
+  if (!hasFruit) return;
+  const berryColor = type === 'poisonBerry' ? 0xc23b3b : 0x6b4fcf;
+  g.circle(sx - 5, sy - 6, 2.2).fill({ color: berryColor });
+  g.circle(sx + 3, sy - 9, 2.2).fill({ color: berryColor });
+  g.circle(sx + 1, sy - 4, 2).fill({ color: berryColor });
 }
 
 function diamondPoints(cx: number, cy: number, w = TILE_W, h = TILE_H): number[] {
@@ -222,7 +260,9 @@ function updateManSprite(gfx: Graphics, man: Man): void {
   gfx.zIndex = Math.floor(p.x + p.y);
   gfx.alpha = man.alive ? 1 : 0.4;
   gfx.rotation = man.action === 'sleep' ? 0.45 : 0;
-  gfx.tint = man.action === 'drink' ? 0x88ccff : 0xffffff;
+  if (man.action === 'drink') gfx.tint = 0x88ccff;
+  else if (man.action === 'eat') gfx.tint = 0xb8e986;
+  else gfx.tint = 0xffffff;
 }
 
 function setupCamera(worldLayer: Container, host: HTMLElement): void {
@@ -316,7 +356,11 @@ function pickHoverLabel(
 
   if (world.known[tile.y]![tile.x] === null) return 'Unknown';
   const type = world.get(tile.x, tile.y);
-  return titleCase(TILE_LABELS[type]);
+  let label = titleCase(TILE_LABELS[type]);
+  if (isBerryTile(type) && !world.hasBerries[tile.y]![tile.x]) {
+    label += ' (empty)';
+  }
+  return label;
 }
 
 function pickTileAt(

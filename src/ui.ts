@@ -185,7 +185,13 @@ export class Ui {
   /** Log first sighting of a tile type. */
   logDiscovery(clockLabel: string, type: TileType): void {
     const li = document.createElement('li');
-    li.textContent = `${clockLabel}: Discovered ${TILE_LABELS[type].toUpperCase()}`;
+    const name =
+      type === 'berry'
+        ? 'BERRY'
+        : type === 'poisonBerry'
+          ? 'RED BERRY'
+          : TILE_LABELS[type].toUpperCase();
+    li.textContent = `${clockLabel}: Discovered ${name}`;
     this.prependLog(li);
   }
 

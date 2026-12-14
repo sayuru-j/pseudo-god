@@ -1,10 +1,10 @@
 import { Man, RATES } from './man';
-import type { World } from './world';
+import { isBerryTile, type TileType, type World } from './world';
 
-export type Urgency = 'thirst' | 'energy' | 'explore' | 'none';
+export type Urgency = 'thirst' | 'hunger' | 'energy' | 'explore' | 'none';
 
-/** Seek water once thirst exceeds this. */
 const THIRST_SEEK = 50;
+const HUNGER_SEEK = 45;
 const ENERGY_URGENT = 25;
 
 export interface BrainDecision {
@@ -14,10 +14,15 @@ export interface BrainDecision {
 
 /**
  * Rule-based brain: each tick pick the most urgent need and act.
- * No AI / combining / food yet.
  */
 export class Brain {
   private sleeping = false;
+  /** Bush types that made him sick — never eat again. */
+  private readonly avoidedFood = new Set<TileType>();
+  private firstAteBerry = false;
+  private loggedSickRed = false;
+  /** One-shot discovery log lines for the UI. */
+  pendingLogs: string[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
 
   decide(man: Man, world: World): BrainDecision {
@@ -26,7 +31,6 @@ export class Brain {
       return this.lastDecision;
     }
 
-    // Finish in-progress sleep until rested.
     if (this.sleeping) {
       if (man.isRested()) {
         this.sleeping = false;
@@ -38,11 +42,15 @@ export class Brain {
     }
 
     const thirstUrgent = man.thirst > THIRST_SEEK;
+    const hungerUrgent = man.hunger > HUNGER_SEEK;
     const energyUrgent = man.energy <= ENERGY_URGENT;
 
-    // Thirst above threshold beats energy unless energy is critical and thirst is not near death.
     if (thirstUrgent && (!energyUrgent || man.thirst >= 80 || man.energy > 10)) {
       return this.seekDrink(man, world);
+    }
+
+    if (hungerUrgent && (!energyUrgent || man.hunger >= 80)) {
+      return this.seekFood(man, world);
     }
 
     if (energyUrgent) {
@@ -52,11 +60,21 @@ export class Brain {
       return this.lastDecision;
     }
 
+    if (man.hunger > 30) {
+      const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
+      if (bush) return this.seekFood(man, world);
+    }
+
     return this.explore(man, world);
   }
 
+  takePendingLogs(): string[] {
+    const logs = this.pendingLogs;
+    this.pendingLogs = [];
+    return logs;
+  }
+
   private seekDrink(man: Man, world: World): BrainDecision {
-    // Standing on a bank tile next to known water → drink.
     if (world.isAdjacentToKnownWater(man.pos)) {
       man.drink();
       this.lastDecision = { urgency: 'thirst', detail: 'drinking' };
@@ -69,7 +87,6 @@ export class Brain {
     }
 
     if (stand.x === man.x && stand.y === man.y) {
-      // Should be adjacent; drink if so, else explore.
       if (world.isAdjacentToKnownWater(man.pos)) {
         man.drink();
         this.lastDecision = { urgency: 'thirst', detail: 'drinking' };
@@ -89,6 +106,67 @@ export class Brain {
     }
 
     return this.explore(man, world, 'blocked from water');
+  }
+
+  private seekFood(man: Man, world: World): BrainDecision {
+    // Standing on a discovered bush with fruit → eat.
+    const here = world.get(man.x, man.y);
+    if (
+      isBerryTile(here) &&
+      world.known[man.y]![man.x] !== null &&
+      world.hasBerries[man.y]![man.x] &&
+      !this.avoidedFood.has(here)
+    ) {
+      return this.eatAt(man, world, man.x, man.y);
+    }
+
+    const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
+    if (!bush) {
+      return this.explore(man, world, 'seeking food (unknown)');
+    }
+
+    if (bush.x === man.x && bush.y === man.y) {
+      return this.eatAt(man, world, bush.x, bush.y);
+    }
+
+    const step = world.stepToward(man.pos, bush);
+    if (step) {
+      man.beginMove(step);
+      this.lastDecision = {
+        urgency: 'hunger',
+        detail: `walking to berry bush (${bush.x},${bush.y})`,
+      };
+      return this.lastDecision;
+    }
+
+    return this.explore(man, world, 'blocked from food');
+  }
+
+  private eatAt(man: Man, world: World, x: number, y: number): BrainDecision {
+    const type = world.get(x, y);
+    if (!world.pickBerries(x, y)) {
+      this.lastDecision = { urgency: 'hunger', detail: 'bush empty' };
+      return this.lastDecision;
+    }
+
+    if (type === 'poisonBerry') {
+      man.eatPoisonBerry();
+      this.avoidedFood.add('poisonBerry');
+      if (!this.loggedSickRed) {
+        this.loggedSickRed = true;
+        this.pendingLogs.push('Got sick from RED BERRY');
+      }
+      this.lastDecision = { urgency: 'hunger', detail: 'ate red berries — sick' };
+      return this.lastDecision;
+    }
+
+    man.eatBerry();
+    if (!this.firstAteBerry) {
+      this.firstAteBerry = true;
+      this.pendingLogs.push('First ate BERRY');
+    }
+    this.lastDecision = { urgency: 'hunger', detail: 'eating berries' };
+    return this.lastDecision;
   }
 
   private explore(man: Man, world: World, reason = 'exploring'): BrainDecision {

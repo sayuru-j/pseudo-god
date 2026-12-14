@@ -1,6 +1,6 @@
 import type { GridPos } from './iso';
 
-export type ManAction = 'idle' | 'walk' | 'drink' | 'sleep' | 'dead';
+export type ManAction = 'idle' | 'walk' | 'drink' | 'eat' | 'sleep' | 'dead';
 
 export interface ManStats {
   thirst: number;
@@ -19,8 +19,10 @@ export const RATES = {
   hungerPerHour: 100 / 48,
   energyDrainPerHour: 100 / 16,
   energySleepPerHour: 100 / 8,
-  /** Drinking from a bank fills him up. */
   drinkRelief: 100,
+  berryHungerRelief: 30,
+  poisonEnergyDrain: 35,
+  poisonThirstHit: 25,
   sleepUntil: 95,
 } as const;
 
@@ -81,22 +83,14 @@ export class Man {
     } else {
       this.energy = Math.max(0, this.energy - RATES.energyDrainPerHour * gameHours);
       if (this.moving) this.action = 'walk';
-      else if (this.action === 'drink') {
-        /* keep brief drink pose until brain overwrites */
+      else if (this.action === 'drink' || this.action === 'eat') {
+        /* keep brief pose until brain overwrites */
       } else if (this.action !== 'sleep') {
         this.action = 'idle';
       }
     }
 
-    if (this.thirst >= 100) {
-      this.alive = false;
-      this.action = 'dead';
-      this.deathCause = 'thirst';
-    } else if (this.hunger >= 100) {
-      this.alive = false;
-      this.action = 'dead';
-      this.deathCause = 'hunger';
-    }
+    this.checkDeath();
   }
 
   beginMove(to: GridPos): void {
@@ -118,7 +112,6 @@ export class Man {
   renderPos(): GridPos {
     if (this.moveT >= 1) return { x: this.x, y: this.y };
     const t = this.moveT;
-    // Smoothstep for less mechanical motion.
     const s = t * t * (3 - 2 * t);
     return {
       x: this.fromX + (this.x - this.fromX) * s,
@@ -131,11 +124,37 @@ export class Man {
     this.action = 'drink';
   }
 
+  /** Eat safe berries — restores hunger. */
+  eatBerry(): void {
+    this.hunger = Math.max(0, this.hunger - RATES.berryHungerRelief);
+    this.action = 'eat';
+  }
+
+  /** Eat poisonous berries — drains energy and raises thirst. */
+  eatPoisonBerry(): void {
+    this.energy = Math.max(0, this.energy - RATES.poisonEnergyDrain);
+    this.thirst = Math.min(100, this.thirst + RATES.poisonThirstHit);
+    this.action = 'eat';
+    this.checkDeath();
+  }
+
   startSleep(): void {
     this.action = 'sleep';
   }
 
   isRested(): boolean {
     return this.energy >= RATES.sleepUntil;
+  }
+
+  private checkDeath(): void {
+    if (this.thirst >= 100) {
+      this.alive = false;
+      this.action = 'dead';
+      this.deathCause = 'thirst';
+    } else if (this.hunger >= 100) {
+      this.alive = false;
+      this.action = 'dead';
+      this.deathCause = 'hunger';
+    }
   }
 }

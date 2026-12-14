@@ -1,12 +1,14 @@
 import type { GridPos } from './iso';
 
-export type TileType = 'grass' | 'water' | 'stone' | 'tree';
+export type TileType = 'grass' | 'water' | 'stone' | 'tree' | 'berry' | 'poisonBerry';
 
 export const TILE_COLORS: Record<TileType, number> = {
   grass: 0x5a9e4b,
   water: 0x3a7ca5,
   stone: 0x8a8a8a,
   tree: 0x2d6a3e,
+  berry: 0x4a8f45,
+  poisonBerry: 0x4a8f45,
 };
 
 export const TILE_LABELS: Record<TileType, string> = {
@@ -14,6 +16,8 @@ export const TILE_LABELS: Record<TileType, string> = {
   water: 'water',
   stone: 'stone',
   tree: 'tree',
+  berry: 'berry bush',
+  poisonBerry: 'red berry bush',
 };
 
 /** Full map including ocean. */
@@ -23,6 +27,12 @@ export const ISLAND_SIZE = 20;
 export const VISION_RANGE = 1;
 /** Spawn must be at least this far (Manhattan) from water and stone. */
 export const SPAWN_CLEARANCE = 6;
+
+export const TARGET_TREES = 15;
+export const TARGET_STONES = 8;
+export const TARGET_BUSHES = 10;
+/** Berries respawn after one in-game day. */
+export const BERRY_REGROW_HOURS = 24;
 
 /** Mulberry32 — deterministic PRNG from a 32-bit seed. */
 export function createRng(seed: number): () => number {
@@ -35,13 +45,22 @@ export function createRng(seed: number): () => number {
   };
 }
 
+export function isBerryTile(type: TileType): boolean {
+  return type === 'berry' || type === 'poisonBerry';
+}
+
 export class World {
   readonly size = MAP_SIZE;
   readonly tiles: TileType[][];
   /** Known tile types; null = unseen. */
   readonly known: (TileType | null)[][];
+  /** Whether a bush currently has fruit (only meaningful for berry tiles). */
+  readonly hasBerries: boolean[][];
+  /** In-game hour when an empty bush will regrow; -1 if full / not a bush. */
+  private readonly regrowAt: number[][];
   readonly seed: number;
   private readonly rng: () => number;
+  private gameHours = 0;
 
   constructor(seed = 42) {
     this.seed = seed;
@@ -49,6 +68,12 @@ export class World {
     this.tiles = this.generate();
     this.known = Array.from({ length: this.size }, () =>
       Array.from({ length: this.size }, () => null as TileType | null),
+    );
+    this.hasBerries = Array.from({ length: this.size }, (_, y) =>
+      Array.from({ length: this.size }, (_, x) => isBerryTile(this.tiles[y]![x]!)),
+    );
+    this.regrowAt = Array.from({ length: this.size }, () =>
+      Array.from({ length: this.size }, () => -1),
     );
   }
 
@@ -95,6 +120,28 @@ export class World {
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
         if (this.known[y]![x] !== type) continue;
+        const d = Math.abs(from.x - x) + Math.abs(from.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Nearest known berry bush that still has fruit, skipping avoided types.
+   */
+  nearestEdibleBush(from: GridPos, avoid: ReadonlySet<TileType>): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        const known = this.known[y]![x];
+        if (!known || !isBerryTile(known)) continue;
+        if (avoid.has(known)) continue;
+        if (!this.hasBerries[y]![x]) continue;
         const d = Math.abs(from.x - x) + Math.abs(from.y - y);
         if (d < bestDist) {
           bestDist = d;
@@ -211,11 +258,39 @@ export class World {
     return options;
   }
 
-  private minDistToType(x: number, y: number, type: TileType): number {
+  /** Pick berries at a bush; returns false if empty / not a bush. */
+  pickBerries(x: number, y: number): boolean {
+    if (!this.inBounds(x, y) || !isBerryTile(this.get(x, y))) return false;
+    if (!this.hasBerries[y]![x]) return false;
+    this.hasBerries[y]![x] = false;
+    this.regrowAt[y]![x] = this.gameHours + BERRY_REGROW_HOURS;
+    return true;
+  }
+
+  /** Advance bush regrowth; returns true if any visible bush changed. */
+  advanceTime(gameHours: number): boolean {
+    this.gameHours = gameHours;
+    let changed = false;
+    for (let y = 0; y < this.size; y++) {
+      for (let x = 0; x < this.size; x++) {
+        if (!isBerryTile(this.get(x, y))) continue;
+        if (this.hasBerries[y]![x]) continue;
+        const at = this.regrowAt[y]![x]!;
+        if (at >= 0 && gameHours >= at) {
+          this.hasBerries[y]![x] = true;
+          this.regrowAt[y]![x] = -1;
+          if (this.known[y]![x] !== null) changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  private minDistToType(x: number, y: number, type: TileType, map = this.tiles): number {
     let best = Infinity;
     for (let ty = 0; ty < this.size; ty++) {
       for (let tx = 0; tx < this.size; tx++) {
-        if (this.tiles[ty]![tx] !== type) continue;
+        if (map[ty]![tx] !== type) continue;
         const d = Math.abs(x - tx) + Math.abs(y - ty);
         if (d < best) best = d;
       }
@@ -230,7 +305,6 @@ export class World {
 
     const cx = (this.size - 1) / 2;
     const cy = (this.size - 1) / 2;
-    // ~20×20 land inside the 30×30 ocean map (chebyshev box + soft edge).
     const half = ISLAND_SIZE / 2;
 
     for (let y = 0; y < this.size; y++) {
@@ -245,7 +319,6 @@ export class World {
       }
     }
 
-    // River offset to one side so the opposite half stays dry for spawn clearance.
     const riverSide = this.rng() < 0.5 ? 1 : -1;
     const riverBase = Math.floor(cy + riverSide * (half * 0.45));
     for (let x = 0; x < this.size; x++) {
@@ -260,24 +333,105 @@ export class World {
       }
     }
 
-    // Scatter stone and trees on grass (avoid over-packing).
-    for (let y = 0; y < this.size; y++) {
-      for (let x = 0; x < this.size; x++) {
-        if (map[y]![x] !== 'grass') continue;
-        const r = this.rng();
-        if (r < 0.06) map[y]![x] = 'stone';
-        else if (r < 0.14) map[y]![x] = 'tree';
+    this.ensureSpawnClearing(map, riverSide);
+    this.placeFeatureCounts(map);
+    return map;
+  }
+
+  /** ~15 clustered trees, ~8 stones, ~10 berry bushes (some far from water). */
+  private placeFeatureCounts(map: TileType[][]): void {
+    const grass = (): GridPos[] => {
+      const cells: GridPos[] = [];
+      for (let y = 0; y < this.size; y++) {
+        for (let x = 0; x < this.size; x++) {
+          if (map[y]![x] === 'grass') cells.push({ x, y });
+        }
+      }
+      return cells;
+    };
+
+    const take = (cells: GridPos[]): GridPos | null => {
+      if (cells.length === 0) return null;
+      const i = Math.floor(this.rng() * cells.length);
+      return cells.splice(i, 1)[0]!;
+    };
+
+    // Tree clusters (~15 total).
+    let treesLeft = TARGET_TREES;
+    const clusterCount = 3 + Math.floor(this.rng() * 2);
+    for (let c = 0; c < clusterCount && treesLeft > 0; c++) {
+      const cells = grass();
+      const center = take(cells);
+      if (!center) break;
+      map[center.y]![center.x] = 'tree';
+      treesLeft -= 1;
+      const clusterSize = 3 + Math.floor(this.rng() * 3);
+      for (let n = 0; n < clusterSize && treesLeft > 0; n++) {
+        const ox = center.x + Math.floor(this.rng() * 5) - 2;
+        const oy = center.y + Math.floor(this.rng() * 5) - 2;
+        if (!this.inBounds(ox, oy) || map[oy]![ox] !== 'grass') continue;
+        map[oy]![ox] = 'tree';
+        treesLeft -= 1;
       }
     }
+    while (treesLeft > 0) {
+      const cells = grass();
+      const p = take(cells);
+      if (!p) break;
+      map[p.y]![p.x] = 'tree';
+      treesLeft -= 1;
+    }
 
-    this.ensureSpawnClearing(map, riverSide);
-    return map;
+    // Stones (~8), spaced a bit.
+    let stonesLeft = TARGET_STONES;
+    while (stonesLeft > 0) {
+      const cells = grass().filter((p) => this.minDistToType(p.x, p.y, 'stone', map) >= 2);
+      const pool = cells.length ? cells : grass();
+      const p = take(pool);
+      if (!p) break;
+      map[p.y]![p.x] = 'stone';
+      stonesLeft -= 1;
+    }
+
+    // Berry bushes (~10): ~7 safe, ~3 poison; prefer some far from water.
+    const bushSlots: TileType[] = [
+      ...Array.from({ length: 7 }, () => 'berry' as TileType),
+      ...Array.from({ length: 3 }, () => 'poisonBerry' as TileType),
+    ];
+    // Shuffle.
+    for (let i = bushSlots.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = bushSlots[i]!;
+      bushSlots[i] = bushSlots[j]!;
+      bushSlots[j] = tmp;
+    }
+
+    let farNeeded = 4;
+    for (const kind of bushSlots) {
+      let cells = grass();
+      if (farNeeded > 0) {
+        const far = cells.filter((p) => this.minDistToType(p.x, p.y, 'water', map) >= 6);
+        if (far.length) {
+          cells = far;
+          farNeeded -= 1;
+        }
+      }
+      // Prefer spacing between bushes.
+      const spaced = cells.filter(
+        (p) =>
+          this.minDistToType(p.x, p.y, 'berry', map) >= 3 &&
+          this.minDistToType(p.x, p.y, 'poisonBerry', map) >= 3,
+      );
+      const pool = spaced.length ? spaced : cells;
+      const p = take(pool);
+      if (!p) break;
+      map[p.y]![p.x] = kind;
+    }
   }
 
   private ensureSpawnClearing(map: TileType[][], riverSide: number): void {
     const cx = Math.floor(this.size / 2);
     const cy = Math.floor(this.size / 2);
-    // Dry half is opposite the river.
     const spawnY = cy - riverSide * 5;
     const pads = [
       { x: cx, y: spawnY },
@@ -300,14 +454,17 @@ export class World {
       return best;
     };
 
-    const clearStonesAround = (ox: number, oy: number, radius: number): void => {
+    const clearBlocking = (ox: number, oy: number, radius: number): void => {
       for (let dy = -radius; dy <= radius; dy++) {
         for (let dx = -radius; dx <= radius; dx++) {
           if (Math.abs(dx) + Math.abs(dy) > radius) continue;
           const x = ox + dx;
           const y = oy + dy;
           if (!this.inBounds(x, y)) continue;
-          if (map[y]![x] === 'stone' || map[y]![x] === 'tree') map[y]![x] = 'grass';
+          const t = map[y]![x];
+          if (t === 'stone' || t === 'tree' || t === 'berry' || t === 'poisonBerry') {
+            map[y]![x] = 'grass';
+          }
         }
       }
     };
@@ -316,7 +473,7 @@ export class World {
       if (!this.inBounds(p.x, p.y)) continue;
       if (map[p.y]![p.x] === 'water') continue;
       map[p.y]![p.x] = 'grass';
-      clearStonesAround(p.x, p.y, SPAWN_CLEARANCE);
+      clearBlocking(p.x, p.y, SPAWN_CLEARANCE);
       if (
         distTo(p.x, p.y, 'water') >= SPAWN_CLEARANCE &&
         distTo(p.x, p.y, 'stone') >= SPAWN_CLEARANCE
@@ -325,7 +482,6 @@ export class World {
       }
     }
 
-    // Last resort: scan for the grass cell farthest from water, clear stones there.
     let best: GridPos | null = null;
     let bestWater = -1;
     for (let y = 0; y < this.size; y++) {
@@ -340,7 +496,7 @@ export class World {
     }
     if (best) {
       map[best.y]![best.x] = 'grass';
-      clearStonesAround(best.x, best.y, SPAWN_CLEARANCE);
+      clearBlocking(best.x, best.y, SPAWN_CLEARANCE);
     }
   }
 
@@ -367,7 +523,6 @@ export class World {
 
     if (best) return best;
 
-    // Absolute fallback — any walkable grass.
     for (let y = 0; y < this.size; y++) {
       for (let x = 0; x < this.size; x++) {
         if (this.get(x, y) === 'grass' && this.isWalkable(x, y)) return { x, y };
