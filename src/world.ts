@@ -320,40 +320,17 @@ export class World {
     return false;
   }
 
-  /** Next walkable step toward `goal` via BFS. */
+  /** Next walkable step toward `goal` via BFS (resource seeks). */
   stepToward(from: GridPos, goal: GridPos): GridPos | null {
-    if (from.x === goal.x && from.y === goal.y) return null;
-    if (!this.isWalkable(goal.x, goal.y)) return null;
+    return this.pathFirstStep(from, goal, false);
+  }
 
-    const key = (x: number, y: number) => y * this.size + x;
-    const cameFrom = new Map<number, GridPos | null>();
-    const queue: GridPos[] = [{ x: from.x, y: from.y }];
-    cameFrom.set(key(from.x, from.y), null);
-
-    let found = false;
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      if (cur.x === goal.x && cur.y === goal.y) {
-        found = true;
-        break;
-      }
-      for (const n of this.walkableNeighbours(cur)) {
-        const k = key(n.x, n.y);
-        if (cameFrom.has(k)) continue;
-        cameFrom.set(k, cur);
-        queue.push(n);
-      }
-    }
-
-    if (!found) return null;
-
-    let cur: GridPos = { x: goal.x, y: goal.y };
-    while (true) {
-      const prev = cameFrom.get(key(cur.x, cur.y));
-      if (!prev) return null;
-      if (prev.x === from.x && prev.y === from.y) return cur;
-      cur = prev;
-    }
+  /**
+   * Next step toward `goal` via A* with seeded per-tile cost noise (0–0.3).
+   * Paths curve naturally instead of perfect Manhattan lines.
+   */
+  stepTowardWobbly(from: GridPos, goal: GridPos): GridPos | null {
+    return this.pathFirstStep(from, goal, true);
   }
 
   randomStep(from: GridPos): GridPos | null {
@@ -371,46 +348,34 @@ export class World {
   }
 
   /**
-   * Next step toward the nearest exploration frontier (walkable tile beside fog).
-   * When `preferDownhill`, bias toward lower height (water collects low).
+   * Unexplored walkable tiles in Manhattan range [minDist, maxDist].
+   * Used for short-horizon natural exploration.
    */
-  stepTowardFrontier(from: GridPos, preferDownhill: boolean): GridPos | null {
-    // Adjacent fog: step into it, preferring downhill.
-    const fogAdj = this.walkableNeighbours(from).filter(
-      (p) => this.known[p.y]![p.x] === null,
-    );
-    if (fogAdj.length > 0) {
-      if (!preferDownhill) {
-        return fogAdj[Math.floor(this.rng() * fogAdj.length)]!;
-      }
-      fogAdj.sort(
-        (a, b) => this.height[a.y]![a.x]! - this.height[b.y]![b.x]!,
-      );
-      return fogAdj[0]!;
-    }
-
-    let best: GridPos | null = null;
-    let bestScore = Infinity;
-    for (let y = 0; y < this.size; y++) {
-      for (let x = 0; x < this.size; x++) {
-        if (this.known[y]![x] === null) continue;
+  unexploredInRange(
+    from: GridPos,
+    minDist: number,
+    maxDist: number,
+  ): GridPos[] {
+    const out: GridPos[] = [];
+    for (let y = from.y - maxDist; y <= from.y + maxDist; y++) {
+      for (let x = from.x - maxDist; x <= from.x + maxDist; x++) {
+        if (!this.inBounds(x, y)) continue;
+        if (this.known[y]![x] !== null) continue;
         if (!this.isWalkable(x, y)) continue;
-        if (!this.touchesUnknown(x, y)) continue;
-        const dist = Math.abs(from.x - x) + Math.abs(from.y - y);
-        if (dist === 0) continue;
-        const h = this.height[y]![x]!;
-        const score = preferDownhill ? dist + h * 8 : dist;
-        if (score < bestScore) {
-          bestScore = score;
-          best = { x, y };
-        }
+        const d = Math.abs(from.x - x) + Math.abs(from.y - y);
+        if (d < minDist || d > maxDist) continue;
+        out.push({ x, y });
       }
     }
-    if (!best) return null;
-    return this.stepToward(from, best);
+    return out;
   }
 
-  private touchesUnknown(x: number, y: number): boolean {
+  /**
+   * Landmark interest for an explore target: known neighbours that are
+   * trees, water, stone, or sand (edges attract curiosity).
+   */
+  landmarkInterest(x: number, y: number): number {
+    let score = 0;
     for (const d of [
       { x: 1, y: 0 },
       { x: -1, y: 0 },
@@ -420,9 +385,113 @@ export class World {
       const nx = x + d.x;
       const ny = y + d.y;
       if (!this.inBounds(nx, ny)) continue;
-      if (this.known[ny]![nx] === null) return true;
+      const k = this.known[ny]![nx];
+      if (!k) continue;
+      if (k === 'tree' || k === 'stone' || k === 'sand') score += 1.5;
+      else if (isWaterTile(k)) score += 2;
     }
-    return false;
+    return score;
+  }
+
+  /** Height at tile (lower = wetter; used for search downhill bias). */
+  heightAt(x: number, y: number): number {
+    return this.height[y]![x]!;
+  }
+
+  /**
+   * Deterministic path-cost noise in [0, 0.3] from world seed + tile.
+   * Fixed per tile so A* is seed-stable regardless of open-set order.
+   */
+  pathNoise(x: number, y: number): number {
+    let h =
+      (this.seed ^
+        Math.imul(x + 1, 0x85ebca6b) ^
+        Math.imul(y + 1, 0xc2b2ae35)) >>>
+      0;
+    h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+    return (h >>> 0) / 4294967296 * 0.3;
+  }
+
+  private pathFirstStep(
+    from: GridPos,
+    goal: GridPos,
+    wobbly: boolean,
+  ): GridPos | null {
+    if (from.x === goal.x && from.y === goal.y) return null;
+    if (!this.isWalkable(goal.x, goal.y)) return null;
+
+    const key = (x: number, y: number) => y * this.size + x;
+    const startK = key(from.x, from.y);
+    const goalK = key(goal.x, goal.y);
+
+    const cameFrom = new Map<number, number>();
+    const gScore = new Map<number, number>();
+    gScore.set(startK, 0);
+
+    // Binary-ish open set: small paths (≤15) so linear pick-min is fine.
+    const open: number[] = [startK];
+    const inOpen = new Set<number>([startK]);
+    const closed = new Set<number>();
+
+    const heuristic = (k: number) => {
+      const x = k % this.size;
+      const y = (k / this.size) | 0;
+      return Math.abs(x - goal.x) + Math.abs(y - goal.y);
+    };
+
+    let found = false;
+    while (open.length > 0) {
+      let bestI = 0;
+      let bestF = Infinity;
+      for (let i = 0; i < open.length; i++) {
+        const k = open[i]!;
+        const f = (gScore.get(k) ?? Infinity) + heuristic(k);
+        if (f < bestF) {
+          bestF = f;
+          bestI = i;
+        }
+      }
+      const curK = open[bestI]!;
+      open[bestI] = open[open.length - 1]!;
+      open.pop();
+      inOpen.delete(curK);
+
+      if (curK === goalK) {
+        found = true;
+        break;
+      }
+      if (closed.has(curK)) continue;
+      closed.add(curK);
+
+      const cx = curK % this.size;
+      const cy = (curK / this.size) | 0;
+      for (const n of this.walkableNeighbours({ x: cx, y: cy })) {
+        const nk = key(n.x, n.y);
+        if (closed.has(nk)) continue;
+        const stepCost = wobbly ? 1 + this.pathNoise(n.x, n.y) : 1;
+        const tentative = (gScore.get(curK) ?? Infinity) + stepCost;
+        if (tentative >= (gScore.get(nk) ?? Infinity)) continue;
+        cameFrom.set(nk, curK);
+        gScore.set(nk, tentative);
+        if (!inOpen.has(nk)) {
+          open.push(nk);
+          inOpen.add(nk);
+        }
+      }
+    }
+
+    if (!found) return null;
+
+    let cur = goalK;
+    while (true) {
+      const prev = cameFrom.get(cur);
+      if (prev === undefined) return null;
+      if (prev === startK) {
+        return { x: cur % this.size, y: (cur / this.size) | 0 };
+      }
+      cur = prev;
+    }
   }
 
   /** True if any known edible bush still has fruit (excluding avoided). */

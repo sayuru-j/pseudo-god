@@ -1,3 +1,4 @@
+import type { GridPos } from './iso';
 import { createRng } from './worldgen';
 import { Man, MAX_STACK, RATES } from './man';
 import {
@@ -9,6 +10,19 @@ import {
   type ItemId,
 } from './recipes';
 import { isBerryTile, type TileType, type World } from './world';
+
+/** Idle explore: short legs, short targets. */
+const EXPLORE_LEG_MIN = 3;
+const EXPLORE_LEG_MAX = 8;
+const EXPLORE_RANGE_MIN = 4;
+const EXPLORE_RANGE_MAX = 10;
+/** Search (thirsty/hungry, no source): longer legs, farther targets. */
+const SEARCH_LEG_MIN = 8;
+const SEARCH_LEG_MAX = 15;
+const SEARCH_RANGE_MIN = 4;
+const SEARCH_RANGE_MAX = 15;
+const LOOK_PAUSE_MIN = 1;
+const LOOK_PAUSE_MAX = 3;
 
 /** Only these can be sought via inventory swap. */
 const GATHERABLE_RAW = new Set<ItemId>(['stick', 'stone', 'berry']);
@@ -67,6 +81,16 @@ export class Brain {
   private swapCooldownHours = 0;
   /** After a swap, prefer gathering this item. */
   private seekItem: ItemId | null = null;
+  /** Correlated-walk heading in radians (0 = +x, π/2 = +y). */
+  private exploreHeading = 0;
+  /** Tiles left in the current walk leg before a look-around pause. */
+  private exploreLegLeft = 0;
+  /** In-game minutes left standing still ("looking around"). */
+  private explorePauseLeft = 0;
+  /** Short-horizon explore/search goal tile. */
+  private exploreGoal: GridPos | null = null;
+  /** Last step direction (for anti-backtrack weights). */
+  private exploreLastStep: GridPos | null = null;
   private readonly rng: () => number;
   pendingLogs: string[] = [];
   pendingFloats: FloatingText[] = [];
@@ -74,6 +98,8 @@ export class Brain {
 
   constructor(seed: number) {
     this.rng = createRng(seed ^ 0xc0ffee11);
+    // Seeded initial facing so the first leg isn't always +x.
+    this.exploreHeading = this.rng() * Math.PI * 2;
   }
 
   /** Log yesterday's combine attempts when the calendar day rolls. */
@@ -189,11 +215,11 @@ export class Brain {
       const gather = this.tryGather(man, world);
       if (gather) return gather;
 
-      return this.exploreFrontier(man, world, false, 'exploring frontier');
+      return this.exploreNatural(man, world, false, 'exploring');
     }
 
     this.craftAccHours = 0;
-    return this.exploreFrontier(man, world, false, 'exploring');
+    return this.exploreNatural(man, world, false, 'exploring');
   }
 
   takePendingLogs(): string[] {
@@ -229,7 +255,7 @@ export class Brain {
       this.loggedSearchThirst = true;
       this.pendingLogs.push('thirsty. No water known. Searching...');
     }
-    return this.exploreFrontier(man, world, true, 'searching for water');
+    return this.exploreNatural(man, world, true, 'searching for water');
   }
 
   private surviveFood(man: Man, world: World): BrainDecision {
@@ -240,7 +266,7 @@ export class Brain {
       this.loggedSearchHunger = true;
       this.pendingLogs.push('hungry. No food known. Searching...');
     }
-    return this.exploreFrontier(man, world, true, 'searching for food');
+    return this.exploreNatural(man, world, true, 'searching for food');
   }
 
   private seekDrink(
@@ -257,13 +283,13 @@ export class Brain {
 
     const stand = world.nearestWaterApproach(man.pos, allow);
     if (!stand) {
-      return this.exploreFrontier(man, world, true, 'seeking water');
+      return this.exploreNatural(man, world, true, 'seeking water');
     }
 
     if (stand.x === man.x && stand.y === man.y) {
       const again = world.adjacentKnownWater(man.pos, allow);
       if (again) return this.drinkTile(man, again);
-      return this.exploreFrontier(man, world, true, 'blocked from water');
+      return this.exploreNatural(man, world, true, 'blocked from water');
     }
 
     const step = world.stepToward(man.pos, stand);
@@ -276,7 +302,7 @@ export class Brain {
       return this.lastDecision;
     }
 
-    return this.exploreFrontier(man, world, true, 'blocked from water');
+    return this.exploreNatural(man, world, true, 'blocked from water');
   }
 
   private drinkTile(man: Man, kind: TileType): BrainDecision {
@@ -316,7 +342,7 @@ export class Brain {
 
     const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
     if (!bush) {
-      return this.exploreFrontier(man, world, true, 'seeking food');
+      return this.exploreNatural(man, world, true, 'seeking food');
     }
 
     if (bush.x === man.x && bush.y === man.y) {
@@ -333,7 +359,7 @@ export class Brain {
       return this.lastDecision;
     }
 
-    return this.exploreFrontier(man, world, true, 'blocked from food');
+    return this.exploreNatural(man, world, true, 'blocked from food');
   }
 
   private eatCarried(man: Man): BrainDecision {
@@ -811,51 +837,216 @@ export class Brain {
   }
 
   /**
-   * Walk toward unexplored frontier; prefer downhill when searching for water.
+   * Natural exploration: correlated heading, short landmark-weighted targets,
+   * wobbly A*, and look-around pauses. Search mode uses longer legs + downhill bias.
    */
-  private exploreFrontier(
+  private exploreNatural(
     man: Man,
     world: World,
-    preferDownhill: boolean,
+    search: boolean,
     reason: string,
   ): BrainDecision {
-    const step = world.stepTowardFrontier(man.pos, preferDownhill);
-    if (step) {
-      man.beginMove(step);
-      this.lastDecision = {
-        urgency: preferDownhill ? 'search' : 'explore',
-        detail: reason,
-      };
+    const urgency: Urgency = search ? 'search' : 'explore';
+
+    // Between legs: stand still 1–3 in-game minutes ("looking around").
+    if (this.explorePauseLeft > 0) {
+      this.explorePauseLeft -= 1;
+      man.action = 'idle';
+      this.lastDecision = { urgency, detail: 'looking around' };
       return this.lastDecision;
     }
 
-    const fog = world.stepIntoFog(man.pos);
-    if (fog) {
-      man.beginMove(fog);
-      this.lastDecision = {
-        urgency: preferDownhill ? 'search' : 'explore',
-        detail: reason,
-      };
+    // Start a new leg when we have no goal / exhausted the previous leg.
+    if (!this.exploreGoal || this.exploreLegLeft <= 0) {
+      this.beginExploreLeg(man, world, search);
+    }
+
+    const goal = this.exploreGoal;
+    let step: GridPos | null = null;
+
+    if (goal) {
+      if (man.x === goal.x && man.y === goal.y) {
+        this.finishExploreLeg();
+        man.action = 'idle';
+        this.lastDecision = { urgency, detail: 'looking around' };
+        return this.lastDecision;
+      }
+      step = world.stepTowardWobbly(man.pos, goal);
+    }
+
+    // No path / no target: take a heading-aligned step (correlated walk).
+    if (!step) {
+      step = this.stepAlongHeading(man, world, search);
+    }
+
+    if (!step) {
+      const fog = world.stepIntoFog(man.pos);
+      if (fog) step = fog;
+    }
+    if (!step) {
+      step = world.randomStep(man.pos);
+    }
+
+    if (!step) {
+      this.exploreGoal = null;
+      this.exploreLegLeft = 0;
+      if (man.energy < RATES.sleepUntil) {
+        this.sleeping = true;
+        man.startSleep();
+        this.lastDecision = { urgency: 'energy', detail: 'stuck — sleeping' };
+      } else {
+        this.lastDecision = { urgency: 'none', detail: 'stuck' };
+      }
       return this.lastDecision;
     }
 
-    const wander = world.randomStep(man.pos);
-    if (wander) {
-      man.beginMove(wander);
-      this.lastDecision = {
-        urgency: preferDownhill ? 'search' : 'explore',
-        detail: reason,
-      };
-      return this.lastDecision;
+    this.exploreLastStep = { x: step.x - man.x, y: step.y - man.y };
+    // Soft heading update from the step taken (keeps walk correlated).
+    this.exploreHeading = Math.atan2(this.exploreLastStep.y, this.exploreLastStep.x);
+    this.nudgeHeading();
+
+    man.beginMove(step);
+    this.exploreLegLeft -= 1;
+    if (
+      this.exploreLegLeft <= 0 ||
+      (goal && step.x === goal.x && step.y === goal.y)
+    ) {
+      this.finishExploreLeg();
     }
 
-    if (man.energy < RATES.sleepUntil) {
-      this.sleeping = true;
-      man.startSleep();
-      this.lastDecision = { urgency: 'energy', detail: 'stuck — sleeping' };
-    } else {
-      this.lastDecision = { urgency: 'none', detail: 'stuck' };
-    }
+    this.lastDecision = { urgency, detail: reason };
     return this.lastDecision;
+  }
+
+  private beginExploreLeg(man: Man, world: World, search: boolean): void {
+    this.turnHeading(search);
+
+    const minR = search ? SEARCH_RANGE_MIN : EXPLORE_RANGE_MIN;
+    const maxR = search ? SEARCH_RANGE_MAX : EXPLORE_RANGE_MAX;
+    const legMin = search ? SEARCH_LEG_MIN : EXPLORE_LEG_MIN;
+    const legMax = search ? SEARCH_LEG_MAX : EXPLORE_LEG_MAX;
+
+    this.exploreGoal = this.pickExploreTarget(man, world, minR, maxR, search);
+    this.exploreLegLeft =
+      legMin + Math.floor(this.rng() * (legMax - legMin + 1));
+  }
+
+  private finishExploreLeg(): void {
+    this.exploreGoal = null;
+    this.exploreLegLeft = 0;
+    this.explorePauseLeft =
+      LOOK_PAUSE_MIN +
+      Math.floor(this.rng() * (LOOK_PAUSE_MAX - LOOK_PAUSE_MIN + 1));
+  }
+
+  /** Mostly small turns; occasionally up to ±90°. Stronger when searching. */
+  private turnHeading(search: boolean): void {
+    const big = this.rng() < (search ? 0.22 : 0.15);
+    const mag = big
+      ? this.rng() * (Math.PI / 2)
+      : this.rng() * (Math.PI / 6);
+    const sign = this.rng() < 0.5 ? -1 : 1;
+    this.exploreHeading += sign * mag;
+  }
+
+  /** Tiny per-step wobble so heading drifts while walking. */
+  private nudgeHeading(): void {
+    const mag = this.rng() * (Math.PI / 18);
+    const sign = this.rng() < 0.5 ? -1 : 1;
+    this.exploreHeading += sign * mag;
+  }
+
+  private pickExploreTarget(
+    man: Man,
+    world: World,
+    minR: number,
+    maxR: number,
+    search: boolean,
+  ): GridPos | null {
+    const candidates = world.unexploredInRange(man.pos, minR, maxR);
+    if (candidates.length === 0) return null;
+
+    const hx = Math.cos(this.exploreHeading);
+    const hy = Math.sin(this.exploreHeading);
+    const back = this.exploreLastStep;
+    const bx = back ? -back.x : 0;
+    const by = back ? -back.y : 0;
+
+    const weights: number[] = [];
+    let sum = 0;
+    for (const c of candidates) {
+      const dx = c.x - man.x;
+      const dy = c.y - man.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = dx / len;
+      const ny = dy / len;
+
+      // Prefer targets aligned with current heading.
+      const align = (nx * hx + ny * hy + 1) * 0.5; // 0..1
+      let w = 0.35 + align * 1.2;
+
+      w += world.landmarkInterest(c.x, c.y);
+
+      // Avoid backtracking into the direction we came from.
+      if (back && (bx !== 0 || by !== 0)) {
+        const backDot = nx * bx + ny * by;
+        if (backDot > 0.25) w -= 1.4 * backDot;
+      }
+
+      if (search) {
+        // Stronger downhill bias — water collects low.
+        const hNorm =
+          (world.heightAt(c.x, c.y) - world.landHMin) /
+          Math.max(1e-6, world.landHMax - world.landHMin);
+        w += (1 - hNorm) * 2.5;
+      }
+
+      w = Math.max(0.05, w);
+      weights.push(w);
+      sum += w;
+    }
+
+    let pick = this.rng() * sum;
+    for (let i = 0; i < candidates.length; i++) {
+      pick -= weights[i]!;
+      if (pick <= 0) return candidates[i]!;
+    }
+    return candidates[candidates.length - 1]!;
+  }
+
+  /** One step most aligned with heading; downhill tie-break when searching. */
+  private stepAlongHeading(
+    man: Man,
+    world: World,
+    search: boolean,
+  ): GridPos | null {
+    const options = world.walkableNeighbours(man.pos);
+    if (options.length === 0) return null;
+
+    const hx = Math.cos(this.exploreHeading);
+    const hy = Math.sin(this.exploreHeading);
+    let best: GridPos | null = null;
+    let bestScore = -Infinity;
+
+    for (const o of options) {
+      const dx = o.x - man.x;
+      const dy = o.y - man.y;
+      let score = dx * hx + dy * hy;
+      if (this.exploreLastStep) {
+        const back =
+          dx * -this.exploreLastStep.x + dy * -this.exploreLastStep.y;
+        if (back > 0) score -= 0.85 * back;
+      }
+      if (search) {
+        score -= world.heightAt(o.x, o.y) * 0.35;
+      }
+      // Tiny seeded jitter so ties aren't always the same neighbour.
+      score += world.pathNoise(o.x, o.y) * 0.2;
+      if (score > bestScore) {
+        bestScore = score;
+        best = o;
+      }
+    }
+    return best;
   }
 }
