@@ -541,9 +541,9 @@ export class IslandTerrain {
   }
 
   /**
-   * Height grid at half-tile spacing: tile centres keep their own elevation,
-   * edge midpoints average 2 tiles, corners average 4. A 1-2-1 blur then rounds
-   * the remaining kinks, so there are no walls or stair steps.
+   * Height grid from a smoothed island mask: bilinear landness, two blur
+   * passes, plus low-frequency domain-warp on the shore so coasts are curves
+   * instead of tile staircases.
    */
   private computeHeights(): void {
     const world = this.world
@@ -551,60 +551,98 @@ export class IslandTerrain {
     const size = world.size
     const grid = this.grid
     const tileElev = this.tileElev
+    const landMask = new Float32Array(size * size)
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
-        tileElev[y * size + x] = tileElevation(world, x, y, world.get(x, y))
+        const type = world.get(x, y)
+        tileElev[y * size + x] = tileElevation(world, x, y, type)
+        landMask[y * size + x] = type === 'sea' || type === 'freshwater' ? 0 : 1
       }
     }
-    const tile = (x: number, y: number): number =>
-      x < 0 || y < 0 || x >= size || y >= size ? SEA_BED : tileElev[y * size + x]!
 
+    // Two separable blurs on the land mask (soft shoreline).
+    const blurMask = (src: Float32Array): Float32Array => {
+      const tmp = new Float32Array(size * size)
+      const out = new Float32Array(size * size)
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const l = src[y * size + Math.max(0, x - 1)]!
+          const c = src[y * size + x]!
+          const r = src[y * size + Math.min(size - 1, x + 1)]!
+          tmp[y * size + x] = l * 0.25 + c * 0.5 + r * 0.25
+        }
+      }
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const u = tmp[Math.max(0, y - 1) * size + x]!
+          const c = tmp[y * size + x]!
+          const d = tmp[Math.min(size - 1, y + 1) * size + x]!
+          out[y * size + x] = u * 0.25 + c * 0.5 + d * 0.25
+        }
+      }
+      return out
+    }
+    const softMask = blurMask(blurMask(landMask))
+
+    const sampleBilinear = (field: Float32Array, fx: number, fz: number): number => {
+      const x = Math.min(size - 1, Math.max(0, fx))
+      const z = Math.min(size - 1, Math.max(0, fz))
+      const x0 = Math.min(size - 2, Math.floor(x))
+      const z0 = Math.min(size - 2, Math.floor(z))
+      const tx = x - x0
+      const tz = z - z0
+      const i = z0 * size + x0
+      const a = field[i]! * (1 - tx) + field[i + 1]! * tx
+      const b = field[i + size]! * (1 - tx) + field[i + size + 1]! * tx
+      return a * (1 - tz) + b * tz
+    }
+
+    const warpSeed = (world.seed ^ 0xc0a5c0a5) >>> 0
+    const warpSeed2 = (warpSeed ^ 0x9e3779b9) >>> 0
+    const WARP = 0.65
     const raw = new Float32Array(grid * grid)
     for (let gz = 0; gz < grid; gz++) {
-      const zEven = gz % 2 === 0
-      const z0 = zEven ? gz / 2 - 1 : (gz - 1) / 2
-      const z1 = zEven ? gz / 2 : z0
       for (let gx = 0; gx < grid; gx++) {
-        const xEven = gx % 2 === 0
-        const x0 = xEven ? gx / 2 - 1 : (gx - 1) / 2
-        const x1 = xEven ? gx / 2 : x0
-        let sum = tile(x0, z0)
-        let n = 1
-        if (x1 !== x0) {
-          sum += tile(x1, z0)
-          n++
-        }
-        if (z1 !== z0) {
-          sum += tile(x0, z1)
-          n++
-          if (x1 !== x0) {
-            sum += tile(x1, z1)
-            n++
-          }
-        }
-        raw[gz * grid + gx] = sum / n
+        const wx = gx / TERRAIN_RES
+        const wz = gz / TERRAIN_RES
+        // Low-frequency domain warp on the shore edge.
+        const n1 = valueNoise2D(warpSeed, wx * 0.07, wz * 0.07)
+        const n2 = valueNoise2D(warpSeed2, wx * 0.07 + 17.3, wz * 0.07 + 9.1)
+        const sx = wx - 0.5 + (n1 - 0.5) * WARP
+        const sz = wz - 0.5 + (n2 - 0.5) * WARP
+        const landness = sampleBilinear(softMask, sx, sz)
+        const landH = sampleBilinear(tileElev, sx, sz)
+        // Smooth land ↔ seabed blend (curved shore, not binary steps).
+        const edge = landness * landness * (3 - 2 * landness)
+        const bed = landH < SEA_LEVEL ? landH : SEA_BED
+        raw[gz * grid + gx] = bed + (Math.max(landH, SEA_LEVEL + 0.04) - bed) * edge
       }
     }
 
-    // Separable 1-2-1 blur.
-    const tmp = new Float32Array(grid * grid)
-    for (let gz = 0; gz < grid; gz++) {
-      for (let gx = 0; gx < grid; gx++) {
-        const l = raw[gz * grid + Math.max(0, gx - 1)]!
-        const c = raw[gz * grid + gx]!
-        const r = raw[gz * grid + Math.min(grid - 1, gx + 1)]!
-        tmp[gz * grid + gx] = l * 0.25 + c * 0.5 + r * 0.25
+    // Two 1-2-1 blur passes on the height field.
+    const blurHeight = (src: Float32Array): Float32Array => {
+      const tmp = new Float32Array(grid * grid)
+      const out = new Float32Array(grid * grid)
+      for (let gz = 0; gz < grid; gz++) {
+        for (let gx = 0; gx < grid; gx++) {
+          const l = src[gz * grid + Math.max(0, gx - 1)]!
+          const c = src[gz * grid + gx]!
+          const r = src[gz * grid + Math.min(grid - 1, gx + 1)]!
+          tmp[gz * grid + gx] = l * 0.25 + c * 0.5 + r * 0.25
+        }
       }
+      for (let gz = 0; gz < grid; gz++) {
+        for (let gx = 0; gx < grid; gx++) {
+          const u = tmp[Math.max(0, gz - 1) * grid + gx]!
+          const c = tmp[gz * grid + gx]!
+          const d = tmp[Math.min(grid - 1, gz + 1) * grid + gx]!
+          out[gz * grid + gx] = u * 0.25 + c * 0.5 + d * 0.25
+        }
+      }
+      return out
     }
     const heights = this.heights
-    for (let gz = 0; gz < grid; gz++) {
-      for (let gx = 0; gx < grid; gx++) {
-        const u = tmp[Math.max(0, gz - 1) * grid + gx]!
-        const c = tmp[gz * grid + gx]!
-        const d = tmp[Math.min(grid - 1, gz + 1) * grid + gx]!
-        heights[gz * grid + gx] = u * 0.25 + c * 0.5 + d * 0.25
-      }
-    }
+    heights.set(blurHeight(blurHeight(raw)))
 
     const elevationData = this.elevationTexture.image.data as Uint16Array
     for (let i = 0; i < heights.length; i++) {

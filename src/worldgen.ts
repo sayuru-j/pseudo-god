@@ -108,6 +108,11 @@ export function generateIsland(seed: number): GeneratedIsland {
   );
   // Flood-fill from map edge: connected water = sea; unconnected basin = freshwater.
   classifySeaAndFreshwater(tiles, size);
+  // Tiny inland basins read as staircase lagoons — drop <6 tiles or keep as ponds.
+  const culledLakes = cullSmallInlandLakes(tiles, size, 6);
+  if (culledLakes > 0) {
+    console.log(`[worldgen] seed=${seed} culled small lakes=${culledLakes}`);
+  }
 
   const scale = size / BASE_MAP_SIZE;
   const riverInfo = placeRivers(tiles, height, size, SEA_LEVEL, rng, scale);
@@ -242,6 +247,57 @@ function countType(tiles: TileType[][], size: number, type: TileType): number {
     }
   }
   return n;
+}
+
+/**
+ * Remove freshwater basins smaller than `minTiles` (fill with grass).
+ * Larger basins stay as rounded ponds.
+ */
+function cullSmallInlandLakes(
+  tiles: TileType[][],
+  size: number,
+  minTiles: number,
+): number {
+  const key = (x: number, y: number) => y * size + x;
+  const seen = new Set<number>();
+  let culled = 0;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (tiles[y]![x] !== 'freshwater') continue;
+      const start = key(x, y);
+      if (seen.has(start)) continue;
+
+      const stack: GridPos[] = [{ x, y }];
+      const basin: GridPos[] = [];
+      seen.add(start);
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        basin.push(cur);
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          const nx = cur.x + dx;
+          const ny = cur.y + dy;
+          if (!inBounds(nx, ny, size)) continue;
+          if (tiles[ny]![nx] !== 'freshwater') continue;
+          const k = key(nx, ny);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          stack.push({ x: nx, y: ny });
+        }
+      }
+
+      if (basin.length < minTiles) {
+        for (const p of basin) tiles[p.y]![p.x] = 'grass';
+        culled += 1;
+      }
+    }
+  }
+  return culled;
 }
 
 /**
