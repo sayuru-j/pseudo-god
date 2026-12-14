@@ -395,6 +395,23 @@ body {
   border-color: var(--accent);
 }
 
+.vol {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.vol input[type='range'] {
+  width: 72px;
+  accent-color: var(--accent);
+}
+
+.vol input.muted {
+  opacity: 0.45;
+}
+
 .god-seed input::-webkit-outer-spin-button,
 .god-seed input::-webkit-inner-spin-button,
 .god-speed input::-webkit-outer-spin-button,

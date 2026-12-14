@@ -1,5 +1,6 @@
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { gridToScreen, screenToGrid, TILE_H, TILE_W } from './iso';
+import { Shoreline } from './shoreline';
 import { grassVariant, getTexture, readDebugGridFlag } from './sprites';
 import { TILE_COLORS, VISION_RANGE, type TileType, type World } from './world';
 
@@ -23,6 +24,7 @@ export class ChunkedTileMap {
   private readonly oceanBackdrop = new Graphics();
   private readonly chunkLayer = new Container();
   private readonly debugLayer = new Graphics();
+  private readonly shore = new Shoreline();
   private readonly chunks = new Map<string, Chunk>();
   private world: World | null = null;
   private chunksX = 0;
@@ -36,7 +38,13 @@ export class ChunkedTileMap {
   }
 
   constructor() {
-    this.root.addChild(this.oceanBackdrop, this.chunkLayer, this.debugLayer);
+    this.root.addChild(
+      this.oceanBackdrop,
+      this.chunkLayer,
+      this.shore.fillGfx,
+      this.shore.foamGfx,
+      this.debugLayer,
+    );
   }
 
   rebuild(world: World): void {
@@ -45,6 +53,7 @@ export class ChunkedTileMap {
     this.chunksX = Math.ceil(world.size / CHUNK_SIZE);
     this.chunksY = Math.ceil(world.size / CHUNK_SIZE);
     this.paintOceanBackdrop(world.size);
+    this.shore.rebuild(world);
 
     for (let cy = 0; cy < this.chunksY; cy++) {
       for (let cx = 0; cx < this.chunksX; cx++) {
@@ -70,6 +79,7 @@ export class ChunkedTileMap {
     this.chunks.clear();
     this.chunkLayer.removeChildren();
     this.oceanBackdrop.clear();
+    this.shore.clear();
     this.debugLayer.clear();
     this.world = null;
   }
@@ -82,6 +92,11 @@ export class ChunkedTileMap {
     this.oceanBackdrop
       .rect(c.x - extent, c.y - extent, extent * 2, extent * 2)
       .fill({ color: TILE_COLORS.sea });
+  }
+
+  /** Moving foam along the smoothed shoreline. */
+  tickShore(dtSec: number): void {
+    this.shore.tick(dtSec);
   }
 
   /** Advance water shimmer frames (~1.2s period). */
@@ -245,10 +260,9 @@ function groundFrame(
   seed: number,
   x: number,
   y: number,
-  waterFrame: number,
+  _waterFrame: number,
 ): string | null {
-  if (type === 'sea') return `sea_${waterFrame}`;
-  if (type === 'freshwater') return `freshwater_${waterFrame}`;
+  if (type === 'sea' || type === 'freshwater') return null;
   if (type === 'sand') return 'sand';
   // Burning / campfire / stumps sit on grass (or sand tint via elev).
   return `grass_${grassVariant(seed, x, y)}`;

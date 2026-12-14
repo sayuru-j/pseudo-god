@@ -45,7 +45,7 @@ export class StormFx {
     this.darken.visible = on;
     if (on && !this.rumbleLogged) {
       this.rumbleLogged = true;
-      gameAudio.playThunder();
+      gameAudio.playThunder(1.1, 0.22);
     }
     if (!on) this.rumbleLogged = false;
   }
@@ -78,7 +78,7 @@ export class StormFx {
 
     this.shakeLife = 0.4;
     this.shakeAmp = 10;
-    gameAudio.playThunder();
+    gameAudio.playThunder(0.35 + Math.random() * 0.55, 0.48);
   }
 
   /**

@@ -15,6 +15,7 @@ import {
 import type { Man } from './man';
 import { Minimap } from './minimap';
 import { gameAudio } from './audio';
+import { distanceToSea } from './shoreline';
 import {
   IntroSequence,
   REC_ZOOM,
@@ -214,6 +215,11 @@ async function boot(): Promise<void> {
       video.setClipsEnabled(!video.clipsEnabled);
       ui.setClipsEnabled(video.clipsEnabled);
     },
+    onVolume: (v: number) => {
+      gameAudio.setMuted(false);
+      gameAudio.setVolume(v);
+      ui.setMuted(false);
+    },
   };
 
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
@@ -365,6 +371,8 @@ async function boot(): Promise<void> {
   /** Safety cap so a single frame can't freeze the tab at extreme speeds. */
   const MAX_STEPS_PER_FRAME = 12_000;
   let minimapAcc = 0;
+  let soundAcc = 0;
+  let stepAcc = 0;
 
   const refreshTiles = (dirtyAroundMan: boolean): void => {
     if (dirtyAroundMan) {
@@ -515,6 +523,12 @@ async function boot(): Promise<void> {
       return;
     }
     void gameAudio.unlock();
+    if (e.key === 'm' || e.key === 'M') {
+      e.preventDefault();
+      const muted = gameAudio.toggleMute();
+      ui.setMuted(muted);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
       e.preventDefault();
       exportSave();
@@ -583,9 +597,48 @@ async function boot(): Promise<void> {
     doAutosave();
   });
 
+  function tickSoundscape(dtSec: number): void {
+    soundAcc += dtSec;
+    if (soundAcc >= 0.35) {
+      soundAcc = 0;
+      const p = sim.man.renderPos();
+      gameAudio.setOceanDistance(distanceToSea(sim.world, p.x, p.y));
+      const hour = ((sim.gameHours % 24) + 24) % 24;
+      const day =
+        hour >= 5 && hour < 19 ? Math.sin(((hour - 5) / 14) * Math.PI) : 0;
+      gameAudio.setBirdDay(day);
+      const fire = sim.world.nearestFire({
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+      });
+      let amt = 0;
+      if (fire) {
+        const d = Math.abs(fire.x - p.x) + Math.abs(fire.y - p.y);
+        amt = Math.max(0, 1 - d / 14);
+      }
+      gameAudio.setFireAmount(amt);
+    }
+    if (sim.man.alive && sim.man.moving) {
+      const gap = speed > 50 ? 1.15 : speed > 10 ? 0.65 : 0.42;
+      stepAcc += dtSec;
+      if (stepAcc >= gap) {
+        stepAcc = 0;
+        const p = sim.man.renderPos();
+        const tx = Math.round(p.x);
+        const ty = Math.round(p.y);
+        const tile = sim.world.inBounds(tx, ty) ? sim.world.get(tx, ty) : 'grass';
+        gameAudio.playFootstep(tile === 'sand');
+      }
+    } else {
+      stepAcc = 0;
+    }
+  }
+
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
     const dtSec = dt / 1000;
+    tileMap.tickShore(dtSec);
+    tickSoundscape(dtSec);
 
     if (intro?.active) {
       intro.resize(pixi.screen.width, pixi.screen.height);
@@ -693,12 +746,14 @@ async function boot(): Promise<void> {
     if (sim.man.isSick && !wasSick) {
       thoughts.noteSick();
       noteVideoEvent('SICK');
+      gameAudio.playUgh();
     }
     wasSick = sim.man.isSick;
     const recipeCount = sim.man.foundRecipes.size;
     if (recipeCount > recipesSeen) {
       thoughts.noteRecipe();
       noteVideoEvent('RECIPE');
+      gameAudio.playDiscovery('RECIPE');
     }
     recipesSeen = recipeCount;
 
@@ -749,6 +804,7 @@ function runGameMinute(
       thoughts.noteDiscovery('ASH');
       onDiscovery();
       onVideoEvent('ASH');
+      gameAudio.playDiscovery('ASH');
     } else if (ev.kind === 'discovery') {
       if (ev.message) {
         ui.logMessage(clock(), ev.message);
@@ -765,6 +821,7 @@ function runGameMinute(
         thoughts.noteDiscovery(label ?? ev.message ?? '?');
         onDiscovery();
         onVideoEvent(label ?? String(ev.type));
+        if (label) gameAudio.playDiscovery(label);
       }
       fogOverlay.markDirty();
     } else if (ev.kind === 'log' && ev.message) {
@@ -775,6 +832,7 @@ function runGameMinute(
         ev.message.toLowerCase().includes('fire is hot')
       ) {
         onVideoEvent('BURNED');
+        gameAudio.playYelp();
       }
     }
   }
@@ -788,6 +846,8 @@ function runGameMinute(
   );
 
   fireLayer.sync(sim.world);
+  if (sim.man.action === 'drink') gameAudio.playGulp();
+  if (sim.man.action === 'eat') gameAudio.playCrunch();
   return tilesDirty;
 }
 

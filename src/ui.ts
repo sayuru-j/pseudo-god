@@ -40,6 +40,7 @@ export interface UiCallbacks {
   onVideoToggle?: () => void;
   /** Toggle highlight clips (F10). */
   onClipsToggle?: () => void;
+  onVolume?: (volume: number) => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`) or `?god=1`. */
@@ -80,6 +81,9 @@ export class Ui {
   private recModeOn = false;
   private videoOn = false;
   private clipsOn = false;
+  private volumeInput: HTMLInputElement;
+  private volumeLabel: HTMLElement;
+  private muted = false;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
     this.tooltipEl = document.createElement('div');
@@ -135,6 +139,10 @@ export class Ui {
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <button type="button" data-rec-mode title="Clean camera + HUD for filming (R)">Rec Mode</button>
         <button type="button" data-video-rec title="Start/stop video capture (F9)">● Record</button>
+        <label class="vol" title="Master volume (M to mute)">
+          <span data-vol-label>Vol</span>
+          <input type="range" data-volume min="0" max="100" value="70" />
+        </label>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
@@ -319,6 +327,17 @@ export class Ui {
     this.vidToolbar
       .querySelector('[data-vid-exit]')!
       .addEventListener('click', () => callbacks.onRecModeToggle?.());
+
+    this.volumeInput = this.root.querySelector('[data-volume]')!;
+    this.volumeLabel = this.root.querySelector('[data-vol-label]')!;
+    this.volumeInput.addEventListener('input', () => {
+      const v = Number(this.volumeInput.value) / 100;
+      if (this.muted) {
+        this.muted = false;
+        this.syncVolumeLabel();
+      }
+      callbacks.onVolume?.(v);
+    });
     this.syncVideoButtons();
   }
 
@@ -433,6 +452,16 @@ export class Ui {
   setClipsEnabled(on: boolean): void {
     this.clipsOn = on;
     this.syncVideoButtons();
+  }
+
+  setMuted(on: boolean): void {
+    this.muted = on;
+    this.syncVolumeLabel();
+  }
+
+  private syncVolumeLabel(): void {
+    this.volumeLabel.textContent = this.muted ? 'Muted' : 'Vol';
+    this.volumeInput.classList.toggle('muted', this.muted);
   }
 
   private syncVideoButtons(): void {
