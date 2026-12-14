@@ -7,7 +7,6 @@ import type { Man } from '../man';
 import type { TileType, World } from '../world';
 import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS } from '../world';
 import { createRng } from '../worldgen';
-import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
 import { ManController } from './manController';
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
@@ -23,6 +22,15 @@ function debugCollisionEnabled(): boolean {
 function debugSightEnabled(): boolean {
   try {
     return new URLSearchParams(window.location.search).get('debugSight') === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** `?debugLoco=1` — once per second: ground speed, clip, native speed, timeScale, foot slip. */
+function debugLocoEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugLoco') === '1';
   } catch {
     return false;
   }
@@ -76,6 +84,31 @@ const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
 ];
 
 const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'run']);
+
+/**
+ * Native stance-foot ground speed (world units / second) at mixer timeScale 1.
+ *
+ * Measured from the GLB at the fitted playback scale — `fitManHeight(model, 1.65)`
+ * then `manGroup.scale` 1.3, hips XZ pinned the same way as playback (1 tile = 1 unit).
+ * Over one cycle the toe within 3.5 cm of its lowest point travels backward along
+ * local Z; native speed is that travel divided by the stance duration (the body
+ * speed that keeps the contact toe planted).
+ *   walk clip "Walking" (1.033 s) → 1.77 u/s. A constant 1.80 u/s plants best
+ *     (left-toe net slip 1.7 cm; right toe ~3 cm where the cycle wrap splits it).
+ *   run clip "Running" (0.633 s) → 5.79 u/s. A constant 5.90 u/s plants best
+ *     (net slip under 1 cm per stance).
+ * Playback uses the measured mean (1.77 / 5.79). groundSpeed is already real
+ * distance per real second, so it must not be divided by simSpeed again.
+ */
+const WALK_CLIP_NATIVE_SPEED = 1.77;
+const RUN_CLIP_NATIVE_SPEED = 5.79;
+/** 50× walk needs ~20 (0.7×50/1.77). Headroom covers cadence jitter. */
+const LOCO_TIMESCALE_MIN = 0.25;
+const LOCO_TIMESCALE_MAX = 28;
+/** Seconds. Light EMA so a noisy groundSpeed sample does not flicker the gait. */
+const LOCO_TIMESCALE_TAU = 0.12;
+/** Toe this close to the terrain (world units) counts as a stance plant. */
+const STANCE_TOE_LIFT = 0.07;
 
 const PROP_COLOR_HEX: Record<PropKind, string> = {
   stone: Palette.rock,
@@ -220,6 +253,18 @@ export class Renderer3D {
   private displayReady = false;
   /** Accumulator for once-per-second anim diagnostics while moving. */
   private animLogAcc = 0;
+  /** Smoothed locomotion mixer.timeScale (groundSpeed / clip native speed). */
+  private locoTimeScale = 1;
+  /** False until the first real step of a walk/run bout, so we snap instead of gliding in. */
+  private locoSnapped = false;
+  private readonly debugLoco = debugLocoEnabled();
+  private debugLocoAcc = 0;
+  /** World-unit drift of the last finished stance (0.02 ≈ 2 cm). */
+  private lastFootSlip = 0;
+  private slipReady = false;
+  private readonly toeBones: (THREE.Object3D | null)[] = [null, null];
+  private readonly toeWorld = [new THREE.Vector3(), new THREE.Vector3()];
+  private stancePlant: { side: number; x: number; z: number; slip: number } | null = null;
   private scareUntil = 0;
   private readonly scareAt = new THREE.Vector2();
   private simSpeed = 1;
@@ -584,6 +629,11 @@ export class Renderer3D {
     this.hasPrevFeet = false;
     this.displayReady = false;
     this.manCtrl.reset(world.seed);
+    this.locoTimeScale = 1;
+    this.locoSnapped = false;
+    this.stancePlant = null;
+    this.slipReady = false;
+    this.lastFootSlip = 0;
     this.scareUntil = 0;
     this.cam.setWorldSize(world.size);
     this.cam.setFollow(true);
@@ -631,12 +681,13 @@ export class Renderer3D {
     const locoSpeed = loco.groundSpeed;
     const manFeet = this.manCtrl.feetWorld;
 
-    this.applyManAnim(man, locoSpeed, scared, loco.arrived);
+    this.applyManAnim(man, locoSpeed, scared, loco.arrived, dt);
     this.mixer?.update(dt);
     // Pin hip translation after mixer so clips cannot lift him off the terrain.
     this.manCtrl.endFrame(dt);
     this.animateLowPoly(locoSpeed > 0.05, dt);
     this.maybeLogAnim(dt, locoSpeed);
+    this.sampleLocoDebug(dt, locoSpeed);
 
     // Velocity from continuous display (tiles/sec → world xz).
     if (this.hasPrevFeet && dt > 1e-4) {
@@ -1224,6 +1275,8 @@ export class Renderer3D {
 
     this.manGroup.add(model);
     this.manCtrl.setVisualRoot(model);
+    this.toeBones[0] = model.getObjectByName('mixamorigLeftToeBase') ?? null;
+    this.toeBones[1] = model.getObjectByName('mixamorigRightToeBase') ?? null;
     this.manOutline.rebuild();
 
     const idleSrc = clips.idle ?? null;
@@ -1282,6 +1335,9 @@ export class Renderer3D {
     this.animKey = null;
     this.clipMode = 'none';
     this.limbs = null;
+    this.toeBones[0] = null;
+    this.toeBones[1] = null;
+    this.stancePlant = null;
     this.manCtrl.setVisualRoot(null);
     for (const child of [...this.manGroup.children]) {
       child.removeFromParent();
@@ -1435,6 +1491,7 @@ export class Renderer3D {
     locoSpeed: number,
     scared: boolean,
     arrived: boolean,
+    dt: number,
   ): void {
     if (this.clipMode !== 'multi' || !this.mixer || !this.manActions.has('idle')) return;
 
@@ -1442,19 +1499,32 @@ export class Renderer3D {
     const next = this.manActions.get(key) ?? this.manActions.get('idle');
     if (!next) return;
 
-    if (key === 'die') {
-      this.mixer.timeScale = 1;
-    } else if (LOCO_KEYS.has(key)) {
-      // Sync clip rate to ground speed so feet don't slide (strip simSpeed —
-      // locoSpeed already includes it; clip is authored at 1× walk).
-      const expected = key === 'run' ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC;
-      const paced =
-        locoSpeed > 0.04
-          ? locoSpeed / Math.max(expected * Math.max(this.simSpeed, 0.05), 1e-3)
-          : 0.85;
-      this.mixer.timeScale = THREE.MathUtils.clamp(paced, 0.65, 1.5);
+    if (LOCO_KEYS.has(key)) {
+      // timeScale = real ground speed / this clip's native stance-foot speed.
+      // Run vs walk follows the active clip (run only while scared, the faster gait).
+      const native = key === 'run' ? RUN_CLIP_NATIVE_SPEED : WALK_CLIP_NATIVE_SPEED;
+      if (locoSpeed > 0.04) {
+        const target = THREE.MathUtils.clamp(
+          locoSpeed / native,
+          LOCO_TIMESCALE_MIN,
+          LOCO_TIMESCALE_MAX,
+        );
+        if (!this.locoSnapped) {
+          this.locoTimeScale = target;
+          this.locoSnapped = true;
+        } else {
+          const alpha = 1 - Math.exp(-Math.max(0, dt) / LOCO_TIMESCALE_TAU);
+          this.locoTimeScale += (target - this.locoTimeScale) * alpha;
+        }
+        this.mixer.timeScale = this.locoTimeScale;
+      } else if (!this.locoSnapped) {
+        // Held for look-ahead: don't play the stride until the body actually moves.
+        this.mixer.timeScale = 0;
+      }
     } else {
       this.mixer.timeScale = 1;
+      this.locoTimeScale = 1;
+      this.locoSnapped = false;
     }
 
     if (key === this.animKey) {
@@ -1501,6 +1571,71 @@ export class Renderer3D {
     console.info(
       `[render3d] anim moving: active=${key} clip="${clip}" weight=${weight.toFixed(2)} running=${running} timeScale=${(this.mixer?.timeScale ?? 0).toFixed(2)} loco=${locoSpeed.toFixed(2)} clips=[${keys}]`,
     );
+  }
+
+  /**
+   * `?debugLoco=1`: once per second, log ground speed, active clip, that clip's
+   * native speed, mixer timeScale, and stance-foot world drift for the latest
+   * plant (metres; 0.02 is about 2 cm).
+   */
+  private sampleLocoDebug(dt: number, locoSpeed: number): void {
+    if (!this.debugLoco) return;
+    this.trackStanceSlip(dt);
+    this.debugLocoAcc += dt;
+    if (this.debugLocoAcc < 1) return;
+    this.debugLocoAcc = 0;
+    const key = this.animKey ?? 'none';
+    const native =
+      key === 'run' ? RUN_CLIP_NATIVE_SPEED : key === 'walk' ? WALK_CLIP_NATIVE_SPEED : 0;
+    console.info(
+      `[render3d] loco debug groundSpeed=${locoSpeed.toFixed(3)} clip=${key} native=${native.toFixed(2)} timeScale=${(this.mixer?.timeScale ?? 0).toFixed(3)} footSlip=${this.slipReady ? this.lastFootSlip.toFixed(3) : 'n/a'}`,
+    );
+  }
+
+  /**
+   * Peak world-XZ drift of the planted toe from where the stance began.
+   * A frame that skips most of a plant (high sim speed × a long dt) is ignored
+   * so a missed step is not reported as metres of slip.
+   */
+  private trackStanceSlip(dt: number): void {
+    const clipStep = dt * (this.mixer?.timeScale ?? 1);
+    if (clipStep > 0.45) {
+      this.stancePlant = null;
+      return;
+    }
+    const ground = this.manGroup.position.y;
+    this.manGroup.updateMatrixWorld(true);
+    let best = -1;
+    let bestY = Infinity;
+    for (let i = 0; i < this.toeBones.length; i++) {
+      const bone = this.toeBones[i];
+      if (!bone) continue;
+      const p = this.toeWorld[i]!;
+      bone.getWorldPosition(p);
+      if (p.y - ground < STANCE_TOE_LIFT && p.y < bestY) {
+        best = i;
+        bestY = p.y;
+      }
+    }
+    if (best < 0) {
+      if (this.stancePlant) {
+        this.lastFootSlip = this.stancePlant.slip;
+        this.slipReady = true;
+      }
+      this.stancePlant = null;
+      return;
+    }
+    const p = this.toeWorld[best]!;
+    if (!this.stancePlant || this.stancePlant.side !== best) {
+      if (this.stancePlant) {
+        this.lastFootSlip = this.stancePlant.slip;
+        this.slipReady = true;
+      }
+      this.stancePlant = { side: best, x: p.x, z: p.z, slip: 0 };
+      return;
+    }
+    const drift = Math.hypot(p.x - this.stancePlant.x, p.z - this.stancePlant.z);
+    if (drift > this.stancePlant.slip) this.stancePlant.slip = drift;
   }
 
   private resolveManAnimKey(
