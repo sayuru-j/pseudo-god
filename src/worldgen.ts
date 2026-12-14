@@ -27,14 +27,13 @@ export function createRng(seed: number): () => number {
   };
 }
 
-/** Reroll helper for "New World". */
-export function randomSeed(rng: () => number = Math.random): number {
-  return (rng() * 0xffffffff) >>> 0;
-}
+/** Canonical default world seed. */
+export const DEFAULT_SEED = 69;
 
 /**
  * Procedural single-island generation from a world seed.
  * Same seed always yields the same island.
+ * All randomness comes from mulberry32 via `createRng` — never Math.random.
  */
 export function generateIsland(seed: number): GeneratedIsland {
   const size = MAP_SIZE;

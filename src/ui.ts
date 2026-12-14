@@ -1,6 +1,6 @@
 import type { ManStats } from './man';
 import type { TileType } from './world';
-import { TILE_LABELS } from './world';
+import { DEFAULT_SEED, TILE_LABELS } from './world';
 
 /** Preset buttons; god mode also allows any custom multiplier. */
 export type SpeedPreset = 1 | 2 | 4;
@@ -8,7 +8,13 @@ export type SpeedPreset = 1 | 2 | 4;
 export interface UiCallbacks {
   onPauseToggle: () => void;
   onSpeedChange: (speed: number) => void;
-  onNewWorld: () => void;
+  /** Apply a specific seed (from input / reset). */
+  onLoadSeed: (seed: number) => void;
+  /**
+   * New World: if the god seed field has a number, use it;
+   * otherwise pick a random seed (caller decides how).
+   */
+  onNewWorld: (seedFromInput: number | null) => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`). */
@@ -27,6 +33,7 @@ export class Ui {
   private pauseBtn: HTMLButtonElement;
   private speedBtns: HTMLButtonElement[] = [];
   private speedInput: HTMLInputElement | null = null;
+  private seedInput: HTMLInputElement | null = null;
   private tooltipEl: HTMLElement;
   private paused = false;
   private speed = 1;
@@ -66,7 +73,7 @@ export class Ui {
       </section>
       <section class="controls" aria-label="Simulation controls">
         <button type="button" data-pause>Pause</button>
-        <button type="button" data-new-world title="Reroll world seed">New World</button>
+        <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
@@ -74,11 +81,18 @@ export class Ui {
         </div>
         ${
           GOD_MODE
-            ? `<label class="god-speed">
-                <span>Speed</span>
-                <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
-                <span>×</span>
-              </label>`
+            ? `<div class="god-panel" aria-label="God mode">
+                <label class="god-seed">
+                  <span>Seed</span>
+                  <input type="number" data-god-seed step="1" title="World seed — Enter to load" />
+                </label>
+                <button type="button" data-reset-seed title="Load default seed ${DEFAULT_SEED}">Reset to ${DEFAULT_SEED}</button>
+                <label class="god-speed">
+                  <span>Speed</span>
+                  <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
+                  <span>×</span>
+                </label>
+              </div>`
             : ''
         }
       </section>
@@ -100,6 +114,7 @@ export class Ui {
     this.logEl = this.root.querySelector('[data-log]')!;
     this.pauseBtn = this.root.querySelector('[data-pause]')!;
     this.speedInput = this.root.querySelector('[data-god-speed]');
+    this.seedInput = this.root.querySelector('[data-god-seed]');
 
     this.setSeed(seed);
 
@@ -111,8 +126,15 @@ export class Ui {
     });
 
     this.root.querySelector('[data-new-world]')!.addEventListener('click', () => {
-      callbacks.onNewWorld();
+      callbacks.onNewWorld(this.readSeedInput());
     });
+
+    const resetBtn = this.root.querySelector('[data-reset-seed]');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        callbacks.onLoadSeed(DEFAULT_SEED);
+      });
+    }
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
       this.speedBtns.push(btn);
@@ -121,6 +143,17 @@ export class Ui {
         this.applySpeed(s, callbacks, { fromPreset: true });
       });
     });
+
+    if (this.seedInput) {
+      this.seedInput.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const s = this.readSeedInput();
+        if (s === null) return;
+        callbacks.onLoadSeed(s);
+        this.seedInput!.blur();
+      });
+    }
 
     if (this.speedInput) {
       const commit = (): void => {
@@ -140,6 +173,16 @@ export class Ui {
         }
       });
     }
+  }
+
+  /** Parsed god-panel seed, or null if empty / invalid. */
+  readSeedInput(): number | null {
+    if (!this.seedInput) return null;
+    const raw = this.seedInput.value.trim();
+    if (raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    return n >>> 0;
   }
 
   private applySpeed(
@@ -174,6 +217,7 @@ export class Ui {
 
   setSeed(seed: number): void {
     this.seedEl.textContent = String(seed);
+    if (this.seedInput) this.seedInput.value = String(seed);
   }
 
   clearLog(): void {

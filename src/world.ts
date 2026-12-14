@@ -31,7 +31,7 @@ export const VISION_RANGE = 1;
 /** Berries respawn after one in-game day. */
 export const BERRY_REGROW_HOURS = 24;
 
-export { createRng, generateIsland, randomSeed } from './worldgen';
+export { createRng, DEFAULT_SEED, generateIsland } from './worldgen';
 
 export function isBerryTile(type: TileType): boolean {
   return type === 'berry' || type === 'poisonBerry';

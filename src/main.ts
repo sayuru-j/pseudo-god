@@ -12,8 +12,8 @@ import {
 import { Man } from './man';
 import { Ui } from './ui';
 import {
+  DEFAULT_SEED,
   isBerryTile,
-  randomSeed,
   TILE_COLORS,
   TILE_LABELS,
   World,
@@ -21,7 +21,6 @@ import {
 } from './world';
 import './style.css';
 
-const DEFAULT_SEED = 42;
 /** Start just after dawn. */
 const START_GAME_HOURS = 6;
 
@@ -47,7 +46,9 @@ async function boot(): Promise<void> {
   let paused = false;
   let speed = 1;
 
-  const sim: Sim = createSim(DEFAULT_SEED);
+  const initialSeed = readSeedFromUrl() ?? DEFAULT_SEED;
+  const sim: Sim = createSim(initialSeed);
+  writeSeedToUrl(sim.seed);
 
   const pixi = new Application();
   await pixi.init({
@@ -66,6 +67,17 @@ async function boot(): Promise<void> {
   const manGfx = drawMan();
   entityLayer.addChild(manGfx);
 
+  const loadWorld = (seed: number): void => {
+    Object.assign(sim, createSim(seed >>> 0));
+    writeSeedToUrl(sim.seed);
+    ui.setSeed(sim.seed);
+    ui.clearLog();
+    recenterCamera(worldLayer, pixi, sim.world);
+    revealStart(sim, ui);
+    redrawTiles(tileLayer, sim.world);
+    updateManSprite(manGfx, sim.man);
+  };
+
   const ui = new Ui(appRoot, sim.seed, {
     onPauseToggle: () => {
       paused = !paused;
@@ -73,15 +85,12 @@ async function boot(): Promise<void> {
     onSpeedChange: (s) => {
       speed = Math.max(0, s);
     },
-    onNewWorld: () => {
-      const next = randomSeed();
-      Object.assign(sim, createSim(next));
-      ui.setSeed(sim.seed);
-      ui.clearLog();
-      recenterCamera(worldLayer, pixi, sim.world);
-      revealStart(sim, ui);
-      redrawTiles(tileLayer, sim.world);
-      updateManSprite(manGfx, sim.man);
+    onLoadSeed: (seed) => {
+      loadWorld(seed);
+    },
+    onNewWorld: (seedFromInput) => {
+      const next = seedFromInput !== null ? seedFromInput : rollRandomSeed();
+      loadWorld(next);
     },
   });
 
@@ -162,6 +171,28 @@ function createSim(seed: number): Sim {
   };
   world.advanceTime(sim.gameHours);
   return sim;
+}
+
+/** URL seed for shareable worlds — `?seed=69`. */
+function readSeedFromUrl(): number | null {
+  const raw = new URLSearchParams(window.location.search).get('seed');
+  if (raw === null || raw.trim() === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return n >>> 0;
+}
+
+function writeSeedToUrl(seed: number): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('seed', String(seed >>> 0));
+  history.replaceState(null, '', url.toString());
+}
+
+/** Random seed for New World when the input is empty (not used in worldgen). */
+function rollRandomSeed(): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0]!;
 }
 
 function revealStart(sim: Sim, ui: Ui): void {

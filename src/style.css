@@ -212,6 +212,17 @@ body {
   letter-spacing: 0.06em;
 }
 
+.god-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.god-seed,
 .god-speed {
   display: inline-flex;
   align-items: center;
@@ -220,8 +231,9 @@ body {
   color: var(--muted);
 }
 
+.god-seed input,
 .god-speed input {
-  width: 4.5rem;
+  width: 5.5rem;
   appearance: textfield;
   border: 1px solid var(--panel-border);
   background: #141a20;
@@ -232,11 +244,14 @@ body {
   font-family: var(--font-mono);
 }
 
+.god-seed input:focus,
 .god-speed input:focus {
   outline: none;
   border-color: var(--accent);
 }
 
+.god-seed input::-webkit-outer-spin-button,
+.god-seed input::-webkit-inner-spin-button,
 .god-speed input::-webkit-outer-spin-button,
 .god-speed input::-webkit-inner-spin-button {
   margin: 0;
