@@ -2,13 +2,14 @@ import * as THREE from 'three/webgpu'
 import {
   Fn,
   abs,
+  atan,
   attribute,
+  cameraPosition,
   float,
   mix,
   mod,
   modelWorldMatrix,
-  cos,
-  sin,
+  rotateUV,
   smoothstep,
   step,
   texture,
@@ -26,19 +27,19 @@ import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 
 /**
- * Ankle-to-shin grass carpet. Positions are baked once; each frame only the
- * wrap window (`sizeUniform`) and `center` move. Blade colour varies with
- * low-frequency noise (yellow-green → warm yellow). Wind sway is always on.
+ * Grass carpet baked once in world metres. Zoom only moves the camera.
+ * Each frame the field slides (`center`); blade spacing and size stay put.
  */
-const SUBDIVISIONS: Record<EnvQuality, number> = { low: 240, high: 320 }
-/** ~60% of the previous blade count so the man's feet stay visible. */
-const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 2, high: 2 }
-/** Bake extent — covers zoom-out / overview. */
-const MAX_CARPET_RADIUS = 95
-const MIN_CARPET_RADIUS = 20
-/** Thin blades, 0.15–0.3 m (ankle–shin on a ~1.75 m man). */
-const BLADE_WIDTH = 0.05
-const BLADE_HEIGHT = 0.22
+/**
+ * Fixed world grid. ~0.14 m between blades (Bruno's close view) over a
+ * carpet big enough for normal zoom. Not tied to the camera footprint.
+ */
+const SUBDIVISIONS: Record<EnvQuality, number> = { low: 220, high: 640 }
+const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 1, high: 1 }
+const CARPET_SIZE = 90
+/** Bruno blade size at `surfaceIdeal` (no zoom overflow). */
+const BLADE_WIDTH = 0.1
+const BLADE_HEIGHT = 0.6
 const BLADE_SEED_SALT = 0x6a55e5
 
 export class Grass {
@@ -50,10 +51,10 @@ export class Grass {
 
   readonly center = uniform(new THREE.Vector2())
   readonly sizeUniform = uniform(1)
-  readonly bladeWidth = uniform(BLADE_WIDTH)
-  readonly bladeHeight = uniform(BLADE_HEIGHT)
-  /** Keeps final height roughly in the 0.15–0.3 m band with noise. */
-  readonly bladeHeightRandomness = uniform(0.35)
+  readonly bladeWidth = uniform(0.1)
+  readonly bladeHeight = uniform(0.6)
+  /** Bruno Grass.js. */
+  readonly bladeHeightRandomness = uniform(0.6)
 
   readonly manPosition = uniform(new THREE.Vector3(0, -1000, 0))
   readonly manVelocity = uniform(new THREE.Vector3())
@@ -78,10 +79,10 @@ export class Grass {
 
     this.subdivisions = SUBDIVISIONS[this.quality]
     this.bladesPerCell = BLADES_PER_CELL[this.quality]
-    this.size = MAX_CARPET_RADIUS * 2
+    this.size = CARPET_SIZE
     this.count = this.subdivisions * this.subdivisions * this.bladesPerCell
     this.fragmentSize = this.size / this.subdivisions
-    this.sizeUniform.value = this.carpetSizeForView()
+    this.sizeUniform.value = CARPET_SIZE
     this.bladeWidth.value = BLADE_WIDTH
     this.bladeHeight.value = BLADE_HEIGHT
 
@@ -91,12 +92,6 @@ export class Grass {
 
     this.update()
     this.ctx.ticker.events.on('tick', this.onTick, 10)
-  }
-
-  private carpetSizeForView(): number {
-    const view = this.ctx.viewRadius
-    const half = Math.min(MAX_CARPET_RADIUS, Math.max(MIN_CARPET_RADIUS, view * 1.25))
-    return half * 2
   }
 
   private setGeometry(): void {
@@ -168,39 +163,35 @@ export class Grass {
 
     const terrainData = terrain.terrainNode(bladePosition)
     const terrainDataGrass = terrainData.g
-    const grassField = terrain.grassPaletteNode(bladePosition)
     const biome = texture(terrain.biomeTexture, bladePosition.div(terrain.worldSizeUniform))
     const trample = ctx.tracks
       ? ctx.tracks.trampleNode(bladePosition).clamp(0, 1)
       : float(0)
 
-    // Hide: low grass density, underwater, sand/rock biome, bare dirt weight.
+    // Bruno hides on low grass density. Extra: stay off sand / water / rock.
     const hidden = step(terrainDataGrass.sub(0.4), 0.1)
       .max(step(terrain.elevationNode(bladePosition), SEA_LEVEL + 0.06))
       .max(step(0.45, biome.y))
       .max(step(0.55, biome.z))
       .max(step(0.72, biome.w))
 
+    // Tip has shadow mix 0 → lighter tip; base takes the violet core/drop shadow.
     const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
 
-    // Terrain colour beneath; slightly darker base, lighter tip — never near-black.
-    const bladeColor = mix(grassField.mul(0.9), grassField.mul(1.1), tipness)
-
     this.material = new MeshDefaultMaterial(ctx, {
-      colorNode: bladeColor,
+      // Same colour as the ground under the blade (Bruno colorNode(terrainData)).
+      colorNode: terrain.groundColorNode(bladePosition),
       normalNode: vec3(0, 1, 0),
       side: THREE.DoubleSide,
       hasLightBounce: false,
-      hasDropShadows: false,
+      hasDropShadows: true,
       hasCoreShadows: true,
       shadowNode: tipnessShadowMix,
-      // Thin blades must not occlude the man X-ray outline (or own feet).
       depthWrite: false,
     })
 
     this.material.positionNode = Fn(() => {
       const position = attribute('position', 'vec2')
-      const yaw = attribute('bladeYaw', 'float')
 
       const loopPosition = position.sub(this.center).toVar()
       const halfSize = this.sizeUniform.mul(0.5)
@@ -217,10 +208,8 @@ export class Grass {
       position3.y.assign(elevation.add(0.004))
 
       const heightRand = attribute('heightRandomness', 'float')
-      // Mild low-freq scale so blades stay in ~0.15–0.3 m (not hip-deep).
-      const heightNoise = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r
-      const heightVariation = mix(float(0.92), float(1.32), heightNoise)
-      // Trample shortens blades (keeps them) instead of cutting density to dirt.
+      // Bruno: perlin * (randomness) * grass density. r+0.5 keeps the 0.5–1.5 band.
+      const heightVariation = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r.add(0.5)
       const tramp = trample
       const height = this.bladeHeight
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
@@ -235,10 +224,13 @@ export class Grass {
         .mul(mix(1.05, 0.35, tipness))
       const localY = shapeAt(shapeIndex.add(1)).mul(height)
 
-      const c = cos(yaw)
-      const s = sin(yaw)
-      const offset = vec3(localX.mul(c), localY, localX.mul(s))
-      const vertexPosition = position3.add(offset).toVar()
+      // Bruno: one sheet facing the camera, so blades stay thin instead of fat wedges.
+      const vertexPosition = position3.add(vec3(localX, localY, float(0))).toVar()
+      const angleToCamera = atan(
+        worldPosition.z.sub(cameraPosition.z),
+        worldPosition.x.sub(cameraPosition.x),
+      ).add(float(-Math.PI * 0.5))
+      vertexPosition.xz.assign(rotateUV(vertexPosition.xz, angleToCamera, worldPosition.xz))
 
       // Wind sway (stronger at tip); eased on trampled path.
       const phase = heightRand.mul(6.283)
@@ -282,10 +274,10 @@ export class Grass {
   private rebuildGeometry(): void {
     this.subdivisions = SUBDIVISIONS[this.quality]
     this.bladesPerCell = BLADES_PER_CELL[this.quality]
-    this.size = MAX_CARPET_RADIUS * 2
+    this.size = CARPET_SIZE
     this.count = this.subdivisions * this.subdivisions * this.bladesPerCell
     this.fragmentSize = this.size / this.subdivisions
-    this.sizeUniform.value = this.carpetSizeForView()
+    this.sizeUniform.value = CARPET_SIZE
     this.bladeWidth.value = BLADE_WIDTH
     this.bladeHeight.value = BLADE_HEIGHT
 
@@ -310,7 +302,7 @@ export class Grass {
     const area = this.ctx.optimalArea
     if (area) this.center.value.set(area.position.x, area.position.z)
     else this.center.value.copy(this.ctx.focusXZ)
-    this.sizeUniform.value = this.carpetSizeForView()
+    this.sizeUniform.value = this.size
     this.manPosition.value.copy(this.ctx.manWorld)
     this.manVelocity.value.copy(this.ctx.manVelocity)
   }

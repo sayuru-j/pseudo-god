@@ -4,10 +4,8 @@ import { Palette } from '../palette'
 import type { EnvContext } from './context'
 
 /**
- * Depth fog + day-cycle colours. Sky is a horizontal band so the preset
- * gradient stays uniform. Near/far use day ratios on the frustum amplitude,
- * then push further out with camera distance so a larger island only gets a
- * light far-edge tint (not a cyan wall at midday).
+ * Depth fog + day-cycle colours. Near/far match Bruno Fog.js:
+ * frustum distance + day-cycle near/far ratios. No extra density.
  */
 export class EnvFog {
   readonly colorA = uniform(new THREE.Color(Palette.fog))
@@ -25,7 +23,6 @@ export class EnvFog {
   enabled = true
 
   private readonly ctx: EnvContext
-  private readonly focus = new THREE.Vector3()
   private readonly onTick = (): void => this.update()
 
   constructor(ctx: EnvContext) {
@@ -62,27 +59,18 @@ export class EnvFog {
       this.farRatio = cycles.fogFarRatio
     }
 
-    this.focus.set(this.ctx.focusXZ.x, 0, this.ctx.focusXZ.y)
-    const camDist = this.ctx.camera.position.distanceTo(this.focus)
-
     const area = this.ctx.optimalArea
     if (area && area.nearDistance != null && area.farDistance != null) {
-      const amplitude = Math.max(1, area.farDistance - area.nearDistance)
-      // Source Fog.js ratios on the frustum, then bias toward the far half so
-      // midday cyan/lavender is a horizon haze only.
-      let near = area.nearDistance + this.nearRatio * amplitude
-      let far = area.nearDistance + this.farRatio * amplitude
-      const farBias = Math.max(camDist * 0.72, area.nearDistance + amplitude * 0.6)
-      near = Math.max(near, farBias)
-      far = Math.max(far, near + Math.max(amplitude * 0.4, camDist * 0.35))
-      this.near.value = near
-      this.far.value = far
+      // Bruno Fog.js: near/far = frustum + day-cycle ratios. No extra bias.
+      const amplitude = area.farDistance - area.nearDistance
+      this.near.value = area.nearDistance + this.nearRatio * amplitude
+      this.far.value = area.nearDistance + this.farRatio * amplitude
       return
     }
 
     const radius = this.ctx.viewRadius
-    this.near.value = camDist + radius * Math.max(0.55, this.nearRatio)
-    this.far.value = camDist + radius * Math.max(1.15, this.farRatio)
+    this.near.value = radius * this.nearRatio
+    this.far.value = radius * this.farRatio
   }
 
   dispose(): void {

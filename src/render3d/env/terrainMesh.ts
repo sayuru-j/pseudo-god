@@ -1,7 +1,15 @@
 import * as THREE from 'three/webgpu'
-import { positionWorld } from 'three/tsl'
+import { normalWorld, positionWorld, vec3 } from 'three/tsl'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
+
+function debugLightOn(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugLight') === '1'
+  } catch {
+    return false
+  }
+}
 
 /**
  * The island ground: ONE smooth heightfield mesh (no tile boxes, no walls).
@@ -16,10 +24,21 @@ export class TerrainMesh {
 
   constructor(ctx: EnvContext) {
     this.ctx = ctx
+    const debug = debugLightOn()
+    if (debug) {
+      console.info('[render3d] ?debugLight=1: terrain shows core-shadow mix (white = full shadow)')
+    }
+    const light = ctx.lighting
+    const shadowViz = vec3(
+      normalWorld
+        .dot(light.directionUniform)
+        .smoothstep(light.coreShadowEdgeHigh, light.coreShadowEdgeLow),
+    )
     this.material = new MeshDefaultMaterial(ctx, {
-      colorNode: ctx.terrain.groundColorNode(positionWorld.xz),
-      // Mesh normals (from heightfield) so slopes catch the sun / violet core shadow.
-      hasLightBounce: false,
+      colorNode: debug ? shadowViz : ctx.terrain.groundColorNode(positionWorld.xz),
+      // Bruno MeshDefaultMaterial defaults: sun × intensity, core shadow
+      // (normal · light), cast shadow, bounce, fog.
+      hasLightBounce: !debug,
       hasCoreShadows: true,
       hasDropShadows: true,
     })

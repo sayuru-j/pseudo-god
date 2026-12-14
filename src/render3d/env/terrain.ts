@@ -20,9 +20,12 @@ export const TERRAIN_RES = 4
 /** World y of the water plane (sea and freshwater share it). */
 export const SEA_LEVEL = 0.02
 
-/** Elevation of a sea / freshwater tile centre (the seabed / pond dip). */
-const SEA_BED = -0.2
-const POND_BED = -0.12
+/** Shallow shelf just off the beach (metres below sea level). */
+const SEA_SHELF = 0.12
+/** Open-sea bed depth (metres below sea level) — hits full deep colour. */
+const SEA_DEEP = 1.55
+/** Pond centre depth (metres below sea level). */
+const POND_DEEP = 1.1
 
 /** Metres of water column that map to full deep colour (matches WaterSurface). */
 const DEEP_METRES = 1.5
@@ -38,10 +41,42 @@ const DIRT_HEX = Palette.ground
 const SAND_HEX = Palette.sand
 const ROCK_HEX = Palette.rock
 
+/**
+ * Chebyshev distance in tiles to the nearest land cell (0 on land / shore).
+ * Caps at 8 so deep colour settles a short way offshore.
+ */
+function distToLand(world: World, x: number, y: number): number {
+  let best = 8
+  for (let r = 0; r <= 8; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue
+        const nx = x + dx
+        const ny = y + dy
+        if (!world.inBounds(nx, ny)) continue
+        const t = world.get(nx, ny)
+        if (t !== 'sea' && t !== 'freshwater') return r
+      }
+    }
+  }
+  return best
+}
+
 /** Land tile top (before smoothing). Sea / freshwater become the seabed / pond dip. */
 function tileElevation(world: World, x: number, y: number, type: TileType): number {
-  if (type === 'sea') return SEA_BED
-  if (type === 'freshwater') return POND_BED
+  if (type === 'sea') {
+    // Smooth 0…1.5 m ramp: shelf at the beach → full deep a few tiles out.
+    const d = distToLand(world, x, y)
+    const t = Math.min(1, d / 5)
+    const smooth = t * t * (3 - 2 * t)
+    return SEA_LEVEL - (SEA_SHELF + (SEA_DEEP - SEA_SHELF) * smooth)
+  }
+  if (type === 'freshwater') {
+    const d = distToLand(world, x, y)
+    const t = Math.min(1, d / 3)
+    const smooth = t * t * (3 - 2 * t)
+    return SEA_LEVEL - (SEA_SHELF + (POND_DEEP - SEA_SHELF) * smooth)
+  }
   const span = Math.max(1e-4, world.landHMax - world.landHMin)
   const t = (world.heightAt(x, y) - world.landHMin) / span
   const clamped = t < 0 ? 0 : t > 1 ? 1 : t
@@ -316,25 +351,14 @@ export class IslandTerrain {
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
 
     const grassBase = uniform(color(GRASS_HEX))
-    const grassVariation = uniform(color(Palette.grassVariation))
-    const grassDry = uniform(color(Palette.grassDry))
-    this.grassPaletteNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
-      const perlin = this.ctx.noises.perlin
-      const large = texture(perlin, position.mul(0.035)).r
-      const small = texture(perlin, position.mul(0.11).add(vec2(0.37, 0.71))).r
-      const patches = texture(perlin, position.mul(0.022).add(vec2(0.62, 0.13))).r
-      // Soft variation around #b8b62e — no near-black / mud blotches.
-      const variation = smoothstep(0.3, 0.7, large.mul(0.75).add(small.mul(0.25)))
-      const tinted = mix(grassBase, grassVariation, variation.mul(0.35))
-      // Larger, softer dry patches at ~30% of the old strength.
-      const patch = smoothstep(0.72, 0.9, patches)
-      return mix(tinted, grassDry, patch.mul(0.22))
+    this.grassPaletteNode = Fn(([_position]: [THREE.Node<'vec2'>]) => {
+      // Bruno grass is flat #b8b62e — no extra saturation / brightness mix.
+      return grassBase
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
 
     const dirt = uniform(color(DIRT_HEX))
     const dirtWarm = uniform(color(Palette.groundWarm))
     const sand = uniform(color(SAND_HEX))
-    const sandWet = uniform(color(Palette.sandWet))
     const rock = uniform(color(ROCK_HEX))
     const rockShaded = uniform(color(Palette.rockShaded))
     const grassSolid = uniform(color(GRASS_HEX))
@@ -363,8 +387,8 @@ export class IslandTerrain {
       const sum = grassW.add(sandW).add(rockW).add(dirtW)
       // Grass gaps use the blade family (#b8b62e…), not dark dirt.
       const grass = this.grassPaletteNode(position)
-      const wet = smoothstep(0.15, 0.55, data.b)
-      const sandCol = mix(sand, sandWet, wet)
+      // Plain #ebd1a3 sand — no sandWet (#eec3af) pink mix (that was the halo).
+      const sandCol = sand
       const dirtCol = mix(
         dirt,
         dirtWarm,
@@ -384,20 +408,16 @@ export class IslandTerrain {
       const meadow = grassW.max(smoothstep(0.15, 0.55, data.g)).clamp(0, 1)
       let land = mix(blended, grass, meadow.max(0.7)).toVar()
 
-      // Height-based beach: sea..+0.25 m = sand #ebd1a3 → orange #ffa94e → grass over ~0.5 m.
-      // Keep the band narrow so it does not read as a glowing orange halo.
-      const sandBand = float(1).sub(smoothstep(0.12, 0.26, aboveSea.add(dither)))
-      const dirtBand = smoothstep(0.18, 0.28, aboveSea.add(dither)).mul(
-        float(1).sub(smoothstep(0.38, 0.55, aboveSea.add(dither))),
+      // Shore band: plain sand #ebd1a3. Lighting is MeshDefault sun × intensity.
+      const shore = float(1).sub(smoothstep(0.04, 0.52, aboveSea.add(dither)))
+      const sandAmt = shore.mul(float(1).sub(rockW))
+      land.assign(mix(land, sand, sandAmt))
+      land.assign(
+        mix(land, grassSolid, smoothstep(0.32, 0.58, aboveSea.add(dither)).mul(sandAmt).mul(0.45)),
       )
-      const beach = sandBand.max(dirtBand).mul(float(1).sub(meadow.mul(0.85)))
-      const beachCol = mix(sand, dirt, smoothstep(0.1, 0.28, aboveSea.add(dither)))
-      const beachToGrass = mix(beachCol, grassSolid, smoothstep(0.28, 0.55, aboveSea.add(dither)))
-      land.assign(mix(land, beachToGrass, beach.mul(float(1).sub(rockW))))
 
-      // Underwater / pond bed: wet sand only below the waterline.
       const under = float(1).sub(smoothstep(-0.04, 0.0, aboveSea))
-      land.assign(mix(land, sandWet, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
+      land.assign(mix(land, sand, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
 
       return land
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
@@ -414,6 +434,9 @@ export class IslandTerrain {
     this.writeTextures(true)
     if (import.meta.env.DEV) {
       console.info('[render3d] terrain grass colour', GRASS_HEX, '(Palette.grassMain)')
+      console.info(
+        '[render3d] shore halo source: IslandTerrain.groundColorNode sand band only (#ebd1a3, no emissive mesh)',
+      )
     }
   }
 
@@ -652,18 +675,18 @@ export class IslandTerrain {
         const landness = Math.min(1, Math.max(0, sampleBicubic(softMask, sx, sz)))
         const landH = sampleBicubic(softElev, sx, sz)
         const edge = landness * landness * (3 - 2 * landness)
-        // Bed from sampled elevation when already underwater, else sea bed.
-        const bed = landH < SEA_LEVEL ? landH : SEA_BED
+        // Bed from sampled elevation when already underwater, else deep shelf.
+        const bed = landH < SEA_LEVEL ? landH : SEA_LEVEL - SEA_DEEP
         const landTop = Math.max(landH, SEA_LEVEL + 0.04)
         const h = bed + (landTop - bed) * edge
-        raw[gz * grid + gx] = Number.isFinite(h) ? h : SEA_BED
+        raw[gz * grid + gx] = Number.isFinite(h) ? h : SEA_LEVEL - SEA_DEEP
       }
     }
 
     const heights = this.heights
     heights.set(gaussianBlur(raw, grid, 2))
     for (let i = 0; i < heights.length; i++) {
-      if (!Number.isFinite(heights[i]!)) heights[i] = SEA_LEVEL
+      if (!Number.isFinite(heights[i]!)) heights[i] = SEA_LEVEL - SEA_DEEP
     }
 
     // Cap slope ≈ 25° so banks never read as vertical purple-shadow walls.
@@ -700,8 +723,9 @@ export class IslandTerrain {
         const h = heights[i]!
         if (type === 'sea' || type === 'freshwater') {
           if (h >= SEA_LEVEL - 0.01) {
-            const bed = type === 'freshwater' ? POND_BED : SEA_BED
-            heights[i] = Math.min(h, (SEA_LEVEL + bed) * 0.5)
+            const bed =
+              type === 'freshwater' ? SEA_LEVEL - POND_DEEP * 0.45 : SEA_LEVEL - SEA_SHELF
+            heights[i] = Math.min(h, bed)
           }
         } else if (h < SEA_LEVEL + 0.03) {
           heights[i] = SEA_LEVEL + 0.04

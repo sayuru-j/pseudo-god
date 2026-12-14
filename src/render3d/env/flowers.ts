@@ -17,8 +17,8 @@ export interface FlowerSite {
   z: number
 }
 
-/** Fraction of grass-clump tiles that get a flower cluster (~80% fewer than before). */
-const CLUSTER_CHANCE = 0.018
+/** Low density — these caps were the pink/mauve clouds and purple specks. */
+const CLUSTER_CHANCE = 0.004
 
 /**
  * Port of folio Flowers.js. Each flower is a small cap of 8 tiny double-sided
@@ -85,6 +85,9 @@ export class Flowers {
     const material = new MeshDefaultMaterial(ctx, {
       side: THREE.DoubleSide,
       colorNode: this.baseColor,
+      // Core shadow × #6d3fff was turning these caps into mauve specks.
+      hasCoreShadows: false,
+      hasLightBounce: false,
     })
 
     // Received shadow position
@@ -140,7 +143,7 @@ export class Flowers {
             site.y + 0.04,
             site.z + lx * sin + lz * cos + (rng() - 0.5) * 0.1,
           )
-          object.scale.setScalar(0.32 + rng() * 0.28)
+          object.scale.setScalar(0.12 + rng() * 0.08)
           object.updateMatrix()
           matrices.push(object.matrix.clone())
         }
@@ -152,13 +155,18 @@ export class Flowers {
             site.y + 0.04,
             site.z + (rng() - 0.5) * 0.55,
           )
-          object.scale.setScalar(0.32 + rng() * 0.28)
+          object.scale.setScalar(0.12 + rng() * 0.08)
           object.updateMatrix()
           matrices.push(object.matrix.clone())
         }
       }
     }
 
+    if (import.meta.env.DEV) {
+      console.info(
+        `[render3d] pink/mauve blobs: Flowers instanced caps (Palette.flowerPink #ed719f + core shadow #6d3fff), not rocks or a ground decal — ${matrices.length} small flowers`,
+      )
+    }
     if (!matrices.length) return
 
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, matrices.length)

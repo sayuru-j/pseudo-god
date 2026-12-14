@@ -4,7 +4,8 @@ import type { OptimalArea } from './env/context'
 
 const FOV = 25
 const NEAR = 0.1
-const FAR = 500
+/** Covers a 4× map water sheet in the isometric frustum. */
+const FAR = 2500
 /** Closest / farthest orbit radius (wheel zoom). */
 const RADIUS_MIN = 6
 const RADIUS_MAX = 100

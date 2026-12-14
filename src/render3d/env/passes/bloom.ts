@@ -4,6 +4,7 @@ import type BloomNode from 'three/addons/tsl/display/BloomNode.js'
 import type { EnvQuality } from '../context'
 
 /** Folio Rendering.js bloom defaults. */
+/** Folio Rendering.js bloom threshold. */
 export const BLOOM_THRESHOLD = 1
 export const BLOOM_STRENGTH = 0.25
 export const BLOOM_SMOOTH_WIDTH = 1

@@ -1,133 +1,132 @@
 import * as THREE from 'three/webgpu'
 import {
   Fn,
-  abs,
+  If,
   float,
-  fract,
+  max,
   mix,
   positionWorld,
+  select,
   smoothstep,
   texture,
   uniform,
+  vec3,
+  vec4,
 } from 'three/tsl'
 import { Palette } from '../palette'
 import type { EnvContext } from './context'
-import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import type { Water } from './water'
 
-/** Metres of water column that map to full deep colour. */
-const DEEP_METRES = 1.5
-/** Shallow band stays turquoise and lets the sand show through. */
-const SHALLOW_METRES = 0.15
+/** Shallow #5bc2b9 only in the first 0.3 m; deeper is #13375f. */
+const SHALLOW_METRES = 0.3
 
-/** NDC corners used to measure the ground footprint of the camera frustum. */
-const FRUSTUM_CORNERS = [
-  new THREE.Vector2(-1, -1),
-  new THREE.Vector2(1, -1),
-  new THREE.Vector2(-1, 1),
-  new THREE.Vector2(1, 1),
-] as const
+/** Base mesh; scaled to 4× the map in `fitToView`. */
+const WATER_SHEET = 1
+
+/** `?debugWater=1` — greyscale depth to prove the shader reads the heightfield. */
+function debugWaterEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugWater') === '1'
+  } catch {
+    return false
+  }
+}
 
 /**
- * Infinite sea plane: scaled to the camera ground footprint, xz snapped each
- * tick. Colour from depth (sea level − terrain height): shallow #5bc2b9 with
- * sand showing through, fading to deep #13375f at 1.5 m+. Thin foam only at
- * the waterline. Sea and inland ponds share this material.
+ * Sea / pond plane. Colour from depth (sea level − smoothed terrain height):
+ * shallow #5bc2b9 → deep #13375f over 0…1.5 m. Unlit (MeshBasic) so lighting
+ * cannot flatten the ramp into one tone. No foam rings. Fixed 2000×2000 sheet
+ * centred on the island; outside the heightfield the bed is forced deep.
  */
 export class WaterSurface {
   readonly geometry: THREE.PlaneGeometry
-  readonly material: MeshDefaultMaterial
+  readonly material: THREE.MeshBasicNodeMaterial
   readonly mesh: THREE.Mesh
 
   readonly time = uniform(0)
-  readonly manPosition = uniform(new THREE.Vector3(0, 100, 0))
-  readonly foamColor = uniform(new THREE.Color(Palette.foam))
   readonly seaShallow = uniform(new THREE.Color(Palette.seaShallow))
   readonly seaDeep = uniform(new THREE.Color(Palette.seaDeep))
 
   private readonly ctx: EnvContext
   private readonly surfaceY: number
-  private readonly seaPlane: THREE.Plane
-  private readonly raycaster = new THREE.Raycaster()
-  private readonly hit = new THREE.Vector3()
-  private readonly center = new THREE.Vector2()
+  private readonly debug = debugWaterEnabled()
+  private mapSize = 1
   private readonly onTick = (): void => this.update()
 
   constructor(ctx: EnvContext, water: Water) {
     this.ctx = ctx
     this.surfaceY = water.surfaceElevation
-    // THREE.Plane: normal·point + constant = 0 → y = surfaceY ⇒ constant = -surfaceY
-    this.seaPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.surfaceY)
 
-    this.geometry = new THREE.PlaneGeometry(1, 1, 1, 1)
+    this.geometry = new THREE.PlaneGeometry(WATER_SHEET, WATER_SHEET, 1, 1)
     this.geometry.rotateX(-Math.PI * 0.5)
 
     const terrain = ctx.terrain
     const perlin = ctx.noises.perlin
     const wind = ctx.wind
+    const fog = ctx.fog
+    const mapSizeU = terrain.worldSizeUniform
+    const deepBed = float(1.5)
 
-    // Shared depth for colour + alpha (same continuous heightfield as the mesh).
-    const localDepthNode = Fn(() => {
-      const elev = terrain.elevationNode(positionWorld.xz)
-      return water.surfaceElevationUniform.sub(elev)
-    })()
+    if (this.debug) {
+      console.info('[render3d] water debug (?debugWater=1): greyscale depth 0…0.3 m')
+    }
 
-    const colorNode = Fn(() => {
-      const xz = positionWorld.xz
-      const localDepth = localDepthNode
-      localDepth.lessThan(0.004).discard()
-
-      // 0..1 depth mix: turquoise through ~0.15 m, deep navy by 1.5 m.
-      const depth01 = localDepth.div(DEEP_METRES).clamp(0, 1)
-      const depthMix = smoothstep(SHALLOW_METRES / DEEP_METRES, 0.85, depth01)
-      const rgb = mix(this.seaShallow, this.seaDeep, depthMix).toVar()
-
-      // Large soft ripples only — no white glint blobs on open water.
-      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.4))
-      const deepRipple = texture(perlin, xz.mul(0.022).add(scrollSlow)).r
-      rgb.addAssign(deepRipple.sub(0.5).mul(0.028).mul(depthMix.add(0.25)))
-
-      // Thin soft foam line where depth ≈ 0 (shore / pond edge only).
-      const depthNoise = texture(perlin, xz.mul(0.05)).r.sub(0.5)
-      const edge = localDepth.add(depthNoise.mul(0.04))
-      const foamBand = smoothstep(0.07, 0.012, edge)
-      const phase = fract(this.time.mul(0.1).add(depthNoise.mul(0.5)))
-      const pulseCentre = phase.mul(0.12).add(0.04)
-      const pulse = smoothstep(0.025, 0.0, abs(edge.sub(pulseCentre)))
-        .mul(float(1).sub(phase))
-        .mul(0.55)
-      const foam = foamBand.add(pulse).clamp(0, 1)
-      rgb.assign(mix(rgb, this.foamColor, foam.mul(0.85)))
-
-      // Stay ≤ 1 so bloom ignores the sheet.
-      return rgb
-    })()
-
-    const alphaNode = Fn(() => {
-      const localDepth = localDepthNode
-      const depth01 = localDepth.div(DEEP_METRES).clamp(0, 1)
-      const depthMix = smoothstep(SHALLOW_METRES / DEEP_METRES, 0.85, depth01)
-      // Shallow alpha lets sand show through; deep stays mostly opaque.
-      return mix(float(0.55), float(0.92), depthMix)
-    })()
-
-    this.material = new MeshDefaultMaterial(ctx, {
-      colorNode,
-      alphaNode,
+    this.material = new THREE.MeshBasicNodeMaterial({
       transparent: true,
-      hasCoreShadows: false,
-      hasDropShadows: false,
-      hasLightBounce: false,
-      hasFog: true,
       depthWrite: false,
       depthTest: true,
-      alphaTest: 0.02,
+      fog: false,
+      side: THREE.FrontSide,
     })
+    this.material.toneMapped = false
+    this.material.opacity = 1
+
+    this.material.outputNode = Fn(() => {
+      const xz = positionWorld.xz
+      // Metres past the map AABB (0 inside). A hard inMap bool made the ocean
+      // stop as a rectangle against the sky — that was the "map edge" slab.
+      const outX = max(float(0).sub(xz.x), xz.x.sub(mapSizeU)).max(0)
+      const outZ = max(float(0).sub(xz.y), xz.y.sub(mapSizeU)).max(0)
+      const outside = max(outX, outZ)
+      const inMap = outside.lessThan(0.001)
+      const elev = terrain.elevationNode(xz)
+      const elevSafe = select(inMap, elev, water.surfaceElevationUniform.sub(deepBed))
+      const localDepth = water.surfaceElevationUniform.sub(elevSafe)
+      If(inMap, () => {
+        localDepth.lessThan(0.003).discard()
+      })
+
+      // 0 at the waterline → 1 by 0.3 m. Blend to full deep before the map
+      // border so the 4× sheet has no rectangular seam.
+      const edgeDist = xz.x.min(mapSizeU.sub(xz.x)).min(xz.y.min(mapSizeU.sub(xz.y)))
+      const toDeep = smoothstep(float(24), float(4), edgeDist)
+      const depth01 = select(
+        inMap,
+        mix(localDepth.div(SHALLOW_METRES).clamp(0, 1), float(1), toDeep),
+        float(1),
+      )
+
+      if (this.debug) {
+        return vec4(vec3(depth01), float(1))
+      }
+
+      const rgb = mix(this.seaShallow, this.seaDeep, depth01).toVar()
+
+      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.35))
+      const deepRipple = texture(perlin, xz.mul(0.02).add(scrollSlow)).r
+      rgb.addAssign(deepRipple.sub(0.5).mul(0.015).mul(depth01.add(0.2)))
+
+      // Same fog factor as MeshDefaultMaterial — sea is not foggier than land.
+      if (fog) rgb.assign(mix(rgb, fog.color, fog.strength))
+
+      // Opaque so the violet slope shadow under the sheet doesn't read as a milky rim.
+      return vec4(rgb.min(vec3(1)), float(1))
+    })()
 
     this.mesh = new THREE.Mesh(this.geometry, this.material)
     this.mesh.name = 'env-water'
     this.mesh.castShadow = false
-    this.mesh.receiveShadow = true
+    this.mesh.receiveShadow = false
     this.mesh.frustumCulled = false
     this.mesh.position.y = this.surfaceY
     this.mesh.renderOrder = 1
@@ -137,53 +136,20 @@ export class WaterSurface {
     ctx.ticker.events.on('tick', this.onTick, 10)
   }
 
-  /**
-   * Cover the camera frustum on the sea plane (folio `optimalArea.radius * 2`).
-   * Falls back to `viewRadius` if a corner ray misses.
-   */
+  /** Sheet is 4× the map, centred, same deep-sea colour past the coast. */
   fitToView(): void {
-    const cam = this.ctx.camera
-    let sumX = 0
-    let sumZ = 0
-    let hits = 0
-    let maxR = this.ctx.viewRadius
-
-    for (const ndc of FRUSTUM_CORNERS) {
-      this.raycaster.setFromCamera(ndc, cam)
-      if (!this.raycaster.ray.intersectPlane(this.seaPlane, this.hit)) continue
-      sumX += this.hit.x
-      sumZ += this.hit.z
-      hits++
-    }
-
-    if (hits > 0) {
-      this.center.set(sumX / hits, sumZ / hits)
-      for (const ndc of FRUSTUM_CORNERS) {
-        this.raycaster.setFromCamera(ndc, cam)
-        if (!this.raycaster.ray.intersectPlane(this.seaPlane, this.hit)) continue
-        const dx = this.hit.x - this.center.x
-        const dz = this.hit.z - this.center.y
-        maxR = Math.max(maxR, Math.hypot(dx, dz))
-      }
-    } else {
-      this.center.copy(this.ctx.focusXZ)
-    }
-
-    // Small margin so fog can soften the sheet edge instead of a hard cut.
-    this.mesh.scale.setScalar(maxR * 1.08 * 2)
-    this.mesh.position.set(this.center.x, this.surfaceY, this.center.y)
+    const side = Math.max(1, this.mapSize) * 4
+    this.mesh.scale.set(side, 1, side)
+    this.mesh.position.set(this.mapSize * 0.5, this.surfaceY, this.mapSize * 0.5)
   }
 
-  /** Kept for Environment.setWorld; size no longer drives the plane. */
-  setWorld(_size: number): void {
+  setWorld(size: number): void {
+    this.mapSize = Math.max(1, size)
     this.fitToView()
   }
 
   update(): void {
     this.time.value += this.ctx.ticker.deltaScaled
-    this.manPosition.value.copy(this.ctx.manWorld)
-
-    // Re-measure every tick: zoom / aspect / focus all move the footprint.
     this.fitToView()
   }
 

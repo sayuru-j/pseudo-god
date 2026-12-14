@@ -72,6 +72,9 @@ const ROCK_MAX_WIDTH = 1.6;
 /** Sink props into the ground (metres). */
 const PROP_SINK_MIN = 0.03;
 const PROP_SINK_MAX = 0.05;
+/** Flat stepping-stone discs sit shallower so they read as path pavers. */
+const FLAT_ROCK_SINK_MIN = 0.01;
+const FLAT_ROCK_SINK_MAX = 0.02;
 /** Max terrain-align tilt (radians ≈ 15°). */
 const PROP_MAX_TILT = (15 * Math.PI) / 180;
 
@@ -89,6 +92,7 @@ const PROP_HEIGHT: Record<PropKind, number> = {
 function createRockGeometry(variant: number): THREE.BufferGeometry {
   const rng = createRng((ROCK_GEO_SEED ^ Math.imul(variant + 1, 0x9e3779b1)) >>> 0);
   const flat = variant % 3 === 0;
+  // Named so rebuildStoneProps can treat discs as stepping stones.
   const detail = flat ? 1 : 0;
   const radius = flat ? 0.42 + rng() * 0.18 : 0.28 + rng() * 0.14;
   const base = new THREE.IcosahedronGeometry(radius, detail);
@@ -123,6 +127,7 @@ function createRockGeometry(variant: number): THREE.BufferGeometry {
     const b2 = geo.boundingBox!;
     geo.translate(0, -b2.min.y, 0);
   }
+  if (flat) geo.name = 'rock-flat';
   return geo;
 }
 
@@ -202,6 +207,7 @@ export class Renderer3D {
   private simSpeed = 1;
 
   private readonly manFeet = new THREE.Vector3();
+  private readonly _dofFocus = new THREE.Vector3();
   private readonly prevFeet = new THREE.Vector3();
   private readonly manVel = new THREE.Vector3();
   private readonly rawVel = new THREE.Vector3();
@@ -345,6 +351,56 @@ export class Renderer3D {
   /** Stop tracking the man (e.g. after a pan). */
   breakFollow(): void {
     this.cam.breakFollow();
+  }
+
+  /** Free-look focus for acceptance / debug shots (tile-space xz). */
+  focusAt(x: number, z: number): void {
+    this.cam.setFollow(false);
+    const y = this.env.sampleSurfaceY(x, z);
+    this.cam.focus.set(x, y, z);
+  }
+
+  /**
+   * Sample points for coast acceptance: outer shore, inland pond centre, map-edge water.
+   */
+  findCoastViews(): { shore: { x: number; z: number }; pond: { x: number; z: number }; edge: { x: number; z: number } } | null {
+    const world = this.world;
+    if (!world) return null;
+    const size = world.size;
+    let shore: { x: number; z: number } | null = null;
+    let pond: { x: number; z: number } | null = null;
+    let pondScore = -1;
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const t = world.get(x, y);
+        if (t !== 'sea' && t !== 'freshwater') continue;
+        let landN = 0;
+        let waterN = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const n = world.get(x + dx, y + dy);
+            if (n === 'sea' || n === 'freshwater') waterN++;
+            else landN++;
+          }
+        }
+        const pt = { x: x + 0.5, z: y + 0.5 };
+        if (t === 'sea' && landN > 0 && !shore) shore = pt;
+        if (t === 'freshwater') {
+          // Prefer pond interiors (lots of water neighbours) over the rim.
+          const score = waterN;
+          if (score > pondScore) {
+            pondScore = score;
+            pond = pt;
+          }
+        }
+      }
+    }
+    // Just past the north coast so the shot frames island + water→fog (not empty sky).
+    const edge = { x: size * 0.5, z: -6 };
+    if (!shore) shore = { x: size * 0.5, z: 4 };
+    if (!pond) pond = shore;
+    return { shore, pond, edge };
   }
 
   /** While targeting a god strike, disable drag-pan so clicks pick trees. */
@@ -555,6 +611,9 @@ export class Renderer3D {
     this.updateViewRadius();
     // Overview tweens cam.dofStrength; keep the post pass in sync.
     this.env.setDofStrength(this.cam.dofStrength);
+    this._dofFocus.copy(this.cam.focus);
+    this._dofFocus.project(this.cam.camera);
+    this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
 
     this.env.sync(this.manFeet, this.manVel, this.cam.focus, dt, tilesDirty, extras);
 
@@ -731,15 +790,11 @@ export class Renderer3D {
   }
 
   /**
-   * Stones: #c8c2c1 base, #7c7691 only in the shaded mix — no ground bounce
-   * (that was turning rocks lavender against the meadow).
+   * Stones: #c8c2c1 with Bruno core + cast shadow so they aren't flat discs.
    */
   private makeRockMaterial(map?: THREE.Texture | null): MeshDefaultMaterial {
     const rock = color(Palette.rock);
-    const rockShade = color(Palette.rockDark);
-    const colorNode = map
-      ? mix(texture(map, uv()).rgb, rockShade, 0.18)
-      : mix(rock, rockShade, 0.22);
+    const colorNode = map ? mix(texture(map, uv()).rgb, rock, 0.85) : rock;
     return new MeshDefaultMaterial(this.env.ctx, {
       colorNode,
       hasLightBounce: false,
@@ -780,7 +835,10 @@ export class Renderer3D {
     return out;
   }
 
-  /** Place a prop: sink 3–5 cm, align to terrain (±15°), random yaw, ±15% scale. */
+  /**
+   * Place a prop: sink into the ground, align to terrain (±15°), random yaw,
+   * ±15% scale. Flat stepping stones use a shallower sink and less tilt.
+   */
   private placePropInstance(
     mesh: THREE.InstancedMesh,
     index: number,
@@ -789,11 +847,19 @@ export class Renderer3D {
     top: number,
     rng: () => number,
     scaleMul = 1,
+    opts?: { flat?: boolean },
   ): void {
-    const sink = PROP_SINK_MIN + rng() * (PROP_SINK_MAX - PROP_SINK_MIN);
+    const flat = opts?.flat === true;
+    const sink = flat
+      ? FLAT_ROCK_SINK_MIN + rng() * (FLAT_ROCK_SINK_MAX - FLAT_ROCK_SINK_MIN)
+      : PROP_SINK_MIN + rng() * (PROP_SINK_MAX - PROP_SINK_MIN);
     const yaw = rng() * Math.PI * 2;
-    const scale = scaleMul * (0.85 + rng() * 0.3);
+    const scale = scaleMul * (flat ? 0.7 + rng() * 0.55 : 0.85 + rng() * 0.3);
     this.samplePropNormal(x, z, this._propNormal);
+    if (flat) {
+      // Keep discs nearly upright — only a little terrain lean.
+      this._propNormal.lerp(this._propUp, 0.65).normalize();
+    }
     this._propTilt.setFromUnitVectors(this._propUp, this._propNormal);
     this._propYaw.setFromAxisAngle(this._propUp, yaw);
     this.dummy.quaternion.copy(this._propTilt).multiply(this._propYaw);
@@ -850,14 +916,20 @@ export class Renderer3D {
   }
 
   /**
-   * Scatter rock variants inside stone tiles (seeded). Clusters are 1–3 rocks
-   * per tile; each sinks 3–5 cm with random yaw and ±15% scale.
+   * Scatter rock variants inside stone tiles (seeded). Path: `rebuildStoneProps`
+   * ← stone tiles / world_assets rock GLBs (not bushes). Clusters are 1–3
+   * grey stones; flat variants are stepping-stone discs (shallower sink).
    */
   private rebuildStoneProps(
     world: World,
     list: { x: number; y: number; top: number }[],
   ): void {
-    type RockInst = { x: number; z: number; top: number; seed: number; scaleMul: number };
+    if (import.meta.env.DEV) {
+      console.info(
+        `[render3d] rocks path: rebuildStoneProps (${this.useProceduralRocks ? 'procedural/GLB stone geos' : 'propGeometry stone'}, ${list.length} stone tiles)`,
+      );
+    }
+    type RockInst = { x: number; z: number; top: number; seed: number; scaleMul: number; flat: boolean };
     const byVariant: RockInst[][] = Array.from({ length: this.stoneGeometries.length }, () => []);
     for (const cell of list) {
       const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
@@ -874,6 +946,8 @@ export class Renderer3D {
           top: this.env.sampleSurfaceY(px, pz),
           seed: (world.seed ^ cell.x ^ Math.imul(cell.y, n + 1)) >>> 0,
           scaleMul: 1,
+          // Procedural flat variants (every 3rd) + rock_flat GLB index if present.
+          flat: variant % 3 === 0 || /flat/i.test(this.stoneGeometries[variant]?.name ?? ''),
         });
       }
     }
@@ -888,7 +962,9 @@ export class Renderer3D {
       for (let i = 0; i < rocks.length; i++) {
         const rock = rocks[i]!;
         const rng = createRng(rock.seed);
-        this.placePropInstance(mesh, i, rock.x, rock.z, rock.top, rng, rock.scaleMul);
+        this.placePropInstance(mesh, i, rock.x, rock.z, rock.top, rng, rock.scaleMul, {
+          flat: rock.flat,
+        });
       }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
@@ -1294,11 +1370,14 @@ export class Renderer3D {
           const box = geo.boundingBox;
           if (box) {
             const width = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+            const height = box.max.y - box.min.y;
             if (width > ROCK_MAX_WIDTH) {
               const s = ROCK_MAX_WIDTH / width;
               geo.scale(s, s, s);
               geo.computeBoundingBox();
             }
+            // Stepping-stone discs: much wider than tall.
+            if (height > 1e-4 && width / height > 2.2) geo.name = 'rock-flat';
           }
           this.stoneGeometries.push(geo);
           this.ownedGeos.push(geo);

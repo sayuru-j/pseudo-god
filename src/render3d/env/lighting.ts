@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { float, uniform } from 'three/tsl'
 import { Palette } from '../palette'
-import { PHI_AMPLITUDE, THETA_AMPLITUDE } from './dayCycles'
+import { PHI_AMPLITUDE, THETA_AMPLITUDE, gameHoursToProgress } from './dayCycles'
 import type { EnvContext, EnvQuality } from './context'
 
 /** Folio Ligthing.js base spherical (direction from focus toward the sun). */
@@ -48,6 +48,7 @@ export class EnvLighting {
   private readonly up = new THREE.Vector3()
   private readonly focus = new THREE.Vector3()
   private readonly onTick = (): void => this.update()
+  private loggedLightness = false
 
   constructor(ctx: EnvContext) {
     this.ctx = ctx
@@ -135,6 +136,27 @@ export class EnvLighting {
 
     this.light.color.copy(cycles.lightColor)
     this.light.intensity = LIGHT_BASE_INTENSITY * (intensity / DAY_SHADER_INTENSITY)
+    this.logLightness1030()
+  }
+
+  /**
+   * Final MeshDefault lightness at 10:30 = sun colour × intensity.
+   * Core shadow on flat ground is `direction.y` through smoothstep(1, -0.25).
+   */
+  private logLightness1030(): void {
+    if (!import.meta.env.DEV || this.loggedLightness) return
+    this.loggedLightness = true
+    const progress = gameHoursToProgress(10.5)
+    const sun = new THREE.Color(Palette.sun)
+    const intensity = 1.2
+    const lit = sun.clone().multiplyScalar(intensity)
+    const nDotL = this.direction.y
+    const edge = (nDotL - 1) / (-0.25 - 1)
+    const t = Math.min(1, Math.max(0, edge))
+    const core = t * t * (3 - 2 * t)
+    console.info(
+      `[render3d] lightness @ 10:30 progress=${progress.toFixed(4)} sun=#ffd2c2 intensity=${intensity} finalRGB=${lit.r.toFixed(3)},${lit.g.toFixed(3)},${lit.b.toFixed(3)} shadow=#6d3fff coreEdges=-0.25..1 flatGroundCoreMix=${core.toFixed(3)} toneMapping=NoToneMapping exposure=1`,
+    )
   }
 
   dispose(): void {

@@ -16,6 +16,7 @@ import { DEFAULT_SEED } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
 import type { EnvQuality, EnvSyncExtras } from './env';
 import { switchRenderer } from './flags';
+import { gameHoursToProgress } from './env/dayCycles';
 import {
   DEFAULT_VIEW_SETTINGS,
   loadViewSettings,
@@ -32,6 +33,12 @@ declare global {
       applyView: (patch: Partial<ViewSettings>) => void;
       getDayProgress: () => number;
       isNight: () => boolean;
+      focusAt: (x: number, z: number) => void;
+      findCoastViews: () => {
+        shore: { x: number; z: number };
+        pond: { x: number; z: number };
+        edge: { x: number; z: number };
+      } | null;
       /** Dev only: force environment inputs (hour, weather) and fire a visual bolt. */
       debugEnv?: (extras: EnvSyncExtras | null) => void;
       debugStrike?: () => void;
@@ -58,6 +65,17 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   appRoot.appendChild(canvasHost);
 
   let viewSettings: ViewSettings = loadViewSettings();
+  /** `?time=HH:MM` freezes the sim clock and day-cycle lighting. */
+  const timeLockHours = readTimeLock();
+  if (timeLockHours !== null) {
+    viewSettings = {
+      ...viewSettings,
+      timeMode: 'manual',
+      dayProgress: gameHoursToProgress(timeLockHours),
+      freezeTime: true,
+    };
+    console.info(`[render3d] time lock ?time= → ${formatTimeLock(timeLockHours)} (frozen)`);
+  }
   let quality: EnvQuality = viewSettings.grassQuality ?? 'high';
   const view = new Renderer3D(canvasHost, quality);
   await view.init();
@@ -227,11 +245,23 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   view.applyViewSettings(viewSettings);
   ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
 
+  const applyTimeLock = (): void => {
+    if (timeLockHours === null) return;
+    const day = Math.floor(sim.gameHours / 24);
+    sim.gameHours = day * 24 + timeLockHours;
+    view.applyViewSettings({
+      timeMode: 'manual',
+      dayProgress: gameHoursToProgress(timeLockHours),
+      freezeTime: true,
+    });
+  };
+
   const load = (seed: number): void => {
     sim = createSimCore(seed >>> 0);
     diedLogged = false;
     hourAcc = 0;
     setStrikeMode(false);
+    applyTimeLock();
     const events = revealStartCore(sim);
     view.setWorld(sim.world);
     view.setFollow(true);
@@ -366,6 +396,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     applyView: (patch: Partial<ViewSettings>) => applyViewPatch(patch),
     getDayProgress: () => view.getDayProgress(),
     isNight: () => view.isNight(),
+    focusAt: (x, z) => view.focusAt(x, z),
+    findCoastViews: () => view.findCoastViews(),
     ...(import.meta.env.DEV
       ? {
           debugEnv: (extras: EnvSyncExtras | null) => {
@@ -410,6 +442,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         }
         sim.brain.takePendingFloats();
       }
+      // Snap the displayed / lighting clock back after sim minutes advance.
+      if (timeLockHours !== null) applyTimeLock();
+    } else if (timeLockHours !== null) {
+      applyTimeLock();
     }
 
     if (!sim.man.alive && !diedLogged) {
@@ -509,6 +545,28 @@ function readSeed(): number {
   const n = Number(raw);
   if (!Number.isFinite(n)) return DEFAULT_SEED;
   return n >>> 0;
+}
+
+/** Parse `?time=HH:MM` → hours in [0, 24). Null when absent / invalid. */
+function readTimeLock(): number | null {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('time');
+    if (raw === null || raw.trim() === '') return null;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
+    return h + min / 60;
+  } catch {
+    return null;
+  }
+}
+
+function formatTimeLock(hours: number): string {
+  const h = Math.floor(hours) % 24;
+  const m = Math.round((hours - Math.floor(hours)) * 60) % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 function writeSeed(seed: number): void {

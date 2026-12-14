@@ -276,10 +276,15 @@ export class Environment {
     if (this.bloomPass) this.bloomPass.strength.value = this.bloomStrength
   }
 
-  /** DOF mix strength in 0..3 (default 1.5). */
+  /** DOF mix strength in 0..3 (default 1.5 = Bruno full tilt). */
   setDofStrength(value: number): void {
     this.dofStrength = Math.min(3, Math.max(0, value))
     this.dofPass?.setStrength(this.dofStrength)
+  }
+
+  /** Sharp row of the tilt-shift, in viewport v (camera target). */
+  setDofCenter(viewportV: number): void {
+    if (this.dofPass) this.dofPass.center.value = Math.min(1, Math.max(0, viewportV))
   }
 
   /** View toggle: dither-fade tree/bush foliage near the camera→man line. */
