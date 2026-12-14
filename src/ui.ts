@@ -2,12 +2,16 @@ import type { ManStats } from './man';
 import type { TileType } from './world';
 import { TILE_LABELS } from './world';
 
-export type SpeedMode = 0 | 1 | 2 | 4;
+/** Preset buttons; god mode also allows any custom multiplier. */
+export type SpeedPreset = 1 | 2 | 4;
 
 export interface UiCallbacks {
   onPauseToggle: () => void;
-  onSpeedChange: (speed: SpeedMode) => void;
+  onSpeedChange: (speed: number) => void;
 }
+
+/** God mode is on during Vite dev (`npm run dev`). */
+export const GOD_MODE = import.meta.env.DEV;
 
 export class Ui {
   readonly root: HTMLElement;
@@ -21,16 +25,23 @@ export class Ui {
   private logEl: HTMLElement;
   private pauseBtn: HTMLButtonElement;
   private speedBtns: HTMLButtonElement[] = [];
+  private speedInput: HTMLInputElement | null = null;
+  private tooltipEl: HTMLElement;
   private paused = false;
-  private speed: SpeedMode = 1;
+  private speed = 1;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
+    this.tooltipEl = document.createElement('div');
+    this.tooltipEl.id = 'hover-label';
+    this.tooltipEl.hidden = true;
+    parent.appendChild(this.tooltipEl);
+
     this.root = document.createElement('div');
     this.root.id = 'hud';
     this.root.innerHTML = `
       <header class="hud-header">
         <h1>Tales of the Pseudo God</h1>
-        <p class="meta">seed <span data-seed></span></p>
+        <p class="meta">seed <span data-seed></span>${GOD_MODE ? ' · <span class="god-badge">GOD</span>' : ''}</p>
         <p class="clock" data-clock>Day 1 00:00</p>
       </header>
       <section class="stats" aria-label="Needs">
@@ -59,6 +70,15 @@ export class Ui {
           <button type="button" data-speed="2">2×</button>
           <button type="button" data-speed="4">4×</button>
         </div>
+        ${
+          GOD_MODE
+            ? `<label class="god-speed">
+                <span>Speed</span>
+                <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
+                <span>×</span>
+              </label>`
+            : ''
+        }
       </section>
       <section class="log-panel" aria-label="Discovery log">
         <h2>Discoveries</h2>
@@ -77,6 +97,7 @@ export class Ui {
     this.seedEl = this.root.querySelector('[data-seed]')!;
     this.logEl = this.root.querySelector('[data-log]')!;
     this.pauseBtn = this.root.querySelector('[data-pause]')!;
+    this.speedInput = this.root.querySelector('[data-god-speed]');
 
     this.seedEl.textContent = String(seed);
 
@@ -90,12 +111,44 @@ export class Ui {
     this.root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
       this.speedBtns.push(btn);
       btn.addEventListener('click', () => {
-        const s = Number(btn.dataset.speed) as SpeedMode;
-        this.speed = s;
-        this.speedBtns.forEach((b) => b.classList.toggle('active', b === btn));
-        callbacks.onSpeedChange(s);
+        const s = Number(btn.dataset.speed);
+        this.applySpeed(s, callbacks, { fromPreset: true });
       });
     });
+
+    if (this.speedInput) {
+      const commit = (): void => {
+        const raw = this.speedInput!.valueAsNumber;
+        if (!Number.isFinite(raw) || raw < 0) {
+          this.speedInput!.value = String(this.speed);
+          return;
+        }
+        this.applySpeed(raw, callbacks, { fromPreset: false });
+      };
+      this.speedInput.addEventListener('change', commit);
+      this.speedInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+          this.speedInput!.blur();
+        }
+      });
+    }
+  }
+
+  private applySpeed(
+    speed: number,
+    callbacks: UiCallbacks,
+    opts: { fromPreset: boolean },
+  ): void {
+    this.speed = speed;
+    if (this.speedInput && opts.fromPreset) {
+      this.speedInput.value = String(speed);
+    }
+    this.speedBtns.forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.speed) === speed);
+    });
+    callbacks.onSpeedChange(speed);
   }
 
   updateStats(
@@ -111,6 +164,22 @@ export class Ui {
     this.clockEl.textContent = clockLabel;
     this.actionEl.textContent = alive ? action : 'DEAD';
     this.actionEl.classList.toggle('dead', !alive);
+  }
+
+  /** Floating label under the cursor; pass null to hide. */
+  setHoverLabel(label: string | null, clientX = 0, clientY = 0): void {
+    if (!label) {
+      this.tooltipEl.hidden = true;
+      return;
+    }
+    this.tooltipEl.hidden = false;
+    this.tooltipEl.textContent = label;
+    const pad = 12;
+    const tw = this.tooltipEl.offsetWidth;
+    const th = this.tooltipEl.offsetHeight;
+    const x = Math.min(window.innerWidth - tw - 8, clientX + pad);
+    const y = Math.min(window.innerHeight - th - 8, clientY + pad);
+    this.tooltipEl.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
   }
 
   /** Log first sighting of a tile type. */
@@ -138,7 +207,7 @@ export class Ui {
     return this.paused;
   }
 
-  get currentSpeed(): SpeedMode {
+  get currentSpeed(): number {
     return this.speed;
   }
 }
