@@ -117,9 +117,9 @@ function bareGroundMask(world: World, x: number, y: number, type: TileType): num
   const n1 = valueNoise2D(seed ^ 0x9e3779b9, x * 0.37 + 2.3, y * 0.37 + 0.9)
   const n2 = valueNoise2D(seed ^ 0x85ebca6b, x * 0.9 + 5.1, y * 0.9 + 3.7)
   const soft = n0 * 0.55 + n1 * 0.3 + n2 * 0.15
-  // Inland bare: soft edges, sparse (~10–15% after beach boost).
-  let bare = soft > 0.72 ? (soft - 0.72) / 0.28 : 0
-  bare = bare * bare * (3 - 2 * bare)
+  // Inland bare: rarer soft clearings (~8%), not dark mud blotches.
+  let bare = soft > 0.82 ? (soft - 0.82) / 0.18 : 0
+  bare = bare * bare * (3 - 2 * bare) * 0.55
   // Beach colour comes from the continuous height band in groundColorNode —
   // do not force an orange dirt halo around every water neighbour.
   if (type === 'stump' || type === 'burningTree') {
@@ -322,13 +322,13 @@ export class IslandTerrain {
       const perlin = this.ctx.noises.perlin
       const large = texture(perlin, position.mul(0.035)).r
       const small = texture(perlin, position.mul(0.11).add(vec2(0.37, 0.71))).r
-      const patches = texture(perlin, position.mul(0.03).add(vec2(0.62, 0.13))).r
-      // main <-> soft green variation
+      const patches = texture(perlin, position.mul(0.022).add(vec2(0.62, 0.13))).r
+      // Soft variation around #b8b62e — no near-black / mud blotches.
       const variation = smoothstep(0.3, 0.7, large.mul(0.75).add(small.mul(0.25)))
-      const tinted = mix(grassBase, grassVariation, variation)
-      // dry yellow patches
-      const patch = smoothstep(0.68, 0.84, patches)
-      return mix(tinted, grassDry, patch.mul(0.75))
+      const tinted = mix(grassBase, grassVariation, variation.mul(0.35))
+      // Larger, softer dry patches at ~30% of the old strength.
+      const patch = smoothstep(0.72, 0.9, patches)
+      return mix(tinted, grassDry, patch.mul(0.22))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
 
     const dirt = uniform(color(DIRT_HEX))
@@ -409,6 +409,9 @@ export class IslandTerrain {
     this.resize(world.size)
     this.computeHeights()
     this.writeTextures(true)
+    if (import.meta.env.DEV) {
+      console.info('[render3d] terrain grass colour', GRASS_HEX, '(Palette.grassMain)')
+    }
   }
 
   /** Re-bake grass / biome / water channels after tiles changed. */

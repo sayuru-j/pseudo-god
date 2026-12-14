@@ -183,8 +183,8 @@ export class Grass {
 
     const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
 
-    // Yellow-green → warm yellow field colour; slightly darker base, lighter tip.
-    const bladeColor = mix(grassField.mul(0.88), grassField.mul(1.08), tipness)
+    // Terrain colour beneath; slightly darker base, lighter tip — never near-black.
+    const bladeColor = mix(grassField.mul(0.9), grassField.mul(1.1), tipness)
 
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode: bladeColor,
