@@ -1,5 +1,5 @@
 import type { GridPos } from './iso';
-import { createRng } from './worldgen';
+import { createRng, type Rng } from './worldgen';
 import { Man, MAX_STACK, NEED, RATES } from './man';
 import {
   findPlaceRecipe,
@@ -77,6 +77,35 @@ export interface FloatingText {
   life: number;
 }
 
+export interface BrainSave {
+  sleeping: boolean;
+  avoidedFood: TileType[];
+  firstAteBerry: boolean;
+  loggedSickRed: boolean;
+  loggedSalty: boolean;
+  loggedSearchThirst: boolean;
+  loggedSearchHunger: boolean;
+  loggedSmokeDiscover: boolean;
+  fireSeenUpClose: boolean;
+  craftAccHours: number;
+  emptyBushes: string[];
+  lastWasBushEmpty: boolean;
+  day1Ring: number;
+  craftDay: number;
+  combineAttemptsToday: number;
+  swapCooldownHours: number;
+  seekItem: ItemId | null;
+  exploreHeading: number;
+  exploreLegLeft: number;
+  explorePauseLeft: number;
+  exploreGoal: GridPos | null;
+  exploreLastStep: GridPos | null;
+  pendingLogs: string[];
+  pendingFloats: FloatingText[];
+  lastDecision: BrainDecision;
+  rngState: number;
+}
+
 /**
  * Rule-based brain with strict need bands.
  * Crafting RNG is seeded from the world seed (never Math.random).
@@ -116,7 +145,7 @@ export class Brain {
   private exploreGoal: GridPos | null = null;
   /** Last step direction (for anti-backtrack weights). */
   private exploreLastStep: GridPos | null = null;
-  private readonly rng: () => number;
+  private readonly rng: Rng;
   pendingLogs: string[] = [];
   pendingFloats: FloatingText[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
@@ -125,6 +154,89 @@ export class Brain {
     this.rng = createRng(seed ^ 0xc0ffee11);
     // Seeded initial facing so the first leg isn't always +x.
     this.exploreHeading = this.rng() * Math.PI * 2;
+  }
+
+  captureSave(): BrainSave {
+    return {
+      sleeping: this.sleeping,
+      avoidedFood: [...this.avoidedFood].sort(),
+      firstAteBerry: this.firstAteBerry,
+      loggedSickRed: this.loggedSickRed,
+      loggedSalty: this.loggedSalty,
+      loggedSearchThirst: this.loggedSearchThirst,
+      loggedSearchHunger: this.loggedSearchHunger,
+      loggedSmokeDiscover: this.loggedSmokeDiscover,
+      fireSeenUpClose: this.fireSeenUpClose,
+      craftAccHours: this.craftAccHours,
+      emptyBushes: [...this.emptyBushes].sort(),
+      lastWasBushEmpty: this.lastWasBushEmpty,
+      day1Ring: this.day1Ring,
+      craftDay: this.craftDay,
+      combineAttemptsToday: this.combineAttemptsToday,
+      swapCooldownHours: this.swapCooldownHours,
+      seekItem: this.seekItem,
+      exploreHeading: this.exploreHeading,
+      exploreLegLeft: this.exploreLegLeft,
+      explorePauseLeft: this.explorePauseLeft,
+      exploreGoal: this.exploreGoal
+        ? { x: this.exploreGoal.x, y: this.exploreGoal.y }
+        : null,
+      exploreLastStep: this.exploreLastStep
+        ? { x: this.exploreLastStep.x, y: this.exploreLastStep.y }
+        : null,
+      pendingLogs: this.pendingLogs.slice(),
+      pendingFloats: this.pendingFloats.map((f) => ({
+        text: f.text,
+        life: f.life,
+      })),
+      lastDecision: {
+        urgency: this.lastDecision.urgency,
+        detail: this.lastDecision.detail,
+      },
+      rngState: this.rng.getState(),
+    };
+  }
+
+  restoreSave(data: BrainSave): void {
+    this.sleeping = data.sleeping;
+    this.avoidedFood.clear();
+    for (const t of data.avoidedFood) this.avoidedFood.add(t);
+    this.firstAteBerry = data.firstAteBerry;
+    this.loggedSickRed = data.loggedSickRed;
+    this.loggedSalty = data.loggedSalty;
+    this.loggedSearchThirst = data.loggedSearchThirst;
+    this.loggedSearchHunger = data.loggedSearchHunger;
+    this.loggedSmokeDiscover = data.loggedSmokeDiscover;
+    this.fireSeenUpClose = data.fireSeenUpClose;
+    this.craftAccHours = data.craftAccHours;
+    this.emptyBushes.clear();
+    for (const k of data.emptyBushes) this.emptyBushes.add(k);
+    this.lastWasBushEmpty = data.lastWasBushEmpty;
+    this.day1Ring = data.day1Ring;
+    this.moveLocked = false;
+    this.craftDay = data.craftDay;
+    this.combineAttemptsToday = data.combineAttemptsToday;
+    this.swapCooldownHours = data.swapCooldownHours;
+    this.seekItem = data.seekItem;
+    this.exploreHeading = data.exploreHeading;
+    this.exploreLegLeft = data.exploreLegLeft;
+    this.explorePauseLeft = data.explorePauseLeft;
+    this.exploreGoal = data.exploreGoal
+      ? { x: data.exploreGoal.x, y: data.exploreGoal.y }
+      : null;
+    this.exploreLastStep = data.exploreLastStep
+      ? { x: data.exploreLastStep.x, y: data.exploreLastStep.y }
+      : null;
+    this.pendingLogs = data.pendingLogs.slice();
+    this.pendingFloats = data.pendingFloats.map((f) => ({
+      text: f.text,
+      life: f.life,
+    }));
+    this.lastDecision = {
+      urgency: data.lastDecision.urgency,
+      detail: data.lastDecision.detail,
+    };
+    this.rng.setState(data.rngState);
   }
 
   /** Log yesterday's combine attempts when the calendar day rolls. */

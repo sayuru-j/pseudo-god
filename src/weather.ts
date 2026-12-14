@@ -1,5 +1,5 @@
 import type { GridPos } from './iso';
-import { createRng } from './worldgen';
+import { createRng, type Rng } from './worldgen';
 import type { World } from './world';
 
 export interface StormStrike {
@@ -7,11 +7,20 @@ export interface StormStrike {
   pos: GridPos;
 }
 
+export interface WeatherSave {
+  dayRolled: number;
+  stormStart: number;
+  stormEnd: number;
+  strikes: StormStrike[];
+  strikeCursor: number;
+  rngState: number;
+}
+
 /**
  * Seeded daily storms (25% chance, 1–3 h) with 1–2 lightning strikes on trees.
  */
 export class Weather {
-  private readonly rng: () => number;
+  private readonly rng: Rng;
   private dayRolled = 0;
   private stormStart = -1;
   private stormEnd = -1;
@@ -20,6 +29,32 @@ export class Weather {
 
   constructor(seed: number) {
     this.rng = createRng(seed ^ 0xa7f11e11);
+  }
+
+  captureSave(): WeatherSave {
+    return {
+      dayRolled: this.dayRolled,
+      stormStart: this.stormStart,
+      stormEnd: this.stormEnd,
+      strikes: this.strikes.map((s) => ({
+        atHour: s.atHour,
+        pos: { x: s.pos.x, y: s.pos.y },
+      })),
+      strikeCursor: this.strikeCursor,
+      rngState: this.rng.getState(),
+    };
+  }
+
+  restoreSave(data: WeatherSave): void {
+    this.dayRolled = data.dayRolled;
+    this.stormStart = data.stormStart;
+    this.stormEnd = data.stormEnd;
+    this.strikes = data.strikes.map((s) => ({
+      atHour: s.atHour,
+      pos: { x: s.pos.x, y: s.pos.y },
+    }));
+    this.strikeCursor = data.strikeCursor;
+    this.rng.setState(data.rngState);
   }
 
   /** Call each sim step; returns strikes that fire this step. */

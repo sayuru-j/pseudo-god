@@ -607,3 +607,78 @@ body {
   line-height: 1.45;
   opacity: 0;
 }
+
+#continue-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(8 12 16 / 72%);
+}
+
+.continue-card {
+  width: min(360px, calc(100vw - 32px));
+  padding: 20px 22px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+}
+
+.continue-card h2 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+  color: var(--accent);
+}
+
+.continue-card p {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.continue-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.continue-actions button {
+  appearance: none;
+  flex: 1;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.continue-actions button[data-continue] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.continue-actions button:hover {
+  border-color: var(--accent);
+}
+
+.selftest {
+  margin: 24px;
+  padding: 16px;
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  white-space: pre-wrap;
+}
+
+.selftest.pass {
+  color: var(--energy);
+}
+
+.selftest.fail {
+  color: var(--danger);
+}

@@ -31,15 +31,26 @@ export interface GeneratedIsland {
   spawn: GridPos;
 }
 
+/** Mulberry32 PRNG with serializable internal state. */
+export type Rng = (() => number) & {
+  getState(): number;
+  setState(state: number): void;
+};
+
 /** Mulberry32 — deterministic PRNG from a 32-bit seed. */
-export function createRng(seed: number): () => number {
+export function createRng(seed: number): Rng {
   let s = seed >>> 0;
-  return () => {
+  const rng = (() => {
     s = (s + 0x6d2b79f5) >>> 0;
     let t = Math.imul(s ^ (s >>> 15), 1 | s);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }) as Rng;
+  rng.getState = () => s;
+  rng.setState = (state: number) => {
+    s = state >>> 0;
   };
+  return rng;
 }
 
 /** Canonical default world seed. */

@@ -62,6 +62,33 @@ export const NEED = {
 
 export type DeathCause = 'thirst' | 'hunger' | 'energy';
 
+export interface ManSave {
+  x: number;
+  y: number;
+  fromX: number;
+  fromY: number;
+  moveT: number;
+  thirst: number;
+  hunger: number;
+  energy: number;
+  intelligence: number;
+  intelGainedToday: number;
+  action: ManAction;
+  alive: boolean;
+  deathCause: DeathCause | null;
+  sickRemainingHours: number;
+  knowsSeaIsSalty: boolean;
+  knowsFireIsHot: boolean;
+  fireFearUntil: number;
+  torchExpiresAt: number;
+  inventory: ItemId[];
+  seenItems: ItemId[];
+  foundRecipes: string[];
+  failedCombos: string[];
+  failedComboCount: number;
+  calendarDay: number;
+}
+
 export class Man {
   x: number;
   y: number;
@@ -467,6 +494,65 @@ export class Man {
 
   itemLabel(id: ItemId): string {
     return ITEM_LABELS[id];
+  }
+
+  captureSave(): ManSave {
+    return {
+      x: this.x,
+      y: this.y,
+      fromX: this.fromX,
+      fromY: this.fromY,
+      moveT: this.moveT,
+      thirst: this.thirst,
+      hunger: this.hunger,
+      energy: this.energy,
+      intelligence: this.intelligence,
+      intelGainedToday: this.intelGainedToday,
+      action: this.action,
+      alive: this.alive,
+      deathCause: this.deathCause,
+      sickRemainingHours: this.sickRemainingHours,
+      knowsSeaIsSalty: this.knowsSeaIsSalty,
+      knowsFireIsHot: this.knowsFireIsHot,
+      fireFearUntil: this.fireFearUntil,
+      torchExpiresAt: this.torchExpiresAt,
+      inventory: this.inventory.slice(),
+      seenItems: [...this.seenItems].sort(),
+      foundRecipes: [...this.foundRecipes].sort(),
+      failedCombos: [...this.failedCombos].sort(),
+      failedComboCount: this.failedComboCount,
+      calendarDay: this.calendarDay,
+    };
+  }
+
+  restoreSave(data: ManSave): void {
+    this.x = data.x;
+    this.y = data.y;
+    this.fromX = data.fromX;
+    this.fromY = data.fromY;
+    this.moveT = data.moveT;
+    this.thirst = data.thirst;
+    this.hunger = data.hunger;
+    this.energy = data.energy;
+    this.intelligence = data.intelligence;
+    this.intelGainedToday = data.intelGainedToday;
+    this.action = data.action;
+    this.alive = data.alive;
+    this.deathCause = data.deathCause;
+    this.sickRemainingHours = data.sickRemainingHours;
+    this.knowsSeaIsSalty = data.knowsSeaIsSalty;
+    this.knowsFireIsHot = data.knowsFireIsHot;
+    this.fireFearUntil = data.fireFearUntil;
+    this.torchExpiresAt = data.torchExpiresAt;
+    this.inventory = data.inventory.slice();
+    this.seenItems.clear();
+    for (const id of data.seenItems) this.seenItems.add(id);
+    this.foundRecipes.clear();
+    for (const id of data.foundRecipes) this.foundRecipes.add(id);
+    this.failedCombos.clear();
+    for (const key of data.failedCombos) this.failedCombos.add(key);
+    this.failedComboCount = data.failedComboCount;
+    this.calendarDay = data.calendarDay;
   }
 
   private checkDeath(): void {

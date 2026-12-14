@@ -1,5 +1,5 @@
 import { Application, Container, Text } from 'pixi.js';
-import { Brain, type FloatingText } from './brain';
+import type { FloatingText } from './brain';
 import { createCameraController, setupCameraControls } from './camera';
 import { ManActor, PropLayer } from './entities';
 import { FireLayer } from './fireLayer';
@@ -11,9 +11,8 @@ import {
   screenToGrid,
   TILE_H,
   TILE_W,
-  WALK_PER_GAME_MINUTE,
 } from './iso';
-import { Man } from './man';
+import type { Man } from './man';
 import { Minimap } from './minimap';
 import {
   IntroSequence,
@@ -26,6 +25,18 @@ import {
   readRecFlag,
   speedFromKey,
 } from './recording';
+import {
+  applyGameState,
+  captureGameState,
+  clearAutosave,
+  downloadGameState,
+  parseGameStateJson,
+  readAutosave,
+  runDeterminismSelfTest,
+  writeAutosave,
+  type GameState,
+} from './save';
+import { createSimCore, stepSimMinute, type SimCore } from './simCore';
 import { loadAllSprites } from './sprites';
 import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
@@ -36,39 +47,33 @@ import {
   HighlightLayer,
   VisionLight,
 } from './vision';
-import { Weather } from './weather';
 import {
   DEFAULT_SEED,
   isBerryTile,
   TILE_COLORS,
   TILE_LABELS,
-  World,
   type TileType,
+  type World,
 } from './world';
 import './style.css';
-
-/** Start just after dawn. */
-const START_GAME_HOURS = 6;
 
 interface ActiveFloat {
   text: Text;
   life: number;
 }
 
-interface Sim {
-  world: World;
-  man: Man;
-  brain: Brain;
-  weather: Weather;
-  seed: number;
-  gameHours: number;
-  diedLogged: boolean;
-  seenTypes: Set<TileType>;
-}
+type Sim = SimCore;
 
 async function boot(): Promise<void> {
   const appRoot = document.querySelector<HTMLElement>('#app');
   if (!appRoot) throw new Error('#app missing');
+
+  if (readSelftestFlag()) {
+    const result = runDeterminismSelfTest();
+    console.log(result.message);
+    appRoot.innerHTML = `<pre class="selftest ${result.pass ? 'pass' : 'fail'}">${result.message}</pre>`;
+    return;
+  }
 
   appRoot.innerHTML = '';
   const canvasHost = document.createElement('div');
@@ -80,9 +85,19 @@ async function boot(): Promise<void> {
   let recording = readRecFlag();
   let wasSick = false;
   let recipesSeen = 0;
+  let lastAutosaveHour = -1;
+  let pendingContinue: GameState | null = null;
 
-  const initialSeed = readSeedFromUrl() ?? DEFAULT_SEED;
-  const sim: Sim = createSim(initialSeed);
+  const autosave = readAutosave();
+  if (autosave && !readRecFlag()) {
+    const choice = await offerContinue(appRoot, autosave);
+    if (choice === 'continue') pendingContinue = autosave;
+    else if (choice === 'new') clearAutosave();
+  }
+
+  const initialSeed =
+    pendingContinue?.seed ?? readSeedFromUrl() ?? DEFAULT_SEED;
+  const sim: Sim = createSimCore(initialSeed);
   writeSeedToUrl(sim.seed);
 
   await loadAllSprites();
@@ -166,10 +181,87 @@ async function boot(): Promise<void> {
       strikeMode = !strikeMode;
       ui.setStrikeMode(strikeMode);
     },
+    onSave: () => {
+      exportSave();
+    },
+    onLoadFile: (file: File) => {
+      void importSaveFile(file);
+    },
   };
 
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
   const clock = () => formatGameClock(sim.gameHours);
+
+  const snapshot = (): GameState =>
+    captureGameState(sim, speed, ui.getLogEntries());
+
+  const exportSave = (): void => {
+    downloadGameState(snapshot());
+    ui.logEvent(clock(), 'Game saved.');
+  };
+
+  const doAutosave = (): void => {
+    writeAutosave(snapshot());
+    lastAutosaveHour = Math.floor(sim.gameHours);
+  };
+
+  const applyLoadedState = (state: GameState): void => {
+    const next = applyGameState(state);
+    Object.assign(sim, next);
+    // Object.assign copies refs; replace nested objects explicitly.
+    sim.world = next.world;
+    sim.man = next.man;
+    sim.brain = next.brain;
+    sim.weather = next.weather;
+    sim.seenTypes = next.seenTypes;
+    hourAcc = 0;
+    strikeMode = false;
+    wasSick = sim.man.isSick;
+    recipesSeen = sim.man.foundRecipes.size;
+    lastAutosaveHour = Math.floor(sim.gameHours);
+    ui.setStrikeMode(false);
+    writeSeedToUrl(sim.seed);
+    ui.setSeed(sim.seed);
+    ui.restoreLog(state.log);
+    speed = Math.max(0, state.speed);
+    ui.setSpeedExternal(speed, uiCallbacks);
+    clearFloats(floats, floatLayer);
+    highlights.clear();
+    fireLayer.clear();
+    tileMap.rebuild(sim.world);
+    props.rebuild(sim.world);
+    fogOverlay.rebuild(sim.world);
+    fogOverlay.setViewer(sim.man.x, sim.man.y);
+    fogOverlay.sync();
+    fireLayer.sync(sim.world);
+    tileMap.markAllDirty();
+    tileMap.redrawDirty();
+    manActor.update(sim.man);
+    worldLayer.scale.set(
+      recording
+        ? REC_ZOOM
+        : Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
+    );
+    cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
+    tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+    stormFx.resize(pixi.screen.width, pixi.screen.height);
+    minimap.draw(sim.world, sim.man);
+    pushHud(ui, sim, clock());
+    if (recording) recUi.update(clock(), sim.man.stats, speed);
+    ui.logEvent(clock(), 'Game loaded.');
+  };
+
+  const importSaveFile = async (file: File): Promise<void> => {
+    try {
+      const text = await file.text();
+      const state = parseGameStateJson(text);
+      applyLoadedState(state);
+      writeAutosave(state);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      ui.logMessage(clock(), `Load failed: ${msg}`);
+    }
+  };
 
   const manCanvasPos = (): { x: number; y: number } => {
     const p = sim.man.renderPos();
@@ -235,11 +327,18 @@ async function boot(): Promise<void> {
   };
 
   const loadWorld = (seed: number): void => {
-    Object.assign(sim, createSim(seed >>> 0));
+    const next = createSimCore(seed >>> 0);
+    Object.assign(sim, next);
+    sim.world = next.world;
+    sim.man = next.man;
+    sim.brain = next.brain;
+    sim.weather = next.weather;
+    sim.seenTypes = next.seenTypes;
     hourAcc = 0;
     strikeMode = false;
     wasSick = false;
     recipesSeen = 0;
+    lastAutosaveHour = Math.floor(sim.gameHours);
     ui.setStrikeMode(false);
     writeSeedToUrl(sim.seed);
     ui.setSeed(sim.seed);
@@ -268,6 +367,7 @@ async function boot(): Promise<void> {
     minimap.draw(sim.world, sim.man);
     pushHud(ui, sim, clock());
     if (recording) recUi.update(clock(), sim.man.stats, speed);
+    doAutosave();
   };
 
   if (readFastFlag()) {
@@ -277,18 +377,25 @@ async function boot(): Promise<void> {
   tileMap.rebuild(sim.world);
   props.rebuild(sim.world);
   fogOverlay.rebuild(sim.world);
-  revealStart(sim, ui, highlights, thoughts, pulseDiscoveryZoom);
-  fogOverlay.setViewer(sim.man.x, sim.man.y);
-  fogOverlay.sync();
-  fireLayer.sync(sim.world);
-  tileMap.markAllDirty();
-  tileMap.redrawDirty();
-  manActor.update(sim.man);
-  cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
-  tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
-  stormFx.resize(pixi.screen.width, pixi.screen.height);
-  minimap.draw(sim.world, sim.man);
-  pushHud(ui, sim, clock());
+  if (pendingContinue) {
+    applyLoadedState(pendingContinue);
+    pendingContinue = null;
+  } else {
+    revealStart(sim, ui, highlights, thoughts, pulseDiscoveryZoom);
+    fogOverlay.setViewer(sim.man.x, sim.man.y);
+    fogOverlay.sync();
+    fireLayer.sync(sim.world);
+    tileMap.markAllDirty();
+    tileMap.redrawDirty();
+    manActor.update(sim.man);
+    cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
+    tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+    stormFx.resize(pixi.screen.width, pixi.screen.height);
+    minimap.draw(sim.world, sim.man);
+    pushHud(ui, sim, clock());
+    lastAutosaveHour = Math.floor(sim.gameHours);
+    doAutosave();
+  }
 
   applyRecordingMode(recording);
 
@@ -358,6 +465,11 @@ async function boot(): Promise<void> {
     ) {
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault();
+      exportSave();
+      return;
+    }
     if (e.key === 'r' || e.key === 'R') {
       e.preventDefault();
       if (intro?.active) return;
@@ -376,6 +488,23 @@ async function boot(): Promise<void> {
       strikeMode = !strikeMode;
       ui.setStrikeMode(strikeMode);
     }
+  });
+
+  canvasHost.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
+  canvasHost.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (!file || !file.name.toLowerCase().endsWith('.json')) {
+      ui.logMessage(clock(), 'Load failed: drop a .json save file');
+      return;
+    }
+    void importSaveFile(file);
+  });
+
+  window.addEventListener('beforeunload', () => {
+    doAutosave();
   });
 
   pixi.ticker.add((ticker) => {
@@ -486,13 +615,17 @@ async function boot(): Promise<void> {
     recipesSeen = recipeCount;
 
     if (tilesDirty) refreshTiles(true);
+
+    const hour = Math.floor(sim.gameHours);
+    if (hour !== lastAutosaveHour) doAutosave();
+
     manActor.update(sim.man);
     pushHud(ui, sim, clock());
   });
 }
 
 /**
- * One fixed in-game minute: needs, walk, decide.
+ * One fixed in-game minute: shared sim core + visual/log side effects.
  * Returns true if tiles should redraw.
  */
 function runGameMinute(
@@ -510,74 +643,44 @@ function runGameMinute(
   thoughts: ThoughtDirector,
   onDiscovery: () => void,
 ): boolean {
-  let tilesDirty = false;
-  const beforeAction = sim.man.action;
+  const { events, tilesDirty } = stepSimMinute(sim);
 
-  sim.gameHours += GAME_MINUTE_HOURS;
-  const raining = sim.weather.isStorming(sim.gameHours);
-  if (sim.world.advanceTime(sim.gameHours, raining)) {
-    tilesDirty = true;
-    fireLayer.sync(sim.world);
-  }
-
-  for (const strike of sim.weather.tick(sim.gameHours, sim.world)) {
-    if (sim.world.igniteTree(strike.pos.x, strike.pos.y, sim.gameHours)) {
-      stormFx.strikeAt(strike.pos.x, strike.pos.y);
+  for (const ev of events) {
+    if (ev.kind === 'lightning') {
+      stormFx.strikeAt(ev.x!, ev.y!);
       fireLayer.sync(sim.world);
-      props.refreshAround(strike.pos.x, strike.pos.y, 1);
-      tileMap.markDirtyAround(strike.pos.x, strike.pos.y, 1);
-      tilesDirty = true;
-      ui.logEvent(clock(), 'Lightning struck a tree.');
+      props.refreshAround(ev.x!, ev.y!, 1);
+      tileMap.markDirtyAround(ev.x!, ev.y!, 1);
+      ui.logEvent(clock(), ev.message ?? 'Lightning struck a tree.');
       fogOverlay.markDirty();
+    } else if (ev.kind === 'ash') {
+      ui.logMessage(clock(), ev.message ?? 'Discovered ASH');
+      highlights.spawnDiscovery(ev.x ?? sim.man.x, ev.y ?? sim.man.y, 'ASH');
+      thoughts.noteDiscovery('ASH');
+      onDiscovery();
+    } else if (ev.kind === 'discovery') {
+      if (ev.message) {
+        ui.logMessage(clock(), ev.message);
+      } else if (ev.type) {
+        ui.logDiscovery(clock(), ev.type);
+      }
+      const label =
+        ev.label ??
+        (ev.type ? discoveryLabel(ev.type) : null);
+      if (label && ev.x !== undefined && ev.y !== undefined) {
+        highlights.spawnDiscovery(ev.x, ev.y, label);
+      }
+      if (ev.message || ev.type) {
+        thoughts.noteDiscovery(label ?? ev.message ?? '?');
+        onDiscovery();
+      }
+      fogOverlay.markDirty();
+    } else if (ev.kind === 'log' && ev.message) {
+      ui.logMessage(clock(), ev.message);
+      noteThoughtFromLog(ev.message, thoughts);
     }
   }
 
-  sim.man.tickCalendar(sim.gameHours);
-  sim.brain.tickCraftDay(sim.man.calendarDay);
-
-  const sleeping = sim.man.action === 'sleep';
-  const torchAsh = sim.man.advanceNeeds(
-    GAME_MINUTE_HOURS,
-    sleeping,
-    sim.gameHours,
-  );
-  if (torchAsh === 'ash') {
-    ui.logMessage(clock(), 'Discovered ASH');
-    highlights.spawnDiscovery(sim.man.x, sim.man.y, 'ASH');
-    thoughts.noteDiscovery('ASH');
-    onDiscovery();
-  }
-  sim.brain.noteIdleTime(sim.man, GAME_MINUTE_HOURS);
-
-  if (!sim.man.alive) {
-    flushBrainLogs(sim.brain, ui, clock(), thoughts);
-    return tilesDirty;
-  }
-
-  const wasMoving = sim.man.moving;
-  if (wasMoving) {
-    sim.man.advanceMove(WALK_PER_GAME_MINUTE * sim.man.walkSpeedFactor);
-  }
-  const midTile = sim.man.moving;
-  if (wasMoving && !midTile) {
-    if (
-      revealAndLog(
-        sim,
-        ui,
-        clock(),
-        fogOverlay,
-        highlights,
-        thoughts,
-        onDiscovery,
-      )
-    ) {
-      tilesDirty = true;
-    }
-  }
-
-  // Re-decide every minute; mid-tile locks movement until the step finishes.
-  sim.brain.decide(sim.man, sim.world, { moveLocked: midTile });
-  flushBrainLogs(sim.brain, ui, clock(), thoughts);
   spawnFloats(
     sim.brain.takePendingFloats(),
     floats,
@@ -585,46 +688,30 @@ function runGameMinute(
     sim.man,
     highlights,
   );
-  if (
-    !midTile &&
-    revealAndLog(sim, ui, clock(), fogOverlay, highlights, thoughts, onDiscovery)
-  ) {
-    tilesDirty = true;
-  }
-
-  if (
-    sim.man.action === 'eat' ||
-    sim.man.action === 'gather' ||
-    sim.man.action === 'craft' ||
-    beforeAction === 'gather' ||
-    beforeAction === 'craft'
-  ) {
-    tilesDirty = true;
-  }
 
   fireLayer.sync(sim.world);
   return tilesDirty;
 }
 
-function createSim(seed: number): Sim {
-  const world = new World(seed);
-  const man = new Man(world.findSpawn());
-  const brain = new Brain(world.seed);
-  const weather = new Weather(world.seed);
-  const sim: Sim = {
-    world,
-    man,
-    brain,
-    weather,
-    seed: world.seed,
-    gameHours: START_GAME_HOURS,
-    diedLogged: false,
-    seenTypes: new Set(),
-  };
-  world.advanceTime(sim.gameHours, false);
-  // Roll storms for the starting day so mid-day loads still get weather.
-  weather.tick(sim.gameHours, world);
-  return sim;
+function noteThoughtFromLog(msg: string, thoughts: ThoughtDirector): void {
+  const lower = msg.toLowerCase();
+  if (lower.includes('burned') || lower.includes('fire is hot')) {
+    thoughts.noteBurned();
+  } else if (lower.includes('got sick') || lower.includes('salty. sick')) {
+    thoughts.noteSick();
+  } else if (lower.includes('no water known')) {
+    thoughts.noteThirstySearch();
+  } else if (
+    lower.includes('combined') ||
+    lower.includes('stick + fire') ||
+    lower.includes('torch + bundle') ||
+    lower.includes('axe + tree') ||
+    lower.includes('berry + campfire')
+  ) {
+    thoughts.noteRecipe();
+  } else if (lower.startsWith('discovered ')) {
+    thoughts.noteDiscovery(msg);
+  }
 }
 
 function pushHud(ui: Ui, sim: Sim, clockLabel: string): void {
@@ -642,6 +729,41 @@ function pushHud(ui: Ui, sim: Sim, clockLabel: string): void {
 function readFastFlag(): boolean {
   const raw = new URLSearchParams(window.location.search).get('fast');
   return raw === '1' || raw === 'true';
+}
+
+function readSelftestFlag(): boolean {
+  const raw = new URLSearchParams(window.location.search).get('selftest');
+  return raw === '1' || raw === 'true';
+}
+
+function offerContinue(
+  parent: HTMLElement,
+  save: GameState,
+): Promise<'continue' | 'new'> {
+  return new Promise((resolve) => {
+    const clock = formatGameClock(save.gameHours);
+    const overlay = document.createElement('div');
+    overlay.id = 'continue-modal';
+    overlay.innerHTML = `
+      <div class="continue-card">
+        <h2>Continue?</h2>
+        <p>Autosave found — seed <strong>${save.seed}</strong>, ${clock}</p>
+        <div class="continue-actions">
+          <button type="button" data-continue>Continue</button>
+          <button type="button" data-new>New world</button>
+        </div>
+      </div>
+    `;
+    parent.appendChild(overlay);
+    overlay.querySelector('[data-continue]')!.addEventListener('click', () => {
+      overlay.remove();
+      resolve('continue');
+    });
+    overlay.querySelector('[data-new]')!.addEventListener('click', () => {
+      overlay.remove();
+      resolve('new');
+    });
+  });
 }
 
 /** URL seed for shareable worlds — `?seed=69`. */
@@ -683,60 +805,6 @@ function revealStart(
     thoughts,
     onDiscovery,
   );
-}
-
-function flushBrainLogs(
-  brain: Brain,
-  ui: Ui,
-  clockLabel: string,
-  thoughts: ThoughtDirector,
-): void {
-  for (const msg of brain.takePendingLogs()) {
-    ui.logMessage(clockLabel, msg);
-    const lower = msg.toLowerCase();
-    if (lower.includes('burned') || lower.includes('fire is hot')) {
-      thoughts.noteBurned();
-    } else if (lower.includes('got sick') || lower.includes('salty. sick')) {
-      thoughts.noteSick();
-    } else if (lower.includes('no water known')) {
-      thoughts.noteThirstySearch();
-    } else if (
-      lower.includes('combined') ||
-      lower.includes('stick + fire') ||
-      lower.includes('torch + bundle') ||
-      lower.includes('axe + tree') ||
-      lower.includes('berry + campfire')
-    ) {
-      thoughts.noteRecipe();
-    } else if (lower.startsWith('discovered ')) {
-      thoughts.noteDiscovery(msg);
-    }
-  }
-}
-
-/** Reveal fog; returns true if anything new was seen (tiles need redraw). */
-function revealAndLog(
-  sim: Sim,
-  ui: Ui,
-  clockLabel: string,
-  fogOverlay: FogOverlay,
-  highlights: HighlightLayer,
-  thoughts: ThoughtDirector,
-  onDiscovery: () => void,
-): boolean {
-  const discovered = sim.world.revealAround(sim.man.pos);
-  if (discovered.length > 0) fogOverlay.markDirty();
-  logNewTypes(
-    discovered,
-    sim.seenTypes,
-    ui,
-    clockLabel,
-    sim.man,
-    highlights,
-    thoughts,
-    onDiscovery,
-  );
-  return discovered.length > 0;
 }
 
 function logNewTypes(

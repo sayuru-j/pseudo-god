@@ -1,6 +1,7 @@
 import type { ManStats } from './man';
 import { INVENTORY_SIZE } from './man';
 import { ITEM_LABELS, TOTAL_RECIPES, type ItemId } from './recipes';
+import type { LogEntry, LogKind } from './save';
 import type { TileType } from './world';
 import { DEFAULT_SEED, TILE_LABELS } from './world';
 
@@ -31,6 +32,8 @@ export interface UiCallbacks {
   onNewWorld: (seedFromInput: number | null) => void;
   /** Toggle god lightning-strike targeting mode. */
   onStrikeToggle?: () => void;
+  onSave?: () => void;
+  onLoadFile?: (file: File) => void;
 }
 
 /** God mode is on during Vite dev (`npm run dev`) or `?god=1`. */
@@ -61,6 +64,8 @@ export class Ui {
   private speed = 1;
   private panelOpen = true;
   private strikeMode = false;
+  private logEntries: LogEntry[] = [];
+  private fileInput: HTMLInputElement | null = null;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
     this.tooltipEl = document.createElement('div');
@@ -111,6 +116,8 @@ export class Ui {
       <section class="controls" aria-label="Simulation controls">
         <button type="button" data-pause>Pause</button>
         <button type="button" data-follow class="active" title="Follow man (F)">Follow</button>
+        <button type="button" data-save title="Download save (Ctrl+S)">Save</button>
+        <button type="button" data-load title="Load a .json save">Load</button>
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
@@ -255,6 +262,24 @@ export class Ui {
         }
       });
     }
+
+    this.fileInput = document.createElement('input');
+    this.fileInput.type = 'file';
+    this.fileInput.accept = 'application/json,.json';
+    this.fileInput.hidden = true;
+    parent.appendChild(this.fileInput);
+    this.fileInput.addEventListener('change', () => {
+      const file = this.fileInput!.files?.[0];
+      this.fileInput!.value = '';
+      if (file && callbacks.onLoadFile) callbacks.onLoadFile(file);
+    });
+
+    this.root.querySelector('[data-save]')!.addEventListener('click', () => {
+      callbacks.onSave?.();
+    });
+    this.root.querySelector('[data-load]')!.addEventListener('click', () => {
+      this.fileInput?.click();
+    });
   }
 
   /** Parsed god-panel seed, or null if empty / invalid. */
@@ -364,7 +389,21 @@ export class Ui {
   }
 
   clearLog(): void {
+    this.logEntries = [];
     this.logEl.replaceChildren();
+  }
+
+  getLogEntries(): LogEntry[] {
+    return this.logEntries.slice();
+  }
+
+  /** Replace discovery log from a saved game (newest first in DOM). */
+  restoreLog(entries: LogEntry[]): void {
+    this.logEntries = entries.slice(0, 200);
+    this.logEl.replaceChildren();
+    for (const e of this.logEntries) {
+      this.logEl.appendChild(this.makeLogLi(e));
+    }
   }
 
   /** Floating label under the cursor; pass null to hide. */
@@ -385,7 +424,6 @@ export class Ui {
 
   /** Log first sighting of a tile type. */
   logDiscovery(clockLabel: string, type: TileType): void {
-    const li = document.createElement('li');
     const name =
       type === 'berry'
         ? 'BERRY'
@@ -402,30 +440,34 @@ export class Ui {
                   : type === 'campfire'
                     ? 'CAMPFIRE'
                     : TILE_LABELS[type].toUpperCase();
-    li.textContent = `${clockLabel}: Discovered ${name}`;
-    this.prependLog(li);
+    this.pushLog('discovery', clockLabel, `Discovered ${name}`);
   }
 
   logMessage(clockLabel: string, message: string): void {
-    const li = document.createElement('li');
-    li.className = 'msg';
-    li.textContent = `${clockLabel}: ${message}`;
-    this.prependLog(li);
+    this.pushLog('msg', clockLabel, message);
   }
 
   /** World events (lightning, god strike) — gold, with full clock label. */
   logEvent(clockLabel: string, message: string): void {
-    const li = document.createElement('li');
-    li.className = 'event';
-    li.textContent = `${clockLabel}: ${message}`;
-    this.prependLog(li);
+    this.pushLog('event', clockLabel, message);
   }
 
-  private prependLog(li: HTMLElement): void {
-    this.logEl.prepend(li);
+  private pushLog(kind: LogKind, clock: string, text: string): void {
+    const entry: LogEntry = { kind, clock, text };
+    this.logEntries.unshift(entry);
+    if (this.logEntries.length > 200) this.logEntries.length = 200;
+    this.logEl.prepend(this.makeLogLi(entry));
     while (this.logEl.children.length > 200) {
       this.logEl.lastElementChild?.remove();
     }
+  }
+
+  private makeLogLi(entry: LogEntry): HTMLElement {
+    const li = document.createElement('li');
+    if (entry.kind === 'msg') li.className = 'msg';
+    if (entry.kind === 'event') li.className = 'event';
+    li.textContent = `${entry.clock}: ${entry.text}`;
+    return li;
   }
 
   /** Keep Follow button in sync when pan/F/camera changes follow. */

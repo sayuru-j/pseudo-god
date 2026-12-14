@@ -4,7 +4,23 @@ import {
   generateIsland,
   MAP_SIZE,
   SPAWN_CLEARANCE,
+  type Rng,
 } from './worldgen';
+
+/** Serializable world overlay (seed + mutable sim state). */
+export interface WorldSave {
+  seed: number;
+  tiles: TileType[][];
+  known: (TileType | null)[][];
+  hasBerries: boolean[][];
+  regrowAt: number[][];
+  fireStartedAt: number[][];
+  fireDuration: number[][];
+  fireRainHours: number[][];
+  gameHours: number;
+  fireHourCursor: number;
+  rngState: number;
+}
 
 export type TileType =
   | 'grass'
@@ -100,7 +116,7 @@ export class World {
   private readonly fireRainHours: number[][];
   readonly seed: number;
   readonly spawn: GridPos;
-  private readonly rng: () => number;
+  private readonly rng: Rng;
   private gameHours = 0;
   private fireHourCursor = 0;
 
@@ -760,7 +776,54 @@ export class World {
     this.fireRainHours[y]![x] = 0;
   }
 
+  captureSave(): WorldSave {
+    return {
+      seed: this.seed,
+      tiles: cloneGrid(this.tiles),
+      known: cloneGrid(this.known),
+      hasBerries: cloneGrid(this.hasBerries),
+      regrowAt: cloneGrid(this.regrowAt),
+      fireStartedAt: cloneGrid(this.fireStartedAt),
+      fireDuration: cloneGrid(this.fireDuration),
+      fireRainHours: cloneGrid(this.fireRainHours),
+      gameHours: this.gameHours,
+      fireHourCursor: this.fireHourCursor,
+      rngState: this.rng.getState(),
+    };
+  }
+
+  restoreSave(data: WorldSave): void {
+    if (data.seed !== this.seed) {
+      throw new Error(`World seed mismatch: save ${data.seed} vs ${this.seed}`);
+    }
+    copyGrid(data.tiles, this.tiles);
+    copyGrid(data.known, this.known);
+    copyGrid(data.hasBerries, this.hasBerries);
+    copyGrid(data.regrowAt, this.regrowAt);
+    copyGrid(data.fireStartedAt, this.fireStartedAt);
+    copyGrid(data.fireDuration, this.fireDuration);
+    copyGrid(data.fireRainHours, this.fireRainHours);
+    this.gameHours = data.gameHours;
+    this.fireHourCursor = data.fireHourCursor;
+    this.rng.setState(data.rngState);
+  }
+
   findSpawn(): GridPos {
     return this.spawn;
+  }
+}
+
+function cloneGrid<T>(grid: T[][]): T[][] {
+  return grid.map((row) => row.slice());
+}
+
+function copyGrid<T>(src: T[][], dest: T[][]): void {
+  for (let y = 0; y < dest.length; y++) {
+    const s = src[y];
+    const d = dest[y]!;
+    if (!s || s.length !== d.length) {
+      throw new Error(`Grid size mismatch at row ${y}`);
+    }
+    for (let x = 0; x < d.length; x++) d[x] = s[x]!;
   }
 }
