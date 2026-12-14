@@ -10,6 +10,8 @@ export type SpeedPreset = 1 | 2 | 4;
 export interface UiCallbacks {
   onPauseToggle: () => void;
   onSpeedChange: (speed: number) => void;
+  /** Toggle camera follow on/off. */
+  onFollowToggle: () => void;
   /** Apply a specific seed (from input / reset). */
   onLoadSeed: (seed: number) => void;
   /**
@@ -35,12 +37,16 @@ export class Ui {
   private seedEl: HTMLElement;
   private logEl: HTMLElement;
   private pauseBtn: HTMLButtonElement;
+  private followBtn: HTMLButtonElement;
   private speedBtns: HTMLButtonElement[] = [];
   private speedInput: HTMLInputElement | null = null;
   private seedInput: HTMLInputElement | null = null;
   private tooltipEl: HTMLElement;
+  private toggleBtn: HTMLButtonElement;
   private paused = false;
+  private following = true;
   private speed = 1;
+  private panelOpen = true;
 
   constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
     this.tooltipEl = document.createElement('div');
@@ -51,6 +57,11 @@ export class Ui {
     this.root = document.createElement('div');
     this.root.id = 'hud';
     this.root.innerHTML = `
+      <button type="button" class="hud-toggle" data-hud-toggle title="Hide panel (H)" aria-expanded="true" aria-controls="hud-body">
+        <span class="hud-toggle-icon" aria-hidden="true">‹</span>
+        <span class="hud-toggle-label">Panel</span>
+      </button>
+      <div id="hud-body" class="hud-body">
       <header class="hud-header">
         <h1>Tales of the Pseudo God</h1>
         <p class="meta">seed <span data-seed></span>${GOD_MODE ? ' · <span class="god-badge">GOD</span>' : ''}</p>
@@ -85,6 +96,7 @@ export class Ui {
       </section>
       <section class="controls" aria-label="Simulation controls">
         <button type="button" data-pause>Pause</button>
+        <button type="button" data-follow class="active" title="Follow man (F)">Follow</button>
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <div class="speeds" role="group" aria-label="Speed">
           <button type="button" data-speed="1" class="active">1×</button>
@@ -112,6 +124,7 @@ export class Ui {
         <h2>Discoveries</h2>
         <ul data-log></ul>
       </section>
+      </div>
     `;
 
     parent.appendChild(this.root);
@@ -127,17 +140,42 @@ export class Ui {
     this.seedEl = this.root.querySelector('[data-seed]')!;
     this.logEl = this.root.querySelector('[data-log]')!;
     this.pauseBtn = this.root.querySelector('[data-pause]')!;
+    this.followBtn = this.root.querySelector('[data-follow]')!;
+    this.toggleBtn = this.root.querySelector('[data-hud-toggle]')!;
     this.speedInput = this.root.querySelector('[data-god-speed]');
     this.seedInput = this.root.querySelector('[data-god-seed]');
 
     this.renderInventorySlots([]);
     this.setSeed(seed);
+    this.syncFollowBtn();
+
+    this.toggleBtn.addEventListener('click', () => {
+      this.setPanelOpen(!this.panelOpen);
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'h' && e.key !== 'H') return;
+      const t = e.target;
+      if (
+        t instanceof HTMLInputElement ||
+        t instanceof HTMLTextAreaElement ||
+        (t instanceof HTMLElement && t.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      this.setPanelOpen(!this.panelOpen);
+    });
 
     this.pauseBtn.addEventListener('click', () => {
       this.paused = !this.paused;
       this.pauseBtn.textContent = this.paused ? 'Resume' : 'Pause';
       this.pauseBtn.classList.toggle('active', this.paused);
       callbacks.onPauseToggle();
+    });
+
+    this.followBtn.addEventListener('click', () => {
+      callbacks.onFollowToggle();
     });
 
     this.root.querySelector('[data-new-world]')!.addEventListener('click', () => {
@@ -311,6 +349,34 @@ export class Ui {
     while (this.logEl.children.length > 200) {
       this.logEl.lastElementChild?.remove();
     }
+  }
+
+  /** Keep Follow button in sync when pan/F/camera changes follow. */
+  setFollowing(on: boolean): void {
+    this.following = on;
+    this.syncFollowBtn();
+  }
+
+  private syncFollowBtn(): void {
+    this.followBtn.classList.toggle('active', this.following);
+    this.followBtn.textContent = this.following ? 'Follow: On' : 'Follow: Off';
+    this.followBtn.title = this.following
+      ? 'Stop following (F)'
+      : 'Follow man (F)';
+  }
+
+  setPanelOpen(open: boolean): void {
+    this.panelOpen = open;
+    this.root.classList.toggle('collapsed', !open);
+    this.toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.toggleBtn.title = open ? 'Hide panel (H)' : 'Show panel (H)';
+    this.toggleBtn.querySelector('.hud-toggle-icon')!.textContent = open
+      ? '‹'
+      : '›';
+  }
+
+  get isPanelOpen(): boolean {
+    return this.panelOpen;
   }
 
   get isPaused(): boolean {

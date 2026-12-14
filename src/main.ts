@@ -79,7 +79,10 @@ async function boot(): Promise<void> {
   entityLayer.addChild(manGfx);
   const floats: ActiveFloat[] = [];
   const minimap = new Minimap(appRoot);
-  const cam = createCameraController();
+  let ui!: Ui;
+  const cam = createCameraController((following) => {
+    ui.setFollowing(following);
+  });
   worldLayer.scale.set(
     Math.max(0.85, cam.minZoomFor(pixi, sim.world.size)),
   );
@@ -91,6 +94,13 @@ async function boot(): Promise<void> {
     onSpeedChange: (s: number) => {
       speed = Math.max(0, s);
     },
+    onFollowToggle: () => {
+      if (cam.isFollowing()) {
+        cam.setFollow(false);
+      } else {
+        cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
+      }
+    },
     onLoadSeed: (seed: number) => {
       loadWorld(seed);
     },
@@ -100,7 +110,7 @@ async function boot(): Promise<void> {
     },
   };
 
-  const ui = new Ui(appRoot, sim.seed, uiCallbacks);
+  ui = new Ui(appRoot, sim.seed, uiCallbacks);
   const clock = () => formatGameClock(sim.gameHours);
 
   /** Accumulates fractional game hours; drained in fixed 1-minute steps. */

@@ -10,6 +10,15 @@ const FOLLOW_LERP = 0.12;
 
 export interface CameraController {
   breakFollow(): void;
+  /** Enable or disable follow; enabling recentres on the man. */
+  setFollow(
+    on: boolean,
+    man?: Man,
+    pixi?: Application,
+    worldLayer?: Container,
+    mapSize?: number,
+  ): void;
+  isFollowing(): boolean;
   snapToMan(
     man: Man,
     pixi: Application,
@@ -36,8 +45,16 @@ export interface CameraController {
   clamp(worldLayer: Container, pixi: Application, mapSize: number): void;
 }
 
-export function createCameraController(): CameraController {
+export function createCameraController(
+  onFollowChange?: (following: boolean) => void,
+): CameraController {
   let following = true;
+
+  const setFollowing = (on: boolean): void => {
+    if (following === on) return;
+    following = on;
+    onFollowChange?.(following);
+  };
 
   const minZoomFor = (pixi: Application, mapSize: number): number => {
     const b = mapScreenBounds(mapSize);
@@ -100,16 +117,37 @@ export function createCameraController(): CameraController {
     clamp(layer, pixi, mapSize);
   };
 
+  const snapToMan = (
+    man: Man,
+    pixi: Application,
+    layer: Container,
+    mapSize: number,
+  ): void => {
+    const zMin = minZoomFor(pixi, mapSize);
+    if (layer.scale.x < zMin) layer.scale.set(zMin);
+    setFollowing(true);
+    centerOn(man, pixi, layer, mapSize, true);
+  };
+
   return {
     breakFollow() {
-      following = false;
+      setFollowing(false);
     },
-    snapToMan(man, pixi, layer, mapSize) {
-      following = true;
-      const zMin = minZoomFor(pixi, mapSize);
-      if (layer.scale.x < zMin) layer.scale.set(zMin);
-      centerOn(man, pixi, layer, mapSize, true);
+    setFollow(on, man, pixi, layer, mapSize) {
+      if (on) {
+        if (man && pixi && layer && mapSize !== undefined) {
+          snapToMan(man, pixi, layer, mapSize);
+        } else {
+          setFollowing(true);
+        }
+      } else {
+        setFollowing(false);
+      }
     },
+    isFollowing() {
+      return following;
+    },
+    snapToMan,
     tick(man, pixi, layer, mapSize) {
       if (following) centerOn(man, pixi, layer, mapSize, false);
       else clamp(layer, pixi, mapSize);
@@ -200,7 +238,11 @@ export function setupCameraControls(
         return;
       }
       e.preventDefault();
-      cam.snapToMan(getMan(), pixi, worldLayer, getMapSize());
+      if (cam.isFollowing()) {
+        cam.setFollow(false);
+      } else {
+        cam.snapToMan(getMan(), pixi, worldLayer, getMapSize());
+      }
     }
   });
 }
