@@ -11,8 +11,11 @@ const GRASS_CLUMP_SALT = 0x67a55e5
 /** Max land elevation (0.22 + 2.15) with a little headroom, used to pack R. */
 const ELEVATION_RANGE = 2.5
 
-/** Vertices per tile edge on the terrain mesh / elevation texture. */
-export const TERRAIN_RES = 2
+/**
+ * Vertices per tile edge on the terrain mesh / elevation texture.
+ * 4× upsample of the tile grid so coasts can curve instead of stair-step.
+ */
+export const TERRAIN_RES = 4
 
 /** World y of the water plane (sea and freshwater share it). */
 export const SEA_LEVEL = 0.02
@@ -21,8 +24,14 @@ export const SEA_LEVEL = 0.02
 const SEA_BED = -0.2
 const POND_BED = -0.12
 
-/** Tiles from the coast at which sea reaches full depth. */
-const DEEP_TILES = 8
+/** Metres of water column that map to full deep colour (matches WaterSurface). */
+const DEEP_METRES = 1.5
+
+/** Max coast slope (~25°). tan(25°) ≈ 0.466. */
+const MAX_COAST_SLOPE = 0.466
+
+/** Domain-warp amplitude near the coast (tiles). */
+const COAST_WARP = 0.6
 
 const GRASS_HEX = Palette.grassMain
 const DIRT_HEX = Palette.ground
@@ -247,43 +256,6 @@ function biomeWeights(
 }
 
 /**
- * Chamfer distance (tiles) from every tile to the nearest tile where `seed`
- * is true. Seeds are 0; unreachable tiles stay large.
- */
-function distanceField(size: number, seed: (i: number) => boolean): Float32Array {
-  const dist = new Float32Array(size * size).fill(1e6)
-  for (let i = 0; i < dist.length; i++) if (seed(i)) dist[i] = 0
-  const D = Math.SQRT2
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const i = y * size + x
-      let d = dist[i]!
-      if (x > 0) d = Math.min(d, dist[i - 1]! + 1)
-      if (y > 0) {
-        d = Math.min(d, dist[i - size]! + 1)
-        if (x > 0) d = Math.min(d, dist[i - size - 1]! + D)
-        if (x < size - 1) d = Math.min(d, dist[i - size + 1]! + D)
-      }
-      dist[i] = d
-    }
-  }
-  for (let y = size - 1; y >= 0; y--) {
-    for (let x = size - 1; x >= 0; x--) {
-      const i = y * size + x
-      let d = dist[i]!
-      if (x < size - 1) d = Math.min(d, dist[i + 1]! + 1)
-      if (y < size - 1) {
-        d = Math.min(d, dist[i + size]! + 1)
-        if (x < size - 1) d = Math.min(d, dist[i + size + 1]! + D)
-        if (x > 0) d = Math.min(d, dist[i + size - 1]! + D)
-      }
-      dist[i] = d
-    }
-  }
-  return dist
-}
-
-/**
  * Bakes tile data into textures the grass / ground / water shaders sample by
  * world xz, and owns the smooth height field the terrain mesh stands on.
  *
@@ -448,21 +420,15 @@ export class IslandTerrain {
     return this.sampleSurfaceY(x, z)
   }
 
-  /** Normalised depth (0 land .. 1 deep) at a world xz, bilinear over tiles. */
+  /**
+   * Normalised depth (0 land .. 1 deep) at a world xz, from the continuous
+   * heightfield: `(seaLevel - height) / DEEP_METRES`. Same field the mesh and
+   * water plane read — no tile-distance staircases.
+   */
   sampleWaterDepth(worldX: number, worldZ: number): number {
     if (!this.world) return 0
-    const size = this.size
-    const fx = Math.min(size - 1, Math.max(0, worldX - 0.5))
-    const fz = Math.min(size - 1, Math.max(0, worldZ - 0.5))
-    const x0 = Math.min(size - 2, Math.floor(fx))
-    const z0 = Math.min(size - 2, Math.floor(fz))
-    const tx = fx - x0
-    const tz = fz - z0
-    const d = this.depth
-    const i = z0 * size + x0
-    const a = d[i]! * (1 - tx) + d[i + 1]! * tx
-    const b = d[i + size]! * (1 - tx) + d[i + size + 1]! * tx
-    return a * (1 - tz) + b * tz
+    const h = this.sampleSurfaceY(worldX, worldZ)
+    return Math.min(1, Math.max(0, (SEA_LEVEL - h) / DEEP_METRES))
   }
 
   /**
@@ -538,9 +504,11 @@ export class IslandTerrain {
   }
 
   /**
-   * Height grid from a smoothed island mask: bilinear landness, two blur
-   * passes, plus low-frequency domain-warp on the shore so coasts are curves
-   * instead of tile staircases.
+   * Continuous heightfield: tile samples → 4× bicubic upsample → 2 Gaussian
+   * blurs → coast-only domain warp (~0.6 tiles) → slope clamp (~25°).
+   * Mesh, water depth, beach band and grass all read this same field.
+   * Gameplay stays on the tile grid; at each tile centre, water tiles stay
+   * below sea level and land tiles stay above it (soft nudge, no cell clamp).
    */
   private computeHeights(): void {
     const world = this.world
@@ -557,101 +525,145 @@ export class IslandTerrain {
       }
     }
 
-    // Two separable blurs on the land mask (soft shoreline).
-    const blurMask = (src: Float32Array): Float32Array => {
-      const tmp = new Float32Array(size * size)
-      const out = new Float32Array(size * size)
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const l = src[y * size + Math.max(0, x - 1)]!
-          const c = src[y * size + x]!
-          const r = src[y * size + Math.min(size - 1, x + 1)]!
-          tmp[y * size + x] = l * 0.25 + c * 0.5 + r * 0.25
-        }
-      }
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const u = tmp[Math.max(0, y - 1) * size + x]!
-          const c = tmp[y * size + x]!
-          const d = tmp[Math.min(size - 1, y + 1) * size + x]!
-          out[y * size + x] = u * 0.25 + c * 0.5 + d * 0.25
-        }
-      }
-      return out
+    // Catmull-Rom cubic on a 1D slice of a size×size field.
+    const cubic1D = (p0: number, p1: number, p2: number, p3: number, t: number): number => {
+      const t2 = t * t
+      const t3 = t2 * t
+      return (
+        0.5 *
+        (2 * p1 +
+          (-p0 + p2) * t +
+          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+          (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+      )
     }
-    const softMask = blurMask(blurMask(landMask))
-
-    const sampleBilinear = (field: Float32Array, fx: number, fz: number): number => {
+    const sampleAt = (field: Float32Array, ix: number, iy: number): number => {
+      const x = ix < 0 ? 0 : ix > size - 1 ? size - 1 : ix
+      const y = iy < 0 ? 0 : iy > size - 1 ? size - 1 : iy
+      return field[y * size + x]!
+    }
+    const sampleBicubic = (field: Float32Array, fx: number, fz: number): number => {
       const x = Math.min(size - 1, Math.max(0, fx))
       const z = Math.min(size - 1, Math.max(0, fz))
-      const x0 = Math.min(size - 2, Math.floor(x))
-      const z0 = Math.min(size - 2, Math.floor(z))
-      const tx = x - x0
-      const tz = z - z0
-      const i = z0 * size + x0
-      const a = field[i]! * (1 - tx) + field[i + 1]! * tx
-      const b = field[i + size]! * (1 - tx) + field[i + size + 1]! * tx
-      return a * (1 - tz) + b * tz
+      const x1 = Math.floor(x)
+      const z1 = Math.floor(z)
+      const tx = x - x1
+      const tz = z - z1
+      const col = (ox: number): number => {
+        const c0 = sampleAt(field, x1 + ox, z1 - 1)
+        const c1 = sampleAt(field, x1 + ox, z1)
+        const c2 = sampleAt(field, x1 + ox, z1 + 1)
+        const c3 = sampleAt(field, x1 + ox, z1 + 2)
+        return cubic1D(c0, c1, c2, c3, tz)
+      }
+      return cubic1D(col(-1), col(0), col(1), col(2), tx)
     }
+
+    // Separable 5-tap Gaussian ([1,4,6,4,1]/16), two passes.
+    const gaussianBlur = (src: Float32Array, dim: number): Float32Array => {
+      const pass = (input: Float32Array): Float32Array => {
+        const tmp = new Float32Array(dim * dim)
+        const out = new Float32Array(dim * dim)
+        const at = (f: Float32Array, x: number, y: number) =>
+          f[y * dim + Math.min(dim - 1, Math.max(0, x))]!
+        for (let y = 0; y < dim; y++) {
+          for (let x = 0; x < dim; x++) {
+            tmp[y * dim + x] =
+              (at(input, x - 2, y) +
+                at(input, x - 1, y) * 4 +
+                at(input, x, y) * 6 +
+                at(input, x + 1, y) * 4 +
+                at(input, x + 2, y)) /
+              16
+          }
+        }
+        for (let y = 0; y < dim; y++) {
+          for (let x = 0; x < dim; x++) {
+            out[y * dim + x] =
+              (at(tmp, x, y - 2) +
+                at(tmp, x, y - 1) * 4 +
+                at(tmp, x, y) * 6 +
+                at(tmp, x, y + 1) * 4 +
+                at(tmp, x, y + 2)) /
+              16
+          }
+        }
+        return out
+      }
+      return pass(pass(src))
+    }
+
+    const softMask = gaussianBlur(landMask, size)
+    const softElev = gaussianBlur(tileElev, size)
 
     const warpSeed = (world.seed ^ 0xc0a5c0a5) >>> 0
     const warpSeed2 = (warpSeed ^ 0x9e3779b9) >>> 0
-    const WARP = 0.65
     const raw = new Float32Array(grid * grid)
     for (let gz = 0; gz < grid; gz++) {
       for (let gx = 0; gx < grid; gx++) {
         const wx = gx / TERRAIN_RES
         const wz = gz / TERRAIN_RES
-        // Low-frequency domain warp on the shore edge.
+        // Warp only near the coast (landness ≈ 0.5); inland / open sea stay still.
+        const preLand = sampleBicubic(softMask, wx - 0.5, wz - 0.5)
+        const coast = Math.max(0, 1 - Math.abs(preLand - 0.5) * 2)
+        const coastW = coast * coast
         const n1 = valueNoise2D(warpSeed, wx * 0.07, wz * 0.07)
         const n2 = valueNoise2D(warpSeed2, wx * 0.07 + 17.3, wz * 0.07 + 9.1)
-        const sx = wx - 0.5 + (n1 - 0.5) * WARP
-        const sz = wz - 0.5 + (n2 - 0.5) * WARP
-        const landness = sampleBilinear(softMask, sx, sz)
-        const landH = sampleBilinear(tileElev, sx, sz)
-        // Smooth land ↔ seabed blend (curved shore, not binary steps).
+        const sx = wx - 0.5 + (n1 - 0.5) * COAST_WARP * coastW
+        const sz = wz - 0.5 + (n2 - 0.5) * COAST_WARP * coastW
+        const landness = sampleBicubic(softMask, sx, sz)
+        const landH = sampleBicubic(softElev, sx, sz)
         const edge = landness * landness * (3 - 2 * landness)
+        // Bed from sampled elevation when already underwater, else sea bed.
         const bed = landH < SEA_LEVEL ? landH : SEA_BED
-        raw[gz * grid + gx] = bed + (Math.max(landH, SEA_LEVEL + 0.04) - bed) * edge
+        const landTop = Math.max(landH, SEA_LEVEL + 0.04)
+        raw[gz * grid + gx] = bed + (landTop - bed) * edge
       }
     }
 
-    // Two 1-2-1 blur passes on the height field.
-    const blurHeight = (src: Float32Array): Float32Array => {
-      const tmp = new Float32Array(grid * grid)
-      const out = new Float32Array(grid * grid)
-      for (let gz = 0; gz < grid; gz++) {
-        for (let gx = 0; gx < grid; gx++) {
-          const l = src[gz * grid + Math.max(0, gx - 1)]!
-          const c = src[gz * grid + gx]!
-          const r = src[gz * grid + Math.min(grid - 1, gx + 1)]!
-          tmp[gz * grid + gx] = l * 0.25 + c * 0.5 + r * 0.25
-        }
-      }
-      for (let gz = 0; gz < grid; gz++) {
-        for (let gx = 0; gx < grid; gx++) {
-          const u = tmp[Math.max(0, gz - 1) * grid + gx]!
-          const c = tmp[gz * grid + gx]!
-          const d = tmp[Math.min(grid - 1, gz + 1) * grid + gx]!
-          out[gz * grid + gx] = u * 0.25 + c * 0.5 + d * 0.25
-        }
-      }
-      return out
-    }
     const heights = this.heights
-    heights.set(blurHeight(blurHeight(raw)))
+    heights.set(gaussianBlur(raw, grid))
 
-    // Keep sea / ponds below the water plane after blur (small basins otherwise
-    // fill in and read as dry sand pits with a pink shore halo).
-    for (let gz = 0; gz < grid; gz++) {
-      for (let gx = 0; gx < grid; gx++) {
-        const tx = Math.min(size - 1, Math.max(0, Math.floor(gx / TERRAIN_RES)))
-        const tz = Math.min(size - 1, Math.max(0, Math.floor(gz / TERRAIN_RES)))
-        const type = world.get(tx, tz)
-        if (type !== 'sea' && type !== 'freshwater') continue
-        const bed = type === 'freshwater' ? POND_BED : SEA_BED
-        const i = gz * grid + gx
-        heights[i] = Math.min(heights[i]!, bed + 0.02)
+    // Cap slope ≈ 25° so banks never read as vertical purple-shadow walls.
+    const cell = 1 / TERRAIN_RES
+    const maxDh = MAX_COAST_SLOPE * cell
+    for (let pass = 0; pass < 2; pass++) {
+      for (let gz = 0; gz < grid; gz++) {
+        for (let gx = 0; gx < grid; gx++) {
+          const i = gz * grid + gx
+          let h = heights[i]!
+          if (gx > 0) {
+            const n = heights[i - 1]!
+            if (h - n > maxDh) h = n + maxDh
+            else if (n - h > maxDh) h = n - maxDh
+          }
+          if (gz > 0) {
+            const n = heights[i - grid]!
+            if (h - n > maxDh) h = n + maxDh
+            else if (n - h > maxDh) h = n - maxDh
+          }
+          heights[i] = h
+        }
+      }
+    }
+
+    // Soft tile-centre agreement with the sim (no whole-cell clamp = no stairs).
+    for (let ty = 0; ty < size; ty++) {
+      for (let tx = 0; tx < size; tx++) {
+        const type = world.get(tx, ty)
+        const cx = Math.round((tx + 0.5) * TERRAIN_RES)
+        const cz = Math.round((ty + 0.5) * TERRAIN_RES)
+        if (cx < 0 || cz < 0 || cx >= grid || cz >= grid) continue
+        const i = cz * grid + cx
+        const h = heights[i]!
+        if (type === 'sea' || type === 'freshwater') {
+          if (h >= SEA_LEVEL - 0.01) {
+            const bed = type === 'freshwater' ? POND_BED : SEA_BED
+            heights[i] = Math.min(h, (SEA_LEVEL + bed) * 0.5)
+          }
+        } else if (h < SEA_LEVEL + 0.03) {
+          heights[i] = SEA_LEVEL + 0.04
+        }
       }
     }
 
@@ -669,10 +681,6 @@ export class IslandTerrain {
     const biome = this.biomeTexture.image.data as Uint8Array
     const weights: [number, number, number, number] = [0, 0, 0, 0]
 
-    // Water depth from distance to shore (sea) / bank (freshwater).
-    const seaDist = distanceField(size, (i) => world.tiles[(i / size) | 0]![i % size] !== 'sea')
-    const freshDist = distanceField(size, (i) => world.tiles[(i / size) | 0]![i % size] !== 'freshwater')
-
     const spawn = world.findSpawn()
 
     for (let y = 0; y < size; y++) {
@@ -680,15 +688,14 @@ export class IslandTerrain {
         const type = world.get(x, y)
         const i = y * size + x
         const i4 = i * 4
-        const elevation = this.tileElev[i]!
+        // Continuous height at the tile centre (same field as the mesh / water).
+        const elevation = this.sampleSurfaceY(x + 0.5, y + 0.5)
         data[i4] = Math.round(Math.min(1, Math.max(0, elevation / ELEVATION_RANGE)) * 255)
         data[i4 + 1] = Math.round(
           grassDensity(world, x, y, type, spawn.x, spawn.y) * 255,
         )
 
-        let depth = 0
-        if (type === 'sea') depth = Math.min(1, Math.max(0, (seaDist[i]! - 0.5) / DEEP_TILES))
-        else if (type === 'freshwater') depth = Math.min(0.55, 0.14 + freshDist[i]! * 0.1)
+        const depth = Math.min(1, Math.max(0, (SEA_LEVEL - elevation) / DEEP_METRES))
         this.depth[i] = depth
         data[i4 + 2] = Math.round(depth * 255)
         data[i4 + 3] = type === 'freshwater' ? 255 : 0
