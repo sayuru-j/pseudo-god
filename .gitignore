@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# High-poly source backup for world prop GLBs (~1GB); regen with npm run lowpoly:world
+public/models/env/world_assets_hi/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

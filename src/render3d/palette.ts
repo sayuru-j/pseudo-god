@@ -1,0 +1,103 @@
+/**
+ * Scene palette for the three.js renderer. Folio-2025 exact hexes where noted;
+ * every coloured surface / light / fog / prop tint in `src/render3d/` must use
+ * these named constants.
+ */
+
+/** Hex string form (`#rrggbb`) for TSL `color()` / CSS. */
+export const Palette = {
+  // Water (folio Terrain.js stops)
+  seaShore: '#ffa94e',
+  seaShallow: '#5bc2b9',
+  seaDeep: '#13375f',
+  foam: '#ffffff',
+
+  // Grass (folio)
+  grassMain: '#b8b62e',
+  grassVariation: '#d8cf3b',
+  grassDry: '#d8cf3b',
+
+  // Ground (folio bare land)
+  ground: '#ffa94e',
+  groundWarm: '#ffcf8b',
+
+  // Sand / beach
+  sand: '#ebd1a3',
+  sandWet: '#eec3af',
+
+  // Rock (folio slab / stone)
+  rock: '#c8c2c1',
+  rockShaded: '#a87762',
+  rockDark: '#7c7691',
+
+  // Soil / wood
+  soil: '#988165',
+  wood: '#a49876',
+  trunk: '#574e37',
+  trunkDark: '#4a413c',
+  bark: '#b36d45',
+
+  // Fire / heat
+  fire: '#e56202',
+  fireHot: '#ec3f1c',
+  embers: '#c30e3a',
+
+  // Flowers
+  flowerPink: '#ed719f',
+  flowerPurple: '#c366ef',
+  flowerPale: '#fde6e1',
+  flowerYellow: '#e4a90c',
+
+  // Cherry leaves (folio World colours)
+  cherryLeaf: '#ff6d6d',
+  cherryShade: '#ff9990',
+
+  // Birch / oak foliage (folio)
+  oakLeafA: '#b4b536',
+  oakLeafB: '#d8cf3b',
+  birchLeafA: '#ff4f2b',
+  birchLeafB: '#ff903f',
+
+  // Man
+  manShirt: '#ec3f1c',
+  manSkin: '#eec3af',
+  manHair: '#1e0603',
+
+  // Lighting / atmosphere (folio day defaults)
+  sun: '#ffd2c2',
+  shadow: '#6d3fff',
+  fog: '#00ffff',
+  fogB: '#9b89ff',
+  bounce: '#82487f',
+
+  // Day cycle (folio DayCycles.js exact)
+  duskLight: '#ff8181',
+  duskShadow: '#4e009c',
+  duskFogA: '#3e53ff',
+  duskFogB: '#ff4ce4',
+  nightLight: '#3240ff',
+  nightShadow: '#2f00db',
+  nightFogA: '#10266f',
+  nightFogB: '#490a42',
+  dawnLight: '#ffa882',
+  dawnShadow: '#db004f',
+  dawnFogA: '#f885ff',
+  dawnFogB: '#ff7d24',
+
+  // UI accents
+  uiAccent: '#e56202',
+
+  // Burnt trees
+  burntTrunk: '#4a413c',
+  burntChar: '#1e0603',
+} as const;
+
+export type PaletteKey = keyof typeof Palette;
+
+/** Numeric `0xrrggbb` for THREE lights / materials that want a number. */
+export const PaletteHex: { [K in PaletteKey]: number } = Object.fromEntries(
+  (Object.keys(Palette) as PaletteKey[]).map((key) => [
+    key,
+    Number.parseInt(Palette[key].slice(1), 16),
+  ]),
+) as { [K in PaletteKey]: number };

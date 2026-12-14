@@ -1,0 +1,1415 @@
+import * as THREE from 'three/webgpu';
+import { texture, uv, vec4 } from 'three/tsl';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TILE_METERS, WALK_SPEED_MPS } from '../iso';
+import type { Man } from '../man';
+import type { TileType, World } from '../world';
+import { createRng } from '../worldgen';
+import { Camera3D } from './camera3d';
+import { Environment, type EnvContext, type EnvQuality, type EnvSyncExtras } from './env';
+import { Palette, PaletteHex } from './palette';
+import type { FittedWorldMesh } from './env/worldAssets';
+
+const MAX_MAN_SPEED = 8;
+/** Continuous visual walk — matches sim TILE_WALK_SECONDS at 1×. */
+const WALK_TILES_PER_SEC = WALK_SPEED_MPS / TILE_METERS;
+const RUN_TILES_PER_SEC = WALK_TILES_PER_SEC * 1.85;
+const SCARE_HOLD_SEC = 3.8;
+const SCARE_LIGHTNING_RADIUS = 14;
+const SCARE_FIRE_RADIUS = 7;
+const YAW_SMOOTH = 9;
+const LOCO_FADE = 0.38;
+/** How many procedural rock meshes to bake (picked per stone tile). */
+const ROCK_VARIANT_COUNT = 4;
+const ROCK_GEO_SEED = 0x70c5;
+
+/**
+ * Props still drawn as simple instanced meshes. Trees, bushes and burning
+ * trees are owned by `Environment`.
+ */
+const PROP_KINDS = ['stone', 'stump', 'burntStump', 'campfire'] as const;
+
+type PropKind = (typeof PROP_KINDS)[number];
+type ManAnimKey =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'drink'
+  | 'eat'
+  | 'sleep'
+  | 'pick'
+  | 'die';
+
+const MAN_LEGACY_URL = '/models/man.glb';
+
+/** Pack under `public/models/man/` — mesh from idle, clips from each file. */
+const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
+  { key: 'idle', url: '/models/man/man_idle.glb', prefer: /idle/i },
+  { key: 'walk', url: '/models/man/man_walking.glb', prefer: /walk/i },
+  { key: 'run', url: '/models/man/man_running.glb', prefer: /run/i },
+  { key: 'drink', url: '/models/man/man_drinking.glb', prefer: /drink/i },
+  { key: 'eat', url: '/models/man/man_eating.glb', prefer: /eat|drink/i },
+  { key: 'sleep', url: '/models/man/man_sleeping.glb', prefer: /sleep/i },
+  { key: 'pick', url: '/models/man/man_picking.glb', prefer: /collect|pick|gather/i },
+  { key: 'die', url: '/models/man/man_dying.glb', prefer: /dead|die|dying/i },
+];
+
+const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'run']);
+
+const PROP_COLOR: Record<PropKind, number> = {
+  stone: PaletteHex.rock,
+  stump: PaletteHex.trunk,
+  burntStump: PaletteHex.burntTrunk,
+  campfire: PaletteHex.fire,
+};
+
+const PROP_HEIGHT: Record<PropKind, number> = {
+  stone: 0.48,
+  stump: 0.32,
+  burntStump: 0.32,
+  campfire: 0.5,
+};
+
+/**
+ * Procedural rock: icosahedron with seeded vertex displacement, flat-shaded.
+ * Bottom sits slightly below y=0 so placed stones sink a little.
+ */
+function createRockGeometry(variant: number): THREE.BufferGeometry {
+  const rng = createRng((ROCK_GEO_SEED ^ Math.imul(variant + 1, 0x9e3779b1)) >>> 0);
+  const detail = variant % 2 === 0 ? 0 : 1;
+  const base = new THREE.IcosahedronGeometry(0.32 + rng() * 0.08, detail);
+  const pos = base.attributes.position as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const radial = 0.72 + rng() * 0.55;
+    const bump = 1 + (rng() - 0.5) * 0.4;
+    v.multiplyScalar(radial * bump);
+    v.y *= 0.78 + rng() * 0.35;
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  pos.needsUpdate = true;
+  const geo = base.toNonIndexed();
+  base.dispose();
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  if (box) {
+    // Slight Y sink so the mesh embeds in the ground.
+    geo.translate(0, -box.min.y - 0.06, 0);
+  }
+  return geo;
+}
+
+export interface RenderStats {
+  fps: number;
+  calls: number;
+  triangles: number;
+  zoom: number;
+}
+
+type EnvFogRef = EnvContext['fog'];
+
+/** Man stand-in colours from the scene palette. */
+const MAN_SHIRT = PaletteHex.manShirt;
+const MAN_SKIN = PaletteHex.manSkin;
+const MAN_HAIR = PaletteHex.manHair;
+
+interface LowPolyLimbs {
+  person: THREE.Group;
+  legL: THREE.Group;
+  legR: THREE.Group;
+  armL: THREE.Group;
+  armR: THREE.Group;
+}
+
+/** Lambert node material that blends in the environment fog at the end. */
+class FoggedLambertMaterial extends THREE.MeshLambertNodeMaterial {
+  envFog: EnvFogRef | null = null;
+
+  override setupOutput(builder: THREE.NodeBuilder, outputNode: THREE.Node): THREE.Node {
+    const out = super.setupOutput(builder, outputNode) as THREE.Node<'vec4'>;
+    const fog = this.envFog;
+    if (!fog) return out;
+    return vec4(fog.strength.mix(out.rgb, fog.color), out.a);
+  }
+}
+
+/**
+ * Perspective folio-style view of the live world (WebGPU, WebGL2 fallback).
+ * Reads tiles, heights, and the man. Does not change sim rules.
+ */
+export class Renderer3D {
+  /** baseRatio max (1 = closest). Kept for API compat with __R3D.maxZoom. */
+  readonly maxZoom = 1;
+
+  private readonly renderer: THREE.WebGPURenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly cam: Camera3D;
+  private readonly env: Environment;
+  private readonly amb: THREE.AmbientLight;
+  private readonly dummy = new THREE.Object3D();
+  private readonly manFocus = new THREE.Vector3();
+  private ready = false;
+
+  private readonly propRoot = new THREE.Group();
+  private readonly manGroup = new THREE.Group();
+  private readonly manShadow: THREE.Mesh;
+
+  private readonly propMeshes: THREE.InstancedMesh[] = [];
+  private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
+  private readonly propMaterial = new Map<PropKind, FoggedLambertMaterial>();
+  /** Procedural rock variants (used when no stone GLB overrides the mesh). */
+  private readonly stoneGeometries: THREE.BufferGeometry[] = [];
+  private readonly stoneMaterials: FoggedLambertMaterial[] = [];
+  private useProceduralRocks = true;
+  private readonly ownedGeos: THREE.BufferGeometry[] = [];
+
+  private world: World | null = null;
+  private quality: EnvQuality;
+  private viewRadius = 30;
+  private yaw = Math.PI / 4;
+  private clipMode: 'none' | 'multi' = 'none';
+  private animKey: ManAnimKey | null = null;
+  private limbs: LowPolyLimbs | null = null;
+  private walkPhase = 0;
+  private walkBlend = 0;
+  private readonly manMaterials: THREE.Material[] = [];
+  private mixer: THREE.AnimationMixer | null = null;
+  private readonly manActions = new Map<ManAnimKey, THREE.AnimationAction>();
+
+  /** Continuous display position (tile space); chases sim dest each frame. */
+  private readonly displayXZ = new THREE.Vector2();
+  private displayReady = false;
+  private scareUntil = 0;
+  private readonly scareAt = new THREE.Vector2();
+  private simSpeed = 1;
+
+  private readonly manFeet = new THREE.Vector3();
+  private readonly prevFeet = new THREE.Vector3();
+  private readonly manVel = new THREE.Vector3();
+  private readonly rawVel = new THREE.Vector3();
+  private hasPrevFeet = false;
+
+  private fps = 0;
+  private winTime = 0;
+  private winFrames = 0;
+  private calls = 0;
+  private tris = 0;
+  private statsAcc = 0;
+  private backendLabel = '…';
+  /** Only created in dev builds (`import.meta.env.DEV`). */
+  private readonly statsEl: HTMLElement | null = null;
+  private readonly resizeObserver: ResizeObserver;
+  private readonly host: HTMLElement;
+  private readonly detachPointer: () => void;
+
+  get camera(): THREE.PerspectiveCamera {
+    return this.cam.camera;
+  }
+
+  constructor(host: HTMLElement, quality: EnvQuality = 'high') {
+    this.host = host;
+    this.quality = quality;
+    const canvas = document.createElement('canvas');
+    host.appendChild(canvas);
+    // WebGPU when available, WebGL2 backend otherwise (automatic).
+    this.renderer = new THREE.WebGPURenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setClearColor(PaletteHex.fog, 1);
+
+    this.cam = new Camera3D({ qualityHigh: quality === 'high' });
+
+    // The sun (DirectionalLight) and fog/background belong to Environment.
+    // Warm, soft fill (the key light + purple shadows come from Environment).
+    this.amb = new THREE.AmbientLight(PaletteHex.sun, 0.35);
+    this.scene.add(this.amb);
+
+    this.env = new Environment({
+      scene: this.scene,
+      camera: this.cam.camera,
+      renderer: this.renderer,
+      quality,
+      viewRadius: this.viewRadius,
+    });
+
+    this.buildPlaceholders();
+
+    this.manGroup.scale.setScalar(1.3);
+    this.mountLowPolyPerson();
+
+    // Soft violet contact blob only — real drop shadow comes from the sun.
+    const shadowGeo = new THREE.CircleGeometry(0.42, 32);
+    shadowGeo.rotateX(-Math.PI / 2);
+    this.ownedGeos.push(shadowGeo);
+    const shadowMat = new THREE.MeshBasicNodeMaterial({
+      color: PaletteHex.shadow,
+      opacity: 0.14,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.manMaterials.push(shadowMat);
+    this.manShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    this.manShadow.renderOrder = -1;
+    this.manShadow.scale.set(1.35, 1, 0.85);
+
+    this.scene.add(this.propRoot, this.manGroup, this.manShadow);
+
+    if (import.meta.env.DEV) {
+      const statsEl = document.createElement('div');
+      statsEl.id = 'r3d-stats';
+      statsEl.style.cssText = [
+        'position:fixed',
+        'top:12px',
+        'right:12px',
+        'z-index:30',
+        'padding:6px 8px',
+        'font:13px/1.35 ui-monospace,Consolas,monospace',
+        `color:${Palette.foam}`,
+        `background:color-mix(in srgb, ${Palette.burntChar} 55%, transparent)`,
+        'border-radius:6px',
+        'pointer-events:none',
+        'white-space:pre',
+      ].join(';');
+      host.ownerDocument.body.appendChild(statsEl);
+      this.statsEl = statsEl;
+    }
+    host.addEventListener('wheel', this.onWheel, { passive: false });
+    this.detachPointer = this.cam.attachPointer(host);
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(host);
+    this.resize();
+    this.updateViewRadius();
+  }
+
+  /** Keep the UI Follow button in sync when pan / F toggles follow. */
+  setOnFollowChange(cb: (following: boolean) => void): void {
+    this.cam.setOnFollowChange(cb);
+  }
+
+  isFollowing(): boolean {
+    return this.cam.isFollowing();
+  }
+
+  /** Enable follow (snaps next sync) or free-look. */
+  setFollow(on: boolean): void {
+    this.cam.setFollow(on);
+  }
+
+  /** Stop tracking the man (e.g. after a pan). */
+  breakFollow(): void {
+    this.cam.breakFollow();
+  }
+
+  /** While targeting a god strike, disable drag-pan so clicks pick trees. */
+  setPanningEnabled(on: boolean): void {
+    this.cam.setPanningEnabled(on);
+  }
+
+  /**
+   * Raycast screen coords onto y=0 and return the containing tile, or null
+   * outside the world.
+   */
+  pickTile(clientX: number, clientY: number): { x: number; y: number } | null {
+    const world = this.world;
+    if (!world) return null;
+    return this.cam.pickTile(this.host, clientX, clientY, (x, y) => world.inBounds(x, y));
+  }
+
+  setOverview(on: boolean): void {
+    this.cam.setOverview(on);
+    // Folio-style: no grass carpet when flying out over the island.
+    const grass = this.env.grass;
+    if (grass?.mesh) grass.mesh.visible = !on;
+  }
+
+  toggleOverview(): void {
+    this.cam.toggleOverview();
+  }
+
+  setOrbit(on: boolean): void {
+    this.cam.setOrbit(on);
+  }
+
+  setBaseRatio(r: number): void {
+    this.cam.setBaseRatio(r);
+  }
+
+  getBaseRatio(): number {
+    return this.cam.baseRatio;
+  }
+
+  getDayProgress(): number {
+    return this.env.dayCycles?.dayProgress ?? 0;
+  }
+
+  isNight(): boolean {
+    return this.env.dayCycles?.isNight ?? false;
+  }
+
+  setDofStrength(strength: number): void {
+    this.cam.dofStrength = strength;
+    this.env.setDofStrength(strength);
+  }
+
+  setBloomStrength(strength: number): void {
+    this.env.setBloomStrength(strength);
+  }
+
+  setFogEnabled(on: boolean): void {
+    this.env.ctx.fog?.setEnabled(on);
+  }
+
+  setShadowsEnabled(on: boolean): void {
+    this.env.ctx.lighting.setShadowsEnabled(on);
+    this.renderer.shadowMap.enabled = on;
+  }
+
+  setWindStrength(value: number): void {
+    this.env.ctx.wind.setStrength(Math.min(1, Math.max(0.05, value)));
+  }
+
+  /** Apply persisted / panel view settings (visual only). */
+  applyViewSettings(s: {
+    timeMode?: string;
+    dayProgress?: number;
+    freezeTime?: boolean;
+    weather?: string;
+    baseRatio?: number;
+    overview?: boolean;
+    orbit?: boolean;
+    bloomStrength?: number;
+    dofStrength?: number;
+    fogEnabled?: boolean;
+    windStrength?: number;
+    shadowsEnabled?: boolean;
+  }): void {
+    const cycles = this.env.dayCycles;
+    if (cycles) {
+      if (s.freezeTime !== undefined) cycles.setFrozen(s.freezeTime);
+      if (s.timeMode === 'auto') {
+        cycles.setManualProgress(null);
+      } else if (s.timeMode === 'manual' && s.dayProgress !== undefined) {
+        cycles.setManualProgress(s.dayProgress);
+      } else if (
+        s.timeMode === 'day' ||
+        s.timeMode === 'dusk' ||
+        s.timeMode === 'night' ||
+        s.timeMode === 'dawn'
+      ) {
+        cycles.setPreset(s.timeMode);
+      }
+      if (s.weather && s.weather !== 'auto') {
+        const storm =
+          s.weather === 'storm' ? 1 : s.weather === 'rain' ? 0.55 : s.weather === 'cloudy' ? 0.35 : 0;
+        cycles.setStorm(storm);
+      }
+    }
+    if (s.baseRatio !== undefined) this.setBaseRatio(s.baseRatio);
+    if (s.overview !== undefined) this.setOverview(s.overview);
+    if (s.orbit !== undefined) this.setOrbit(s.orbit);
+    if (s.bloomStrength !== undefined) this.setBloomStrength(s.bloomStrength);
+    if (s.dofStrength !== undefined && !this.cam.overview) this.setDofStrength(s.dofStrength);
+    if (s.fogEnabled !== undefined) this.setFogEnabled(s.fogEnabled);
+    if (s.windStrength !== undefined) this.setWindStrength(s.windStrength);
+    if (s.shadowsEnabled !== undefined) this.setShadowsEnabled(s.shadowsEnabled);
+  }
+
+  /** Init the GPU backend + environment, then load man.glb and prop GLBs. */
+  async init(): Promise<void> {
+    await this.renderer.init();
+    this.backendLabel = backendName(this.renderer);
+    await this.env.init();
+    await Promise.all([this.loadMan(), this.loadProps()]);
+    this.ensurePropMaterials();
+    this.updateViewRadius();
+    this.ready = true;
+  }
+
+  setWorld(world: World): void {
+    this.world = world;
+    this.hasPrevFeet = false;
+    this.displayReady = false;
+    this.scareUntil = 0;
+    this.cam.setWorldSize(world.size);
+    this.cam.setFollow(true);
+    // Environment builds the smooth terrain mesh + water for this world.
+    this.env.setWorld(world, world.seed);
+    this.rebuildProps();
+  }
+
+  /**
+   * Follow the man, crossfade clips, and refresh props when tiles change.
+   * `velHint` is unused when continuous display locomotion is active (kept for API).
+   * `simSpeed` scales visual walk/run so high game-speed still catches the sim.
+   */
+  sync(
+    man: Man,
+    dt: number,
+    tilesDirty: boolean,
+    velHint?: { x: number; y: number },
+    extras?: EnvSyncExtras,
+    simSpeed = 1,
+  ): void {
+    const world = this.world;
+    if (!world) return;
+    this.simSpeed = Math.max(0, simSpeed);
+    void velHint;
+
+    const scared = this.updateScare(man, world);
+    const locoSpeed = this.advanceDisplay(man, dt, scared);
+    const feet = this.env.sampleSurfaceY(this.displayXZ.x + 0.5, this.displayXZ.y + 0.5);
+    this.manFeet.set(this.displayXZ.x + 0.5, feet, this.displayXZ.y + 0.5);
+    this.manGroup.position.copy(this.manFeet);
+    this.manGroup.rotation.y = this.yaw;
+    this.applyManAnim(man, locoSpeed, scared);
+    this.mixer?.update(dt);
+    this.animateLowPoly(locoSpeed > 0.05, dt);
+
+    // Velocity from continuous display (tiles/sec → world xz).
+    if (this.hasPrevFeet && dt > 1e-4) {
+      this.rawVel.set(
+        (this.manFeet.x - this.prevFeet.x) / dt,
+        0,
+        (this.manFeet.z - this.prevFeet.z) / dt,
+      );
+    } else {
+      this.rawVel.set(0, 0, 0);
+    }
+    const speed = this.rawVel.length();
+    if (speed > MAX_MAN_SPEED) this.rawVel.multiplyScalar(MAX_MAN_SPEED / speed);
+    this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, dt)));
+    this.prevFeet.copy(this.manFeet);
+    this.hasPrevFeet = true;
+
+    this.manShadow.position.set(this.manFeet.x, this.manFeet.y + 0.02, this.manFeet.z);
+
+    // Camera first: Environment projects the man through it.
+    this.manFocus.set(this.manFeet.x, this.manFeet.y + 0.7, this.manFeet.z);
+    this.cam.update(this.manFocus, dt);
+    this.updateViewRadius();
+    // Overview tweens cam.dofStrength; keep the post pass in sync.
+    this.env.setDofStrength(this.cam.dofStrength);
+
+    this.env.sync(this.manFeet, this.manVel, this.cam.focus, dt, tilesDirty, extras);
+
+    const cycles = this.env.ctx.dayCycles;
+    if (cycles) this.amb.color.copy(cycles.lightColor);
+
+    if (tilesDirty) {
+      this.rebuildProps();
+    }
+
+    this.winTime += dt;
+    this.winFrames += 1;
+    if (this.winTime >= 0.5) {
+      this.fps = this.winFrames / this.winTime;
+      this.winTime = 0;
+      this.winFrames = 0;
+    }
+  }
+
+  render(): void {
+    if (!this.ready) return;
+    // Cheap DOF (high quality) draws through its own pipeline; otherwise plain render.
+    if (!this.env.render(this.scene, this.camera)) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    // WebGPU Info uses per-frame `drawCalls`; cumulative `calls` is lifetime total.
+    const info = this.renderer.info.render as {
+      drawCalls?: number;
+      calls: number;
+      triangles: number;
+    };
+    this.calls = info.drawCalls ?? info.calls;
+    this.tris = this.renderer.info.render.triangles;
+    this.statsAcc += 1;
+    if (this.statsAcc >= 15 && this.statsEl) {
+      this.statsAcc = 0;
+      const s = this.getStats();
+      const q = this.quality === 'high' ? 'H' : 'L';
+      this.statsEl.textContent = `3D ${this.backendLabel} [${q}]  ${s.fps.toFixed(0)} fps\n${s.calls} draws   ${s.triangles} tris\nzoom ${s.zoom.toFixed(2)}`;
+    }
+  }
+
+  getStats(): RenderStats {
+    const fps =
+      this.fps || (this.winTime > 0.05 ? this.winFrames / this.winTime : 0);
+    return {
+      fps,
+      calls: this.calls,
+      triangles: this.tris,
+      zoom: this.cam.smoothedRatio,
+    };
+  }
+
+  /**
+   * API compat: values in 0..1 are treated as baseRatio; otherwise remap from
+   * the old ortho zoom scale (≈0.4..6) into 0..1.
+   */
+  setZoom(z: number): void {
+    if (z >= 0 && z <= 1) {
+      this.cam.setBaseRatio(z);
+      return;
+    }
+    const t = (z - 0.4) / (6 - 0.4);
+    this.cam.setBaseRatio(Math.min(1, Math.max(0, t)));
+  }
+
+  /** Scene inventory for the fps bench / debugging draw-call spikes. */
+  debugScene(): { meshes: number; instanced: number; objects: number } {
+    let meshes = 0;
+    let instanced = 0;
+    let objects = 0;
+    this.scene.traverse((obj) => {
+      objects += 1;
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      meshes += 1;
+      if ((mesh as THREE.InstancedMesh).isInstancedMesh) instanced += 1;
+    });
+    return { meshes, instanced, objects };
+  }
+
+  setQuality(q: EnvQuality): void {
+    this.quality = q;
+    this.cam.setQualityHigh(q === 'high');
+    this.env.setQuality(q);
+  }
+
+  /** Visual-only lightning at a world xz (tile coordinate + 0.5 for a tile centre). */
+  strikeLightning(x: number, z: number): void {
+    this.env.strikeLightning(x, z);
+    this.scareAt.set(x - 0.5, z - 0.5);
+    this.scareUntil = performance.now() / 1000 + SCARE_HOLD_SEC;
+  }
+
+  getQuality(): EnvQuality {
+    return this.quality;
+  }
+
+  dispose(): void {
+    this.ready = false;
+    this.resizeObserver.disconnect();
+    this.host.removeEventListener('wheel', this.onWheel);
+    this.detachPointer();
+    this.cam.dispose();
+    this.env.dispose();
+    this.renderer.dispose();
+    this.statsEl?.remove();
+    for (const geo of this.ownedGeos) geo.dispose();
+    for (const mat of this.propMaterial.values()) mat.dispose();
+    for (const mat of this.manMaterials) mat.dispose();
+  }
+
+  private readonly onWheel = (ev: WheelEvent): void => {
+    ev.preventDefault();
+    this.cam.onWheel(ev.deltaY);
+  };
+
+  private resize(): void {
+    const canvas = this.renderer.domElement;
+    const host = canvas.parentElement;
+    const w = host?.clientWidth || window.innerWidth;
+    const h = host?.clientHeight || window.innerHeight;
+    if (w < 2 || h < 2) return;
+    this.renderer.setSize(w, h, false);
+    this.cam.resize(w / Math.max(1, h));
+  }
+
+  /** Match the grass carpet / shadow frustum / fog band to what the camera sees. */
+  private updateViewRadius(): void {
+    this.env.ctx.optimalArea = this.cam.optimalArea;
+    const radius = this.cam.optimalArea.radius;
+    if (Math.abs(radius - this.viewRadius) < 0.5 && this.ready) return;
+    this.viewRadius = radius;
+    this.env.setViewRadius(radius);
+  }
+
+  private buildPlaceholders(): void {
+    for (let i = 0; i < ROCK_VARIANT_COUNT; i++) {
+      const rock = createRockGeometry(i);
+      this.stoneGeometries.push(rock);
+      this.ownedGeos.push(rock);
+    }
+    // Fallback single stone geo (GLB override / non-variant path).
+    this.propGeometry.set('stone', this.stoneGeometries[0]!);
+
+    const stump = new THREE.BoxGeometry(0.36, 0.3, 0.36);
+    stump.translate(0, 0.15, 0);
+    const fire = new THREE.ConeGeometry(0.22, 0.5, 5);
+    fire.translate(0, 0.25, 0);
+    const pairs: [PropKind, THREE.BufferGeometry][] = [
+      ['stump', stump],
+      ['burntStump', stump],
+      ['campfire', fire],
+    ];
+    const seen = new Set<THREE.BufferGeometry>();
+    for (const [kind, geo] of pairs) {
+      this.propGeometry.set(kind, geo);
+      if (!seen.has(geo)) {
+        seen.add(geo);
+        this.ownedGeos.push(geo);
+      }
+    }
+  }
+
+  private ensurePropMaterials(): void {
+    for (const kind of PROP_KINDS) {
+      if (this.propMaterial.has(kind)) continue;
+      const flat = kind === 'stone';
+      const mat = new FoggedLambertMaterial({
+        color: PROP_COLOR[kind],
+        flatShading: flat,
+      });
+      mat.envFog = this.env.ctx.fog ?? null;
+      if (kind === 'campfire') {
+        mat.emissive.setHex(PaletteHex.fire);
+        mat.emissiveIntensity = 0.7;
+      }
+      this.propMaterial.set(kind, mat);
+    }
+    if (!this.stoneMaterials.length) {
+      const rock = new FoggedLambertMaterial({
+        color: PaletteHex.rock,
+        flatShading: true,
+      });
+      rock.envFog = this.env.ctx.fog ?? null;
+      const shaded = new FoggedLambertMaterial({
+        color: PaletteHex.rockShaded,
+        flatShading: true,
+      });
+      shaded.envFog = this.env.ctx.fog ?? null;
+      this.stoneMaterials.push(rock, shaded);
+    } else {
+      for (const mat of this.stoneMaterials) mat.envFog = this.env.ctx.fog ?? null;
+    }
+  }
+
+  private rebuildProps(): void {
+    this.clearProps();
+    const world = this.world;
+    if (!world) return;
+    this.ensurePropMaterials();
+    const buckets = new Map<PropKind, { x: number; y: number; top: number }[]>();
+    const size = world.size;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const type = world.get(x, y);
+        const kind = propKindOf(type);
+        if (!kind) continue;
+        let list = buckets.get(kind);
+        if (!list) {
+          list = [];
+          buckets.set(kind, list);
+        }
+        list.push({ x, y, top: this.env.sampleSurfaceY(x + 0.5, y + 0.5) });
+      }
+    }
+    for (const [kind, list] of buckets) {
+      if (kind === 'stone' && this.useProceduralRocks && this.stoneGeometries.length) {
+        this.rebuildStoneProps(world, list);
+        continue;
+      }
+      const geo = this.propGeometry.get(kind);
+      const mat = this.propMaterial.get(kind);
+      if (!geo || !mat || !list.length) continue;
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      for (let i = 0; i < list.length; i++) {
+        const cell = list[i]!;
+        const rng = createRng((world.seed ^ cell.x ^ Math.imul(cell.y, 0x85ebca6b)) >>> 0);
+        this.dummy.position.set(
+          cell.x + 0.5 + (rng() - 0.5) * 0.45,
+          cell.top,
+          cell.y + 0.5 + (rng() - 0.5) * 0.45,
+        );
+        this.dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        const s = 0.88 + rng() * 0.22;
+        this.dummy.scale.set(s, s, s);
+        this.dummy.updateMatrix();
+        mesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      this.propRoot.add(mesh);
+      this.propMeshes.push(mesh);
+    }
+  }
+
+  /** Scatter procedural rock variants inside stone tiles (seeded, not grid-centred). */
+  private rebuildStoneProps(
+    world: World,
+    list: { x: number; y: number; top: number }[],
+  ): void {
+    const variantBuckets: { x: number; y: number; top: number }[][] = Array.from(
+      { length: this.stoneGeometries.length },
+      () => [],
+    );
+    for (const cell of list) {
+      const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
+      const variant = Math.floor(rng() * this.stoneGeometries.length) % this.stoneGeometries.length;
+      variantBuckets[variant]!.push(cell);
+    }
+    for (let v = 0; v < variantBuckets.length; v++) {
+      const cells = variantBuckets[v]!;
+      const geo = this.stoneGeometries[v];
+      const mat = this.stoneMaterials[v % this.stoneMaterials.length];
+      if (!geo || !mat || !cells.length) continue;
+      const mesh = new THREE.InstancedMesh(geo, mat, cells.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      for (let i = 0; i < cells.length; i++) {
+        const cell = cells[i]!;
+        const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
+        // Consume the variant roll so placement matches the bucket seed stream.
+        rng();
+        const ox = (rng() - 0.5) * 0.55;
+        const oz = (rng() - 0.5) * 0.55;
+        const scale = 0.6 + rng() * 0.8;
+        const sink = 0.04 + rng() * 0.08;
+        this.dummy.position.set(cell.x + 0.5 + ox, cell.top - sink, cell.y + 0.5 + oz);
+        this.dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
+        this.dummy.scale.set(scale, scale * (0.85 + rng() * 0.3), scale);
+        this.dummy.updateMatrix();
+        mesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      this.propRoot.add(mesh);
+      this.propMeshes.push(mesh);
+    }
+  }
+
+  private clearProps(): void {
+    for (const mesh of this.propMeshes) {
+      mesh.removeFromParent();
+      mesh.dispose();
+    }
+    this.propMeshes.length = 0;
+  }
+
+  /** Procedural stand-in when /models/man.glb is missing: head, torso, 4 limbs. */
+  private mountLowPolyPerson(): void {
+    this.clearManVisual();
+    const shirt = new THREE.MeshLambertNodeMaterial({ color: MAN_SHIRT });
+    const skin = new THREE.MeshLambertNodeMaterial({ color: MAN_SKIN });
+    const hair = new THREE.MeshLambertNodeMaterial({ color: MAN_HAIR });
+    this.manMaterials.push(shirt, skin, hair);
+
+    const legLen = 0.72;
+    const armLen = 0.56;
+    const torsoH = 0.58;
+    const shoulderY = legLen + torsoH - 0.04;
+
+    const person = new THREE.Group();
+    person.name = 'man-lowpoly';
+
+    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D) => {
+      this.ownedGeos.push(geo);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // Torso (red shirt) and head (skin sphere).
+    const torso = add(new THREE.BoxGeometry(0.44, torsoH, 0.26), shirt, person);
+    torso.position.set(0, legLen + torsoH / 2, 0);
+    const head = add(new THREE.SphereGeometry(0.17, 14, 10), skin, person);
+    head.position.set(0, legLen + torsoH + 0.19, 0);
+    const hairCap = add(new THREE.SphereGeometry(0.155, 12, 8), hair, person);
+    hairCap.position.set(0, legLen + torsoH + 0.26, -0.02);
+    hairCap.scale.set(1, 0.55, 1);
+
+    // Limbs hang from pivots at the hips / shoulders so they can swing.
+    const limb = (
+      x: number,
+      y: number,
+      length: number,
+      width: number,
+      mat: THREE.Material,
+    ): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, y, 0);
+      const geo = new THREE.BoxGeometry(width, length, width);
+      geo.translate(0, -length / 2, 0);
+      add(geo, mat, pivot);
+      person.add(pivot);
+      return pivot;
+    };
+    const legL = limb(-0.11, legLen, legLen, 0.17, skin);
+    const legR = limb(0.11, legLen, legLen, 0.17, skin);
+    const armL = limb(-0.29, shoulderY, armLen, 0.13, skin);
+    const armR = limb(0.29, shoulderY, armLen, 0.13, skin);
+
+    this.manGroup.add(person);
+    this.limbs = { person, legL, legR, armL, armR };
+    this.mixer = null;
+    this.manActions.clear();
+    this.animKey = null;
+    this.clipMode = 'none';
+  }
+
+  /** Swing the procedural person's limbs while walking; settle when idle. */
+  private animateLowPoly(moving: boolean, dt: number): void {
+    const limbs = this.limbs;
+    if (!limbs) return;
+    if (moving) this.walkPhase += dt * 9;
+    const target = moving ? 1 : 0;
+    this.walkBlend += (target - this.walkBlend) * (1 - Math.exp(-10 * Math.max(0, dt)));
+    const swing = Math.sin(this.walkPhase) * 0.75 * this.walkBlend;
+    limbs.legL.rotation.x = swing;
+    limbs.legR.rotation.x = -swing;
+    limbs.armL.rotation.x = -swing * 0.8;
+    limbs.armR.rotation.x = swing * 0.8;
+    limbs.person.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.045 * this.walkBlend;
+  }
+
+  /**
+   * Load `public/models/man/*.glb` — mesh from idle, all action clips on one mixer.
+   * Falls back to legacy `/models/man.glb`, then the procedural person.
+   */
+  private async loadMan(): Promise<void> {
+    const buffers = await Promise.all(
+      MAN_PACK.map(async (row) => ({ ...row, buf: await fetchGlb(row.url) })),
+    );
+    const idleRow = buffers.find((row) => row.key === 'idle' && row.buf);
+    if (idleRow?.buf) {
+      try {
+        const idleGltf = await parseGlb(idleRow.buf);
+        const clips: Partial<Record<ManAnimKey, THREE.AnimationClip | null>> = {
+          idle: pickManClip(idleGltf, idleRow.prefer),
+        };
+        for (const row of buffers) {
+          if (row.key === 'idle' || !row.buf) continue;
+          const gltf = await parseGlb(row.buf);
+          clips[row.key] = pickManClip(gltf, row.prefer);
+          disposeObjectTree(gltf.scene);
+        }
+        this.mountManModel(idleGltf, clips);
+        return;
+      } catch (err) {
+        console.warn('[render3d] man pack failed, trying legacy man.glb', err);
+      }
+    }
+
+    const legacy = await fetchGlb(MAN_LEGACY_URL);
+    if (!legacy) {
+      console.info('[render3d] man models missing — low-poly person');
+      return;
+    }
+    try {
+      const gltf = await parseGlb(legacy);
+      this.mountManModel(gltf, {
+        idle: pickManClip(gltf, /idle/i),
+        walk: gltf.animations.find((c) => /walk|move/i.test(c.name) && !/idle/i.test(c.name)) ?? null,
+        run: pickManClip(gltf, /run/i),
+      });
+    } catch (err) {
+      console.warn('[render3d] man.glb failed, using low-poly person', err);
+      this.mountLowPolyPerson();
+    }
+  }
+
+  private mountManModel(
+    gltf: GLTF,
+    clips: Partial<Record<ManAnimKey, THREE.AnimationClip | null>>,
+  ): void {
+    this.clearManVisual();
+    const model = gltf.scene;
+    fitManHeight(model, 1.65);
+    model.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+    });
+    this.manGroup.add(model);
+
+    const idleSrc = clips.idle ?? null;
+    if (!idleSrc) {
+      this.clipMode = 'none';
+      return;
+    }
+
+    const locked = rootMotionLocks(model);
+    this.mixer = new THREE.AnimationMixer(model);
+    this.manActions.clear();
+
+    for (const key of Object.keys(clips) as ManAnimKey[]) {
+      const src = clips[key];
+      if (!src) continue;
+      const clip = inplaceClip(src, locked);
+      const action = this.mixer.clipAction(clip);
+      if (key === 'die') {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+      } else {
+        action.setLoop(THREE.LoopRepeat, Infinity);
+      }
+      action.setEffectiveWeight(0);
+      this.manActions.set(key, action);
+    }
+
+    const idle = this.manActions.get('idle');
+    if (!idle) {
+      this.clipMode = 'none';
+      return;
+    }
+    idle.enabled = true;
+    idle.setEffectiveWeight(1);
+    idle.play();
+    this.animKey = 'idle';
+    this.clipMode = 'multi';
+    console.info(
+      `[render3d] man clips: ${[...this.manActions.keys()].join(', ')}`,
+    );
+  }
+
+  private clearManVisual(): void {
+    this.mixer?.stopAllAction();
+    this.mixer = null;
+    this.manActions.clear();
+    this.animKey = null;
+    this.clipMode = 'none';
+    this.limbs = null;
+    for (const child of [...this.manGroup.children]) {
+      child.removeFromParent();
+    }
+  }
+
+  /**
+   * Chase the sim's current tile destination every frame so motion is continuous
+   * instead of jumping once per game-minute step.
+   * @returns display speed in tiles/sec
+   */
+  private advanceDisplay(man: Man, dt: number, scared: boolean): number {
+    const targetX = man.x;
+    const targetY = man.y;
+    if (!this.displayReady) {
+      const p = man.renderPos();
+      this.displayXZ.set(p.x, p.y);
+      this.displayReady = true;
+      return 0;
+    }
+
+    const dx = targetX - this.displayXZ.x;
+    const dy = targetY - this.displayXZ.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-4) {
+      this.displayXZ.set(targetX, targetY);
+      return 0;
+    }
+
+    // Paused / 0× — freeze the visual mid-stride.
+    if (this.simSpeed <= 1e-6) return 0;
+
+    const sick = man.walkSpeedFactor;
+    const base = (scared ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC) * sick;
+    // Keep up with the sim clock; if we lag more than ~1.5 tiles, surge a bit.
+    const catchUp = dist > 1.5 ? Math.min(2.4, 1 + (dist - 1.5) * 0.55) : 1;
+    const tilesPerSec = base * this.simSpeed * catchUp;
+    const step = tilesPerSec * Math.max(0, dt);
+    if (step >= dist) {
+      this.displayXZ.set(targetX, targetY);
+    } else {
+      this.displayXZ.x += (dx / dist) * step;
+      this.displayXZ.y += (dy / dist) * step;
+    }
+
+    const targetYaw = Math.atan2(dx, dy);
+    this.yaw = dampAngle(this.yaw, targetYaw, YAW_SMOOTH, dt);
+    return Math.min(tilesPerSec, dist / Math.max(dt, 1e-4));
+  }
+
+  /** Lightning nearby or burning trees close by → brief run. */
+  private updateScare(man: Man, world: World): boolean {
+    const now = performance.now() / 1000;
+    const mx = this.displayReady ? this.displayXZ.x : man.x;
+    const my = this.displayReady ? this.displayXZ.y : man.y;
+
+    if (now < this.scareUntil) {
+      const d = Math.hypot(mx - this.scareAt.x, my - this.scareAt.y);
+      if (d <= SCARE_LIGHTNING_RADIUS) return true;
+    }
+
+    const ix = Math.round(mx);
+    const iy = Math.round(my);
+    const r = SCARE_FIRE_RADIUS;
+    for (let y = iy - r; y <= iy + r; y++) {
+      for (let x = ix - r; x <= ix + r; x++) {
+        if (!world.inBounds(x, y)) continue;
+        if (world.tiles[y]![x] !== 'burningTree') continue;
+        if ((x - mx) * (x - mx) + (y - my) * (y - my) <= r * r) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Map sim action → clip. Locomotion (walk / scare-run) wins while moving;
+   * stationary poses use drink / eat / sleep / pick; death plays once.
+   */
+  private applyManAnim(man: Man, locoSpeed: number, scared: boolean): void {
+    if (this.clipMode !== 'multi' || !this.mixer || !this.manActions.has('idle')) return;
+
+    const key = this.resolveManAnimKey(man, locoSpeed, scared);
+    const next = this.manActions.get(key) ?? this.manActions.get('idle');
+    if (!next) return;
+
+    if (key === 'die') {
+      this.mixer.timeScale = 1;
+    } else if (LOCO_KEYS.has(key)) {
+      const expected = key === 'run' ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC;
+      const paced =
+        locoSpeed > 0.04
+          ? locoSpeed / Math.max(expected * Math.max(this.simSpeed, 0.05), 1e-3)
+          : 0.85;
+      this.mixer.timeScale = THREE.MathUtils.clamp(paced, 0.7, 1.45);
+    } else {
+      this.mixer.timeScale = 1;
+    }
+
+    if (key === this.animKey) return;
+    const prevKey = this.animKey;
+    this.animKey = key;
+
+    for (const action of this.manActions.values()) {
+      if (action === next) continue;
+      action.fadeOut(LOCO_FADE);
+    }
+    next.enabled = true;
+    const softLoco =
+      prevKey !== null && LOCO_KEYS.has(prevKey) && LOCO_KEYS.has(key);
+    if (softLoco) {
+      next.setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
+    } else {
+      next.reset().setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
+    }
+  }
+
+  private resolveManAnimKey(
+    man: Man,
+    locoSpeed: number,
+    scared: boolean,
+  ): ManAnimKey {
+    if (!man.alive || man.action === 'dead') {
+      return this.manActions.has('die') ? 'die' : 'idle';
+    }
+    if (locoSpeed > 0.04 || man.moving) {
+      if (scared && this.manActions.has('run')) return 'run';
+      if (this.manActions.has('walk')) return 'walk';
+      if (this.manActions.has('run')) return 'run';
+      return 'idle';
+    }
+    switch (man.action) {
+      case 'drink':
+        return this.manActions.has('drink') ? 'drink' : 'idle';
+      case 'eat':
+        return this.manActions.has('eat')
+          ? 'eat'
+          : this.manActions.has('drink')
+            ? 'drink'
+            : 'idle';
+      case 'sleep':
+        return this.manActions.has('sleep') ? 'sleep' : 'idle';
+      case 'gather':
+      case 'craft':
+        return this.manActions.has('pick') ? 'pick' : 'idle';
+      default:
+        return 'idle';
+    }
+  }
+
+  /** Textured (or tinted) fogged material for a world_assets mesh. */
+  private makeWorldPropMaterial(asset: FittedWorldMesh, fallback: number): FoggedLambertMaterial {
+    const mat = new FoggedLambertMaterial({
+      color: 0xffffff,
+      flatShading: false,
+    });
+    if (asset.map) {
+      asset.map.colorSpace = THREE.SRGBColorSpace;
+      asset.map.flipY = false;
+      asset.map.needsUpdate = true;
+      mat.colorNode = texture(asset.map, uv()).rgb;
+    } else {
+      mat.color.setHex(asset.tint || fallback);
+    }
+    mat.envFog = this.env.ctx.fog ?? null;
+    return mat;
+  }
+
+  private async loadProps(): Promise<void> {
+    // Prefer `world_assets` (rocks / stumps) loaded with the environment pack.
+    const wa = this.env.getWorldAssets();
+    if (wa) {
+      if (wa.rocks.length) {
+        for (const geo of this.stoneGeometries) geo.dispose();
+        this.stoneGeometries.length = 0;
+        for (const mat of this.stoneMaterials) mat.dispose();
+        this.stoneMaterials.length = 0;
+
+        for (const rock of wa.rocks) {
+          this.stoneGeometries.push(rock.geometry);
+          this.ownedGeos.push(rock.geometry);
+          this.stoneMaterials.push(this.makeWorldPropMaterial(rock, PaletteHex.rock));
+        }
+        this.propGeometry.set('stone', this.stoneGeometries[0]!);
+        this.useProceduralRocks = true;
+        console.info(`[render3d] world_assets rocks ×${wa.rocks.length}`);
+      }
+      if (wa.stump) {
+        this.propGeometry.set('stump', wa.stump.geometry);
+        this.ownedGeos.push(wa.stump.geometry);
+        this.propMaterial.set('stump', this.makeWorldPropMaterial(wa.stump, PaletteHex.trunk));
+        console.info('[render3d] world_assets tree_stump');
+      }
+      if (wa.burntStump) {
+        this.propGeometry.set('burntStump', wa.burntStump.geometry);
+        this.ownedGeos.push(wa.burntStump.geometry);
+        this.propMaterial.set(
+          'burntStump',
+          this.makeWorldPropMaterial(wa.burntStump, PaletteHex.burntTrunk),
+        );
+        console.info('[render3d] world_assets burnt_stump');
+      }
+    }
+
+    // Optional extras from `/models/props` (campfire, etc.).
+    const urls = (await listPropUrls()).filter((url) => {
+      const stem = url.split('/').pop()?.replace(/\.glb$/i, '') ?? '';
+      return kindsForStem(stem) !== null;
+    });
+    const buffers = await Promise.all(urls.map(async (url) => ({ url, buf: await fetchGlb(url) })));
+    const loaded = buffers.filter((row): row is { url: string; buf: ArrayBuffer } => row.buf !== null);
+    if (!loaded.length) {
+      if (!wa?.rocks.length && !wa?.stump) {
+        console.info('[render3d] no prop GLBs — procedural rocks / box props');
+      }
+      return;
+    }
+    const claimed = new Set<PropKind>();
+    if (wa?.stump) claimed.add('stump');
+    if (wa?.burntStump) claimed.add('burntStump');
+    if (wa?.rocks.length) claimed.add('stone');
+    for (const row of loaded) {
+      const stem = row.url.split('/').pop()?.replace(/\.glb$/i, '') ?? '';
+      const kinds = kindsForStem(stem)?.filter((kind) => !claimed.has(kind));
+      if (!kinds?.length) continue;
+      try {
+        const gltf = await parseGlb(row.buf);
+        const height = PROP_HEIGHT[kinds[0]!] ?? 1;
+        const geo = collectGeometry(gltf.scene, height);
+        if (!geo) continue;
+        this.ownedGeos.push(geo);
+        for (const kind of kinds) {
+          this.propGeometry.set(kind, geo);
+          claimed.add(kind);
+          if (kind === 'stone') this.useProceduralRocks = false;
+        }
+        console.info(`[render3d] prop ${stem}.glb → ${kinds.join(', ')}`);
+      } catch (err) {
+        console.warn(`[render3d] failed ${row.url}`, err);
+      }
+    }
+  }
+}
+
+function backendName(renderer: THREE.WebGPURenderer): string {
+  const backend = renderer.backend as unknown as { isWebGPUBackend?: boolean };
+  return backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
+}
+
+/** Only the props Environment does not own (no trees / bushes). */
+function propKindOf(type: TileType): PropKind | null {
+  switch (type) {
+    case 'stone':
+      return 'stone';
+    case 'stump':
+      return 'stump';
+    case 'burntStump':
+      return 'burntStump';
+    case 'campfire':
+      return 'campfire';
+    default:
+      return null;
+  }
+}
+
+function kindsForStem(stem: string): PropKind[] | null {
+  const s = stem.toLowerCase().replace(/[_-]/g, '');
+  if (s.includes('burning') || s.includes('tree') || s.includes('pine') || s.includes('oak')) {
+    return null;
+  }
+  if (s.includes('bush') || s.includes('berry') || s.includes('shrub')) return null;
+  if (s.includes('camp') || s === 'fire') return ['campfire'];
+  if (s.includes('rock') || s.includes('stone') || s.includes('boulder')) return ['stone'];
+  if (s.includes('stump') || s.includes('log')) return ['stump', 'burntStump'];
+  return null;
+}
+
+async function listPropUrls(): Promise<string[]> {
+  const defaults = [
+    '/models/props/rock.glb',
+    '/models/props/stone.glb',
+    '/models/props/boulder.glb',
+    '/models/props/stump.glb',
+    '/models/props/campfire.glb',
+    '/models/props/fire.glb',
+  ];
+  try {
+    const res = await fetch('/models/props/index.json');
+    if (!res.ok) return defaults;
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) return defaults;
+    const extra = data
+      .filter((name): name is string => typeof name === 'string' && name.endsWith('.glb'))
+      .map((name) => `/models/props/${name.replace(/^\/+/, '')}`);
+    return [...new Set([...extra, ...defaults])];
+  } catch {
+    return defaults;
+  }
+}
+
+async function fetchGlb(url: string): Promise<ArrayBuffer | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const type = res.headers.get('content-type') ?? '';
+    if (type.includes('text/html')) return null;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength < 20) return null;
+    const magic = new Uint8Array(buf, 0, 4);
+    if (magic[0] !== 0x67 || magic[1] !== 0x6c || magic[2] !== 0x54 || magic[3] !== 0x46) {
+      return null;
+    }
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function parseGlb(buf: ArrayBuffer): Promise<GLTF> {
+  const loader = new GLTFLoader();
+  return new Promise((resolve, reject) => {
+    loader.parse(buf, '', (gltf) => resolve(gltf), (err) => reject(err));
+  });
+}
+
+function collectGeometry(root: THREE.Object3D, targetHeight: number): THREE.BufferGeometry | null {
+  root.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrixWorld);
+    parts.push(geo);
+  });
+  if (!parts.length) return null;
+  let merged: THREE.BufferGeometry = parts[0]!;
+  if (parts.length > 1) {
+    const combined = mergeGeometries(parts, false);
+    if (combined) {
+      for (const geo of parts) geo.dispose();
+      merged = combined;
+    }
+  }
+  return fitGrounded(merged, targetHeight);
+}
+
+function fitGrounded(geo: THREE.BufferGeometry, targetHeight: number): THREE.BufferGeometry {
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  if (!box) return geo;
+  const h = Math.max(1e-4, box.max.y - box.min.y);
+  geo.scale(targetHeight / h, targetHeight / h, targetHeight / h);
+  geo.computeBoundingBox();
+  const fitted = geo.boundingBox;
+  if (!fitted) return geo;
+  geo.translate(
+    -((fitted.min.x + fitted.max.x) / 2),
+    -fitted.min.y,
+    -((fitted.min.z + fitted.max.z) / 2),
+  );
+  return geo;
+}
+
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * (1 - Math.exp(-lambda * Math.max(0, dt)));
+}
+
+function pickManClip(gltf: GLTF, prefer: RegExp): THREE.AnimationClip | null {
+  return gltf.animations.find((clip) => prefer.test(clip.name)) ?? gltf.animations[0] ?? null;
+}
+
+/** Drop mesh/GPU data from a throwaway GLTF scene after its clips are cloned. */
+function disposeObjectTree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      for (const key of Object.keys(mat) as (keyof typeof mat)[]) {
+        const value = mat[key] as { isTexture?: boolean; dispose?: () => void } | undefined;
+        if (value && value.isTexture && typeof value.dispose === 'function') value.dispose();
+      }
+      mat.dispose();
+    }
+  });
+}
+
+/** Root / container nodes whose translation tracks would slide the whole model. */
+function rootMotionLocks(model: THREE.Object3D): Set<string> {
+  const locked = new Set<string>();
+  if (model.name) locked.add(model.name);
+  for (const child of model.children) {
+    if (child.name) locked.add(child.name);
+  }
+  return locked;
+}
+
+function fitManHeight(model: THREE.Object3D, targetHeight: number): void {
+  model.position.set(0, 0, 0);
+  model.rotation.set(0, 0, 0);
+  model.scale.set(1, 1, 1);
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const h = Math.max(1e-4, box.max.y - box.min.y);
+  model.scale.setScalar(targetHeight / h);
+  model.updateMatrixWorld(true);
+  const fitted = new THREE.Box3().setFromObject(model);
+  model.position.set(
+    -((fitted.min.x + fitted.max.x) / 2),
+    -fitted.min.y,
+    -((fitted.min.z + fitted.max.z) / 2),
+  );
+}
+
+function inplaceClip(clip: THREE.AnimationClip, locked: Set<string>): THREE.AnimationClip {
+  const tracks = clip.tracks.filter((track) => {
+    if (!track.name.endsWith('.position')) return true;
+    const node = track.name.slice(0, track.name.lastIndexOf('.'));
+    return !locked.has(node);
+  });
+  if (!tracks.length || tracks.length === clip.tracks.length) return clip;
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
+}

@@ -42,6 +42,7 @@ import { createSimCore, stepSimMinute, type SimCore } from './simCore';
 import { loadAllSprites } from './sprites';
 import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
+import { read3dFlag, switchRenderer } from './render3d/flags';
 import { GOD_MODE, Ui } from './ui';
 import { VideoCapture } from './videoCapture';
 import {
@@ -75,6 +76,12 @@ async function boot(): Promise<void> {
     const result = runDeterminismSelfTest();
     console.log(result.message);
     appRoot.innerHTML = `<pre class="selftest ${result.pass ? 'pass' : 'fail'}">${result.message}</pre>`;
+    return;
+  }
+
+  if (read3dFlag()) {
+    const { runRenderer3D } = await import('./render3d/run');
+    await runRenderer3D(appRoot);
     return;
   }
 
@@ -220,9 +227,12 @@ async function boot(): Promise<void> {
       gameAudio.setVolume(v);
       ui.setMuted(false);
     },
+    onRendererToggle: () => {
+      switchRenderer('3d');
+    },
   };
 
-  ui = new Ui(appRoot, sim.seed, uiCallbacks);
+  ui = new Ui(appRoot, sim.seed, uiCallbacks, { rendererMode: '2d' });
   const clock = () => formatGameClock(sim.gameHours);
 
   video = new VideoCapture({

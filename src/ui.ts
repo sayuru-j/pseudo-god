@@ -41,6 +41,22 @@ export interface UiCallbacks {
   /** Toggle highlight clips (F10). */
   onClipsToggle?: () => void;
   onVolume?: (volume: number) => void;
+  /** Switch between the Pixi (2D) and three.js (3D) clients; caller reloads the page. */
+  onRendererToggle?: () => void;
+  /** Flip 3D quality (High / Low). Only shown in 3D mode. */
+  onQualityToggle?: () => void;
+  /** 3D view-settings panel changes (visual only). */
+  onViewSettingsChange?: (patch: Record<string, unknown>) => void;
+  /** Reset view settings to defaults. */
+  onViewSettingsReset?: () => void;
+}
+
+export type RendererMode = '2d' | '3d';
+export type UiQuality = 'low' | 'high';
+
+export interface UiOptions {
+  rendererMode?: RendererMode;
+  quality?: UiQuality;
 }
 
 /** God mode is on during Vite dev (`npm run dev`) or `?god=1`. */
@@ -84,8 +100,19 @@ export class Ui {
   private volumeInput: HTMLInputElement;
   private volumeLabel: HTMLElement;
   private muted = false;
+  private rendererBtn: HTMLButtonElement;
+  private qualityBtn: HTMLButtonElement;
+  private rendererMode: RendererMode;
+  private quality: UiQuality;
 
-  constructor(parent: HTMLElement, seed: number, callbacks: UiCallbacks) {
+  constructor(
+    parent: HTMLElement,
+    seed: number,
+    callbacks: UiCallbacks,
+    options: UiOptions = {},
+  ) {
+    this.rendererMode = options.rendererMode ?? '2d';
+    this.quality = options.quality ?? 'high';
     this.tooltipEl = document.createElement('div');
     this.tooltipEl.id = 'hover-label';
     this.tooltipEl.hidden = true;
@@ -139,6 +166,8 @@ export class Ui {
         <button type="button" data-new-world title="Load typed seed, or random if empty">New World</button>
         <button type="button" data-rec-mode title="Clean camera + HUD for filming (R)">Rec Mode</button>
         <button type="button" data-video-rec title="Start/stop video capture (F9)">● Record</button>
+        <button type="button" data-renderer-toggle></button>
+        <button type="button" data-quality title="Toggle 3D render quality"></button>
         <label class="vol" title="Master volume (M to mute)">
           <span data-vol-label>Vol</span>
           <input type="range" data-volume min="0" max="100" value="70" />
@@ -170,6 +199,55 @@ export class Ui {
                   <span>×</span>
                 </label>
               </div>`
+            : ''
+        }
+        ${
+          this.rendererMode === '3d'
+            ? `<details class="view-panel" data-view-panel>
+                <summary>View</summary>
+                <div class="view-grid">
+                  <label>Time
+                    <select data-view-time>
+                      <option value="auto">Auto</option>
+                      <option value="day">Day</option>
+                      <option value="dusk">Dusk</option>
+                      <option value="night">Night</option>
+                      <option value="dawn">Dawn</option>
+                      <option value="manual">Manual</option>
+                    </select>
+                  </label>
+                  <label>Progress
+                    <input type="range" data-view-progress min="0" max="1" step="0.01" value="0" />
+                  </label>
+                  <label class="view-check"><input type="checkbox" data-view-freeze /> Freeze time</label>
+                  <label>Weather
+                    <select data-view-weather>
+                      <option value="auto">Auto</option>
+                      <option value="clear">Clear</option>
+                      <option value="cloudy">Cloudy</option>
+                      <option value="rain">Rain</option>
+                      <option value="storm">Storm</option>
+                    </select>
+                  </label>
+                  <label>Zoom
+                    <input type="range" data-view-zoom min="0" max="1" step="0.01" value="0.6" />
+                  </label>
+                  <label class="view-check"><input type="checkbox" data-view-overview /> Overview (O)</label>
+                  <label class="view-check"><input type="checkbox" data-view-orbit /> Slow orbit</label>
+                  <label>Bloom
+                    <input type="range" data-view-bloom min="0" max="1" step="0.01" value="0.25" />
+                  </label>
+                  <label>DOF
+                    <input type="range" data-view-dof min="0" max="3" step="0.05" value="1.5" />
+                  </label>
+                  <label class="view-check"><input type="checkbox" data-view-fog checked /> Fog</label>
+                  <label class="view-check"><input type="checkbox" data-view-shadows checked /> Shadows</label>
+                  <label>Wind
+                    <input type="range" data-view-wind min="0.05" max="1" step="0.01" value="0.5" />
+                  </label>
+                  <button type="button" data-view-reset>Reset to default</button>
+                </div>
+              </details>`
             : ''
         }
       </section>
@@ -339,6 +417,105 @@ export class Ui {
       callbacks.onVolume?.(v);
     });
     this.syncVideoButtons();
+
+    this.rendererBtn = this.root.querySelector('[data-renderer-toggle]')!;
+    this.qualityBtn = this.root.querySelector('[data-quality]')!;
+    this.rendererBtn.addEventListener('click', () => callbacks.onRendererToggle?.());
+    this.qualityBtn.addEventListener('click', () => callbacks.onQualityToggle?.());
+    this.syncRendererButtons();
+    this.wireViewPanel(callbacks);
+  }
+
+  /** Bind 3D View panel controls (no-op when the section is absent). */
+  private wireViewPanel(callbacks: UiCallbacks): void {
+    const panel = this.root.querySelector('[data-view-panel]');
+    if (!panel || !callbacks.onViewSettingsChange) return;
+    const emit = (patch: Record<string, unknown>): void => {
+      callbacks.onViewSettingsChange?.(patch);
+    };
+    const time = panel.querySelector<HTMLSelectElement>('[data-view-time]');
+    const progress = panel.querySelector<HTMLInputElement>('[data-view-progress]');
+    const freeze = panel.querySelector<HTMLInputElement>('[data-view-freeze]');
+    const weather = panel.querySelector<HTMLSelectElement>('[data-view-weather]');
+    const zoom = panel.querySelector<HTMLInputElement>('[data-view-zoom]');
+    const overview = panel.querySelector<HTMLInputElement>('[data-view-overview]');
+    const orbit = panel.querySelector<HTMLInputElement>('[data-view-orbit]');
+    const bloom = panel.querySelector<HTMLInputElement>('[data-view-bloom]');
+    const dof = panel.querySelector<HTMLInputElement>('[data-view-dof]');
+    const fog = panel.querySelector<HTMLInputElement>('[data-view-fog]');
+    const shadows = panel.querySelector<HTMLInputElement>('[data-view-shadows]');
+    const wind = panel.querySelector<HTMLInputElement>('[data-view-wind]');
+    const reset = panel.querySelector<HTMLButtonElement>('[data-view-reset]');
+
+    time?.addEventListener('change', () => emit({ timeMode: time.value }));
+    progress?.addEventListener('input', () =>
+      emit({ timeMode: 'manual', dayProgress: Number(progress.value) }),
+    );
+    freeze?.addEventListener('change', () => emit({ freezeTime: freeze.checked }));
+    weather?.addEventListener('change', () => emit({ weather: weather.value }));
+    zoom?.addEventListener('input', () => emit({ baseRatio: Number(zoom.value) }));
+    overview?.addEventListener('change', () => emit({ overview: overview.checked }));
+    orbit?.addEventListener('change', () => emit({ orbit: orbit.checked }));
+    bloom?.addEventListener('input', () => emit({ bloomStrength: Number(bloom.value) }));
+    dof?.addEventListener('input', () => emit({ dofStrength: Number(dof.value) }));
+    fog?.addEventListener('change', () => emit({ fogEnabled: fog.checked }));
+    shadows?.addEventListener('change', () => emit({ shadowsEnabled: shadows.checked }));
+    wind?.addEventListener('input', () => emit({ windStrength: Number(wind.value) }));
+    reset?.addEventListener('click', () => callbacks.onViewSettingsReset?.());
+  }
+
+  /** Sync View panel inputs from stored settings. */
+  applyViewSettingsToPanel(s: Record<string, unknown>): void {
+    const panel = this.root.querySelector('[data-view-panel]');
+    if (!panel) return;
+    const setSelect = (sel: string, v: unknown) => {
+      const el = panel.querySelector<HTMLSelectElement>(sel);
+      if (el && typeof v === 'string') el.value = v;
+    };
+    const setRange = (sel: string, v: unknown) => {
+      const el = panel.querySelector<HTMLInputElement>(sel);
+      if (el && typeof v === 'number') el.value = String(v);
+    };
+    const setCheck = (sel: string, v: unknown) => {
+      const el = panel.querySelector<HTMLInputElement>(sel);
+      if (el && typeof v === 'boolean') el.checked = v;
+    };
+    setSelect('[data-view-time]', s.timeMode);
+    setRange('[data-view-progress]', s.dayProgress);
+    setCheck('[data-view-freeze]', s.freezeTime);
+    setSelect('[data-view-weather]', s.weather);
+    setRange('[data-view-zoom]', s.baseRatio);
+    setCheck('[data-view-overview]', s.overview);
+    setCheck('[data-view-orbit]', s.orbit);
+    setRange('[data-view-bloom]', s.bloomStrength);
+    setRange('[data-view-dof]', s.dofStrength);
+    setCheck('[data-view-fog]', s.fogEnabled);
+    setCheck('[data-view-shadows]', s.shadowsEnabled);
+    setRange('[data-view-wind]', s.windStrength);
+  }
+
+  /** Show which client is running (`2D` Pixi / `3D` three.js). */
+  setRendererMode(mode: RendererMode): void {
+    this.rendererMode = mode;
+    this.syncRendererButtons();
+  }
+
+  /** Update the 3D quality label. */
+  setQuality(quality: UiQuality): void {
+    this.quality = quality;
+    this.syncRendererButtons();
+  }
+
+  private syncRendererButtons(): void {
+    const is3d = this.rendererMode === '3d';
+    this.rendererBtn.textContent = is3d ? '3D' : '2D';
+    this.rendererBtn.classList.toggle('active', is3d);
+    this.rendererBtn.title = is3d
+      ? 'Rendering with three.js — click for 2D (reloads)'
+      : 'Rendering with Pixi — click for 3D (reloads)';
+    this.qualityBtn.hidden = !is3d;
+    this.qualityBtn.style.display = is3d ? '' : 'none';
+    this.qualityBtn.textContent = this.quality === 'high' ? 'Quality: High' : 'Quality: Low';
   }
 
   /** Parsed god-panel seed, or null if empty / invalid. */

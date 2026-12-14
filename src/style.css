@@ -7,7 +7,7 @@
   --thirst: #3a9fd4;
   --hunger: #d4a03a;
   --energy: #5cb85c;
-  --accent: #c45c26;
+  --accent: #e56202;
   --danger: #c23b3b;
   --font-display: "Segoe UI", "Trebuchet MS", sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
@@ -360,6 +360,54 @@ body {
   width: 100%;
   padding-top: 4px;
   border-top: 1px solid var(--panel-border);
+}
+
+.view-panel {
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-border);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.view-panel > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+  list-style: none;
+}
+
+.view-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.view-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+  margin-top: 8px;
+}
+
+.view-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.view-grid .view-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.view-grid input[type='range'],
+.view-grid select {
+  width: 100%;
+}
+
+.view-grid button {
+  grid-column: 1 / -1;
 }
 
 .god-panel [data-god-strike].active {
