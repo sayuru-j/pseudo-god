@@ -6,7 +6,7 @@ const SIZE = 150;
 
 /**
  * Bottom-right minimap: every tile at real type;
- * unknown = fog tint, known = full colour.
+ * sea always full colour; unknown land/fresh = fog tint.
  */
 export class Minimap {
   readonly canvas: HTMLCanvasElement;
@@ -39,7 +39,11 @@ export class Minimap {
       for (let x = 0; x < n; x++) {
         const type = world.get(x, y);
         const known = world.known[y]![x] !== null;
-        const color = known ? TILE_COLORS[type] : fogTint(TILE_COLORS[type]);
+        // Sea never fogged — seamless with minimap sea background.
+        const color =
+          type === 'sea' || known
+            ? TILE_COLORS[type]
+            : fogTint(TILE_COLORS[type]);
         ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
         ctx.fillRect(x * cell, y * cell, Math.ceil(cell), Math.ceil(cell));
       }

@@ -20,8 +20,8 @@ interface Chunk {
 
 /**
  * Iso tile map split into 16×16 chunk containers.
- * Sea is a single flat colour (backdrop + seamless fills) — no grid lines.
- * Unknown tiles show real type at 35% brightness, desaturated.
+ * Sea is a single flat colour (backdrop + seamless fills) — never fogged.
+ * Unknown land/freshwater: 60% brightness, 40% desaturated; soft fog frontier.
  */
 export class ChunkedTileMap {
   readonly root = new Container();
@@ -182,19 +182,19 @@ export class ChunkedTileMap {
   }
 }
 
-/** 35% brightness + desaturated for fog-of-war. */
+/** 60% brightness + 40% desaturation for unknown land / freshwater. */
 export function fogTint(color: number): number {
   const r = (color >> 16) & 0xff;
   const g = (color >> 8) & 0xff;
   const b = color & 0xff;
   const gray = 0.3 * r + 0.59 * g + 0.11 * b;
-  const desat = 0.7;
+  const desat = 0.4;
   let nr = r + (gray - r) * desat;
   let ng = g + (gray - g) * desat;
   let nb = b + (gray - b) * desat;
-  nr *= 0.35;
-  ng *= 0.35;
-  nb *= 0.35;
+  nr *= 0.6;
+  ng *= 0.6;
+  nb *= 0.6;
   return (
     (Math.round(nr) << 16) | (Math.round(ng) << 8) | Math.round(nb)
   );
@@ -240,6 +240,41 @@ function shade(color: number, known: boolean): number {
   return known ? color : fogTint(color);
 }
 
+/**
+ * Soft 1px edge only on the known↔unknown frontier.
+ * Sea never participates — no coastline outline for fog or coast.
+ */
+function onFogFrontier(
+  x: number,
+  y: number,
+  known: boolean,
+  world: World,
+): boolean {
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const;
+  for (const [dx, dy] of dirs) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (!world.inBounds(nx, ny)) continue;
+    if (world.get(nx, ny) === 'sea') continue;
+    const nKnown = world.known[ny]![nx] !== null;
+    if (nKnown !== known) return true;
+  }
+  return false;
+}
+
+function drawFogFrontierEdge(g: Graphics, sx: number, sy: number): void {
+  g.poly(diamondPoints(sx, sy)).stroke({
+    width: 1,
+    color: 0x000000,
+    alpha: 0.22,
+  });
+}
+
 function drawTileGraphics(
   t: { x: number; y: number; type: TileType; known: boolean },
   world: World,
@@ -248,11 +283,9 @@ function drawTileGraphics(
   const g = new Graphics();
   const known = t.known;
 
-  // Sea: flat fill, no stroke / sheen / grid — matches endless backdrop.
+  // Sea: always full colour, no fog, no stroke — seamless with backdrop.
   if (t.type === 'sea') {
-    g.poly(diamondPoints(sx, sy)).fill({
-      color: shade(TILE_COLORS.sea, known),
-    });
+    g.poly(diamondPoints(sx, sy)).fill({ color: TILE_COLORS.sea });
     return g;
   }
 
@@ -266,18 +299,14 @@ function drawTileGraphics(
         alpha: 0.35,
       });
     }
+    if (onFogFrontier(t.x, t.y, known, world)) {
+      drawFogFrontierEdge(g, sx, sy);
+    }
     return g;
   }
 
   const base = shade(TILE_COLORS[t.type], known);
   g.poly(diamondPoints(sx, sy)).fill({ color: base });
-  if (known) {
-    g.poly(diamondPoints(sx, sy)).stroke({
-      width: 1,
-      color: 0x000000,
-      alpha: 0.18,
-    });
-  }
 
   if (t.type === 'tree') {
     g.rect(sx - 2, sy - 4, 4, 10).fill({
@@ -291,6 +320,10 @@ function drawTileGraphics(
     g.ellipse(sx, sy - 2, 10, 5).fill({ color: shade(0x6e6e6e, known) });
   } else if (isBerryTile(t.type)) {
     drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!, known);
+  }
+
+  if (onFogFrontier(t.x, t.y, known, world)) {
+    drawFogFrontierEdge(g, sx, sy);
   }
 
   return g;
