@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { Fn, color, float, mix, smoothstep, step, texture, uniform, vec2 } from 'three/tsl'
+import { Fn, color, float, mix, smoothstep, texture, uniform, vec2 } from 'three/tsl'
 import type { TileType, World } from '../../world'
 import { createRng } from '../../worldgen'
 import { Palette } from '../palette'
