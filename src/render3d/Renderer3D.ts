@@ -10,6 +10,7 @@ import { createRng } from '../worldgen';
 import { Camera3D } from './camera3d';
 import { Environment, type EnvQuality, type EnvSyncExtras } from './env';
 import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
+import { ManOutline } from './manOutline';
 import { Palette, PaletteHex } from './palette';
 import type { FittedWorldMesh } from './env/worldAssets';
 
@@ -165,6 +166,7 @@ export class Renderer3D {
   private readonly propRoot = new THREE.Group();
   private readonly manGroup = new THREE.Group();
   private readonly manShadow: THREE.Mesh;
+  private readonly manOutline: ManOutline;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -250,9 +252,9 @@ export class Renderer3D {
 
     this.cam = new Camera3D({ qualityHigh: quality === 'high' });
 
-    // Key light + violet shadows live in Environment / MeshDefaultMaterial.
-    // No ambient fill — midday brightness comes from day intensity × 1.2.
-    this.amb = new THREE.AmbientLight(0xffffff, 0);
+    // MeshDefaultMaterial ignores AmbientLight (custom outputNode). This fill
+    // only lights the man's Meshy / Lambert materials so he never goes black.
+    this.amb = new THREE.AmbientLight(PaletteHex.sun, 0.55);
     this.scene.add(this.amb);
 
     this.env = new Environment({
@@ -266,6 +268,7 @@ export class Renderer3D {
     this.buildPlaceholders();
 
     this.manGroup.scale.setScalar(1.3);
+    this.manOutline = new ManOutline(this.manGroup);
     this.mountLowPolyPerson();
 
     // Soft dark contact blob (r=0.35 m, 25% black). Not coloured / additive —
@@ -292,10 +295,10 @@ export class Renderer3D {
 
     this.scene.add(this.propRoot, this.manGroup, this.manShadow);
     this.manGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        (obj as THREE.Mesh).castShadow = true;
-        (obj as THREE.Mesh).receiveShadow = true;
-      }
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData['manOutlineGhost']) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
     });
 
     if (import.meta.env.DEV) {
@@ -427,6 +430,8 @@ export class Renderer3D {
     windStrength?: number;
     windLinesEnabled?: boolean;
     shadowsEnabled?: boolean;
+    showManWhenHidden?: boolean;
+    fadeTreesNearMan?: boolean;
   }): void {
     const cycles = this.env.dayCycles;
     if (cycles) {
@@ -467,6 +472,8 @@ export class Renderer3D {
     if (s.windStrength !== undefined) this.setWindStrength(s.windStrength);
     if (s.windLinesEnabled !== undefined) this.env.windLines?.setEnabled(s.windLinesEnabled);
     if (s.shadowsEnabled !== undefined) this.setShadowsEnabled(s.shadowsEnabled);
+    if (s.showManWhenHidden !== undefined) this.manOutline.setEnabled(s.showManWhenHidden);
+    if (s.fadeTreesNearMan !== undefined) this.env.setFoliageNearManFade(s.fadeTreesNearMan);
   }
 
   /** Init the GPU backend + environment, then load man.glb and prop GLBs. */
@@ -647,6 +654,7 @@ export class Renderer3D {
     this.resizeObserver.disconnect();
     this.host.removeEventListener('wheel', this.onWheel);
     this.detachPointer();
+    this.manOutline.dispose();
     this.cam.dispose();
     this.env.dispose();
     this.renderer.dispose();
@@ -924,6 +932,7 @@ export class Renderer3D {
 
     this.manGroup.add(person);
     this.limbs = { person, legL, legR, armL, armR };
+    this.manOutline.rebuild();
     this.mixer = null;
     this.manActions.clear();
     this.animKey = null;
@@ -1004,8 +1013,24 @@ export class Renderer3D {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
+      // Keep Meshy albedo in sRGB; kill any leftover emissive so he never blooms black/pink.
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || !('map' in mat)) continue;
+        const std = mat as THREE.MeshStandardMaterial;
+        if (std.map) {
+          std.map.colorSpace = THREE.SRGBColorSpace;
+          std.map.needsUpdate = true;
+        }
+        if (std.emissive) {
+          std.emissive.setHex(0x000000);
+          std.emissiveIntensity = 0;
+        }
+      }
     });
+
     this.manGroup.add(model);
+    this.manOutline.rebuild();
 
     const idleSrc = clips.idle ?? null;
     if (!idleSrc) {
@@ -1048,6 +1073,7 @@ export class Renderer3D {
   }
 
   private clearManVisual(): void {
+    this.manOutline.clear();
     this.mixer?.stopAllAction();
     this.mixer = null;
     this.manActions.clear();
