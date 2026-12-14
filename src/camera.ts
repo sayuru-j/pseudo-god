@@ -7,6 +7,7 @@ export const ZOOM_MAX = 4;
 /** How far past the map edge (in tiles) the view centre may travel. */
 export const CAM_EDGE_TILES = 15;
 const FOLLOW_LERP = 0.12;
+const REC_FOLLOW_LERP = 0.045;
 
 export interface CameraController {
   breakFollow(): void;
@@ -43,14 +44,27 @@ export interface CameraController {
   /** Min zoom so the finite map at least fills the screen. */
   minZoomFor(pixi: Application, mapSize: number): number;
   clamp(worldLayer: Container, pixi: Application, mapSize: number): void;
+  /** Recording: lock follow + smooth lerp; ignore pan break. */
+  setRecording(on: boolean): void;
+  isRecording(): boolean;
+  /** Pulse zoom toward `target` for `durationSec`, then ease back to base. */
+  pulseZoom(target: number, durationSec: number, base: number): void;
+  /** Ease worldLayer.scale toward current zoom target (call each frame). */
+  tickZoom(worldLayer: Container, dtSec: number): void;
 }
 
 export function createCameraController(
   onFollowChange?: (following: boolean) => void,
 ): CameraController {
   let following = true;
+  let recording = false;
+  let zoomTarget = -1;
+  let zoomBase = 1.5;
+  let zoomPulseLeft = 0;
+  let zoomPulseDur = 2;
 
   const setFollowing = (on: boolean): void => {
+    if (recording && !on) return; // locked follow in recording mode
     if (following === on) return;
     following = on;
     onFollowChange?.(following);
@@ -111,8 +125,9 @@ export function createCameraController(
       layer.x = targetX;
       layer.y = targetY;
     } else {
-      layer.x += (targetX - layer.x) * FOLLOW_LERP;
-      layer.y += (targetY - layer.y) * FOLLOW_LERP;
+      const lerp = recording ? REC_FOLLOW_LERP : FOLLOW_LERP;
+      layer.x += (targetX - layer.x) * lerp;
+      layer.y += (targetY - layer.y) * lerp;
     }
     clamp(layer, pixi, mapSize);
   };
@@ -131,6 +146,7 @@ export function createCameraController(
 
   return {
     breakFollow() {
+      if (recording) return;
       setFollowing(false);
     },
     setFollow(on, man, pixi, layer, mapSize) {
@@ -149,10 +165,11 @@ export function createCameraController(
     },
     snapToMan,
     tick(man, pixi, layer, mapSize) {
-      if (following) centerOn(man, pixi, layer, mapSize, false);
+      if (following || recording) centerOn(man, pixi, layer, mapSize, false);
       else clamp(layer, pixi, mapSize);
     },
     setZoom(next, host, layer, clientX, clientY, pixi, mapSize) {
+      if (recording) return; // zoom only via pulse in recording mode
       const zMin = minZoomFor(pixi, mapSize);
       const z = Math.min(ZOOM_MAX, Math.max(zMin, next));
       const prev = layer.scale.x;
@@ -169,6 +186,40 @@ export function createCameraController(
     },
     minZoomFor,
     clamp,
+    setRecording(on) {
+      recording = on;
+      if (on) setFollowing(true);
+    },
+    isRecording() {
+      return recording;
+    },
+    pulseZoom(target, durationSec, base) {
+      zoomBase = base;
+      zoomTarget = target;
+      zoomPulseDur = Math.max(0.1, durationSec);
+      zoomPulseLeft = zoomPulseDur;
+    },
+    tickZoom(layer, dtSec) {
+      if (zoomPulseLeft <= 0 && zoomTarget < 0) return;
+      if (zoomPulseLeft > 0) {
+        zoomPulseLeft -= dtSec;
+        const u = 1 - Math.max(0, zoomPulseLeft) / zoomPulseDur;
+        // Ease to target in first half, back in second.
+        let z: number;
+        if (u < 0.35) {
+          const t = u / 0.35;
+          z = zoomBase + (zoomTarget - zoomBase) * (t * t * (3 - 2 * t));
+        } else {
+          const t = (u - 0.35) / 0.65;
+          z = zoomTarget + (zoomBase - zoomTarget) * (t * t * (3 - 2 * t));
+        }
+        layer.scale.set(z);
+        if (zoomPulseLeft <= 0) {
+          layer.scale.set(zoomBase);
+          zoomTarget = -1;
+        }
+      }
+    },
   };
 }
 
@@ -186,6 +237,7 @@ export function setupCameraControls(
 
   host.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (cam.isRecording()) return;
     dragging = true;
     lastX = e.clientX;
     lastY = e.clientY;
@@ -198,7 +250,7 @@ export function setupCameraControls(
     dragging = false;
   });
   host.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (!dragging || cam.isRecording()) return;
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     if (dx !== 0 || dy !== 0) {
@@ -214,6 +266,10 @@ export function setupCameraControls(
   host.addEventListener(
     'wheel',
     (e) => {
+      if (cam.isRecording()) {
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const factor = e.deltaY > 0 ? 0.9 : 1.1;
       cam.setZoom(
@@ -237,6 +293,7 @@ export function setupCameraControls(
       ) {
         return;
       }
+      if (cam.isRecording()) return;
       e.preventDefault();
       if (cam.isFollowing()) {
         cam.setFollow(false);

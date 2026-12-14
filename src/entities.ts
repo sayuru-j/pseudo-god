@@ -120,6 +120,21 @@ export class PropLayer {
     }
   }
 
+  /** Intro: show props within Manhattan `radius` of spawn. */
+  setIntroReveal(spawnX: number, spawnY: number, radius: number): void {
+    for (const [key, node] of this.byKey) {
+      const [xs, ys] = key.split(',');
+      const tx = Number(xs);
+      const ty = Number(ys);
+      const d = Math.abs(tx - spawnX) + Math.abs(ty - spawnY);
+      node.alpha = d <= radius ? 1 : 0;
+    }
+  }
+
+  clearIntroReveal(): void {
+    for (const node of this.byKey.values()) node.alpha = 1;
+  }
+
   private syncProp(x: number, y: number): void {
     const world = this.world!;
     const type = world.get(x, y);

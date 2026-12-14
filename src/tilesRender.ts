@@ -106,6 +106,39 @@ export class ChunkedTileMap {
     for (const chunk of this.chunks.values()) chunk.dirty = true;
   }
 
+  /**
+   * Intro: force-paint all chunks, then show ground sprites within
+   * Manhattan `radius` of spawn (tiles pop in from the centre).
+   */
+  setIntroReveal(spawnX: number, spawnY: number, radius: number): void {
+    if (!this.world) return;
+    for (const chunk of this.chunks.values()) {
+      chunk.container.visible = true;
+      if (chunk.dirty) {
+        this.paintChunk(chunk, this.world);
+        chunk.dirty = false;
+      }
+      for (const child of chunk.container.children) {
+        const spr = child as Sprite;
+        // Recover tile from screen position.
+        const g = screenToGrid(spr.x, spr.y);
+        const tx = Math.round(g.x);
+        const ty = Math.round(g.y);
+        const d = Math.abs(tx - spawnX) + Math.abs(ty - spawnY);
+        spr.alpha = d <= radius ? 1 : 0;
+      }
+    }
+  }
+
+  /** Restore full alpha after intro. */
+  clearIntroReveal(): void {
+    for (const chunk of this.chunks.values()) {
+      for (const child of chunk.container.children) {
+        (child as Sprite).alpha = 1;
+      }
+    }
+  }
+
   markDirtyAround(x: number, y: number, r = 1): void {
     const x0 = Math.floor((x - r) / CHUNK_SIZE);
     const x1 = Math.floor((x + r) / CHUNK_SIZE);

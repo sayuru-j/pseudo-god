@@ -15,6 +15,17 @@ import {
 } from './iso';
 import { Man } from './man';
 import { Minimap } from './minimap';
+import {
+  IntroSequence,
+  REC_ZOOM,
+  REC_ZOOM_DISCOVERY,
+  RecordingUi,
+  ThoughtDirector,
+  thoughtFor,
+  readIntroFlag,
+  readRecFlag,
+  speedFromKey,
+} from './recording';
 import { loadAllSprites } from './sprites';
 import { StormFx } from './stormFx';
 import { ChunkedTileMap } from './tilesRender';
@@ -66,6 +77,9 @@ async function boot(): Promise<void> {
 
   let paused = false;
   let speed = readFastFlag() ? 10 : 1;
+  let recording = readRecFlag();
+  let wasSick = false;
+  let recipesSeen = 0;
 
   const initialSeed = readSeedFromUrl() ?? DEFAULT_SEED;
   const sim: Sim = createSim(initialSeed);
@@ -111,8 +125,12 @@ async function boot(): Promise<void> {
   entityLayer.addChild(manActor.root);
   const floats: ActiveFloat[] = [];
   const minimap = new Minimap(appRoot);
+  const recUi = new RecordingUi(appRoot);
+  const thoughts = new ThoughtDirector();
   let ui!: Ui;
   let strikeMode = false;
+  let intro: IntroSequence | null = null;
+  let introDone = true;
   const cam = createCameraController((following) => {
     ui.setFollowing(following);
   });
@@ -129,6 +147,7 @@ async function boot(): Promise<void> {
       speed = Math.max(0, s);
     },
     onFollowToggle: () => {
+      if (recording) return;
       if (cam.isFollowing()) {
         cam.setFollow(false);
       } else {
@@ -152,6 +171,54 @@ async function boot(): Promise<void> {
   ui = new Ui(appRoot, sim.seed, uiCallbacks);
   const clock = () => formatGameClock(sim.gameHours);
 
+  const manCanvasPos = (): { x: number; y: number } => {
+    const p = sim.man.renderPos();
+    const s = gridToScreen(p.x, p.y);
+    const z = worldLayer.scale.x;
+    return {
+      x: worldLayer.x + s.x * z,
+      y: worldLayer.y + (s.y - 12) * z,
+    };
+  };
+
+  const applyRecordingMode = (on: boolean): void => {
+    recording = on;
+    cam.setRecording(on);
+    ui.setRecordingMode(on);
+    recUi.setActive(on);
+    minimap.canvas.classList.toggle('rec-hidden', on);
+    canvasHost.classList.toggle('rec-mode', on);
+    if (on) {
+      worldLayer.scale.set(REC_ZOOM);
+      cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
+      highlights.setHover(null);
+      ui.setHoverLabel(null);
+    } else {
+      const zMin = cam.minZoomFor(pixi, sim.world.size);
+      worldLayer.scale.set(Math.max(DEFAULT_ZOOM, zMin));
+      cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
+    }
+  };
+
+  const pulseDiscoveryZoom = (): void => {
+    if (!recording) return;
+    cam.pulseZoom(REC_ZOOM_DISCOVERY, 2, REC_ZOOM);
+  };
+
+  const tryShowThought = (): void => {
+    if (!recording) return;
+    const kind = thoughts.peek();
+    if (!kind) return;
+    const text = thoughtFor(kind, thoughts.words());
+    if (!text) {
+      thoughts.take();
+      return;
+    }
+    if (recUi.tryBubble(text, manCanvasPos(), performance.now())) {
+      thoughts.take();
+    }
+  };
+
   /** Accumulates fractional game hours; drained in fixed 1-minute steps. */
   let hourAcc = 0;
   /** Safety cap so a single frame can't freeze the tab at extreme speeds. */
@@ -171,6 +238,8 @@ async function boot(): Promise<void> {
     Object.assign(sim, createSim(seed >>> 0));
     hourAcc = 0;
     strikeMode = false;
+    wasSick = false;
+    recipesSeen = 0;
     ui.setStrikeMode(false);
     writeSeedToUrl(sim.seed);
     ui.setSeed(sim.seed);
@@ -181,7 +250,7 @@ async function boot(): Promise<void> {
     tileMap.rebuild(sim.world);
     props.rebuild(sim.world);
     fogOverlay.rebuild(sim.world);
-    revealStart(sim, ui, highlights);
+    revealStart(sim, ui, highlights, thoughts, pulseDiscoveryZoom);
     fogOverlay.setViewer(sim.man.x, sim.man.y);
     fogOverlay.sync();
     fireLayer.sync(sim.world);
@@ -189,13 +258,16 @@ async function boot(): Promise<void> {
     tileMap.redrawDirty();
     manActor.update(sim.man);
     worldLayer.scale.set(
-      Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
+      recording
+        ? REC_ZOOM
+        : Math.max(DEFAULT_ZOOM, cam.minZoomFor(pixi, sim.world.size)),
     );
     cam.snapToMan(sim.man, pixi, worldLayer, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
     stormFx.resize(pixi.screen.width, pixi.screen.height);
     minimap.draw(sim.world, sim.man);
     pushHud(ui, sim, clock());
+    if (recording) recUi.update(clock(), sim.man.stats, speed);
   };
 
   if (readFastFlag()) {
@@ -205,7 +277,7 @@ async function boot(): Promise<void> {
   tileMap.rebuild(sim.world);
   props.rebuild(sim.world);
   fogOverlay.rebuild(sim.world);
-  revealStart(sim, ui, highlights);
+  revealStart(sim, ui, highlights, thoughts, pulseDiscoveryZoom);
   fogOverlay.setViewer(sim.man.x, sim.man.y);
   fogOverlay.sync();
   fireLayer.sync(sim.world);
@@ -218,6 +290,30 @@ async function boot(): Promise<void> {
   minimap.draw(sim.world, sim.man);
   pushHud(ui, sim, clock());
 
+  applyRecordingMode(recording);
+
+  if (recording && readIntroFlag()) {
+    introDone = false;
+    fogOverlay.root.alpha = 0;
+    fireLayer.root.alpha = 0;
+    highlights.root.alpha = 0;
+    floatLayer.alpha = 0;
+    intro = new IntroSequence({
+      appRoot,
+      worldLayer,
+      tileRoot: tileMap.root,
+      entityRoot: entityLayer,
+      manRoot: manActor.root,
+      spawn: { x: sim.man.x, y: sim.man.y },
+      boltParent: worldLayer,
+    });
+    intro.onIslandReveal = (radius) => {
+      tileMap.setIntroReveal(sim.man.x, sim.man.y, radius);
+      props.setIntroReveal(sim.man.x, sim.man.y, radius);
+    };
+    intro.start();
+  }
+
   setupCameraControls(
     worldLayer,
     canvasHost,
@@ -226,7 +322,14 @@ async function boot(): Promise<void> {
     pixi,
     () => sim.world.size,
   );
-  setupHoverLabels(worldLayer, canvasHost, () => sim, ui, highlights);
+  setupHoverLabels(
+    worldLayer,
+    canvasHost,
+    () => sim,
+    ui,
+    highlights,
+    () => recording,
+  );
   setupGodStrike(
     worldLayer,
     canvasHost,
@@ -248,9 +351,56 @@ async function boot(): Promise<void> {
     },
   );
 
+  window.addEventListener('keydown', (e) => {
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement
+    ) {
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (intro?.active) return;
+      applyRecordingMode(!recording);
+      return;
+    }
+    const spd = speedFromKey(e.key);
+    if (spd !== null) {
+      e.preventDefault();
+      speed = spd;
+      ui.setSpeedFromHotkey(spd, uiCallbacks);
+      return;
+    }
+    if ((e.key === 'g' || e.key === 'G') && GOD_MODE) {
+      e.preventDefault();
+      strikeMode = !strikeMode;
+      ui.setStrikeMode(strikeMode);
+    }
+  });
+
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
     const dtSec = dt / 1000;
+
+    if (intro?.active) {
+      intro.tick(dtSec);
+      cam.tick(sim.man, pixi, worldLayer, sim.world.size);
+      cam.tickZoom(worldLayer, dtSec);
+      tileMap.tickShimmer(dtSec, sim.world.size);
+      if (!intro.active && !introDone) {
+        introDone = true;
+        tileMap.clearIntroReveal();
+        props.clearIntroReveal();
+        fogOverlay.root.alpha = 1;
+        fireLayer.root.alpha = 1;
+        highlights.root.alpha = 1;
+        floatLayer.alpha = 1;
+        manActor.root.alpha = 1;
+        intro = null;
+      }
+      return;
+    }
+
     tickFloats(floats, floatLayer, sim.man, dtSec);
     visionLight.tick(dtSec);
     highlights.tick(dtSec, sim.man);
@@ -258,6 +408,7 @@ async function boot(): Promise<void> {
     stormFx.resize(pixi.screen.width, pixi.screen.height);
     stormFx.setRaining(sim.weather.isStorming(sim.gameHours));
     cam.tick(sim.man, pixi, worldLayer, sim.world.size);
+    cam.tickZoom(worldLayer, dtSec);
     const shake = stormFx.tick(dtSec);
     worldLayer.x += shake.x;
     worldLayer.y += shake.y;
@@ -267,10 +418,16 @@ async function boot(): Promise<void> {
     tileMap.tickShimmer(dtSec, sim.world.size);
     tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
 
+    if (recording) {
+      recUi.tickBubble(dtSec, manCanvasPos());
+      recUi.update(clock(), sim.man.stats, speed);
+      tryShowThought();
+    }
+
     minimapAcc += dt;
     if (minimapAcc >= 200) {
       minimapAcc = 0;
-      minimap.draw(sim.world, sim.man);
+      if (!recording) minimap.draw(sim.world, sim.man);
     }
 
     if (!sim.man.alive) {
@@ -313,11 +470,20 @@ async function boot(): Promise<void> {
           stormFx,
           props,
           tileMap,
+          thoughts,
+          pulseDiscoveryZoom,
         )
       ) {
         tilesDirty = true;
       }
     }
+
+    // Rising-edge sickness / recipe thoughts after sim steps.
+    if (sim.man.isSick && !wasSick) thoughts.noteSick();
+    wasSick = sim.man.isSick;
+    const recipeCount = sim.man.foundRecipes.size;
+    if (recipeCount > recipesSeen) thoughts.noteRecipe();
+    recipesSeen = recipeCount;
 
     if (tilesDirty) refreshTiles(true);
     manActor.update(sim.man);
@@ -341,6 +507,8 @@ function runGameMinute(
   stormFx: StormFx,
   props: PropLayer,
   tileMap: ChunkedTileMap,
+  thoughts: ThoughtDirector,
+  onDiscovery: () => void,
 ): boolean {
   let tilesDirty = false;
   const beforeAction = sim.man.action;
@@ -376,11 +544,13 @@ function runGameMinute(
   if (torchAsh === 'ash') {
     ui.logMessage(clock(), 'Discovered ASH');
     highlights.spawnDiscovery(sim.man.x, sim.man.y, 'ASH');
+    thoughts.noteDiscovery('ASH');
+    onDiscovery();
   }
   sim.brain.noteIdleTime(sim.man, GAME_MINUTE_HOURS);
 
   if (!sim.man.alive) {
-    flushBrainLogs(sim.brain, ui, clock());
+    flushBrainLogs(sim.brain, ui, clock(), thoughts);
     return tilesDirty;
   }
 
@@ -390,12 +560,24 @@ function runGameMinute(
   }
   const midTile = sim.man.moving;
   if (wasMoving && !midTile) {
-    if (revealAndLog(sim, ui, clock(), fogOverlay, highlights)) tilesDirty = true;
+    if (
+      revealAndLog(
+        sim,
+        ui,
+        clock(),
+        fogOverlay,
+        highlights,
+        thoughts,
+        onDiscovery,
+      )
+    ) {
+      tilesDirty = true;
+    }
   }
 
   // Re-decide every minute; mid-tile locks movement until the step finishes.
   sim.brain.decide(sim.man, sim.world, { moveLocked: midTile });
-  flushBrainLogs(sim.brain, ui, clock());
+  flushBrainLogs(sim.brain, ui, clock(), thoughts);
   spawnFloats(
     sim.brain.takePendingFloats(),
     floats,
@@ -403,7 +585,10 @@ function runGameMinute(
     sim.man,
     highlights,
   );
-  if (!midTile && revealAndLog(sim, ui, clock(), fogOverlay, highlights)) {
+  if (
+    !midTile &&
+    revealAndLog(sim, ui, clock(), fogOverlay, highlights, thoughts, onDiscovery)
+  ) {
     tilesDirty = true;
   }
 
@@ -481,7 +666,13 @@ function rollRandomSeed(): number {
   return buf[0]!;
 }
 
-function revealStart(sim: Sim, ui: Ui, highlights: HighlightLayer): void {
+function revealStart(
+  sim: Sim,
+  ui: Ui,
+  highlights: HighlightLayer,
+  thoughts: ThoughtDirector,
+  onDiscovery: () => void,
+): void {
   logNewTypes(
     sim.world.revealAround(sim.man.pos),
     sim.seenTypes,
@@ -489,12 +680,37 @@ function revealStart(sim: Sim, ui: Ui, highlights: HighlightLayer): void {
     formatGameClock(sim.gameHours),
     sim.man,
     highlights,
+    thoughts,
+    onDiscovery,
   );
 }
 
-function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
+function flushBrainLogs(
+  brain: Brain,
+  ui: Ui,
+  clockLabel: string,
+  thoughts: ThoughtDirector,
+): void {
   for (const msg of brain.takePendingLogs()) {
     ui.logMessage(clockLabel, msg);
+    const lower = msg.toLowerCase();
+    if (lower.includes('burned') || lower.includes('fire is hot')) {
+      thoughts.noteBurned();
+    } else if (lower.includes('got sick') || lower.includes('salty. sick')) {
+      thoughts.noteSick();
+    } else if (lower.includes('no water known')) {
+      thoughts.noteThirstySearch();
+    } else if (
+      lower.includes('combined') ||
+      lower.includes('stick + fire') ||
+      lower.includes('torch + bundle') ||
+      lower.includes('axe + tree') ||
+      lower.includes('berry + campfire')
+    ) {
+      thoughts.noteRecipe();
+    } else if (lower.startsWith('discovered ')) {
+      thoughts.noteDiscovery(msg);
+    }
   }
 }
 
@@ -505,6 +721,8 @@ function revealAndLog(
   clockLabel: string,
   fogOverlay: FogOverlay,
   highlights: HighlightLayer,
+  thoughts: ThoughtDirector,
+  onDiscovery: () => void,
 ): boolean {
   const discovered = sim.world.revealAround(sim.man.pos);
   if (discovered.length > 0) fogOverlay.markDirty();
@@ -515,6 +733,8 @@ function revealAndLog(
     clockLabel,
     sim.man,
     highlights,
+    thoughts,
+    onDiscovery,
   );
   return discovered.length > 0;
 }
@@ -526,25 +746,34 @@ function logNewTypes(
   clockLabel: string,
   man: Man | undefined,
   highlights: HighlightLayer,
+  thoughts: ThoughtDirector,
+  onDiscovery: () => void,
 ): void {
+  let anyNew = false;
   for (const d of discovered) {
     if (seenTypes.has(d.type)) continue;
     seenTypes.add(d.type);
+    anyNew = true;
     man?.gainIntelligence();
     if (d.type === 'burningTree') {
       ui.logMessage(clockLabel, 'Discovered FIRE. Bright. Warm.');
       highlights.spawnDiscovery(d.x, d.y, 'FIRE');
+      thoughts.noteDiscovery('FIRE');
     } else if (d.type === 'burntStump') {
       ui.logMessage(clockLabel, 'Discovered ASH');
       highlights.spawnDiscovery(d.x, d.y, 'ASH');
+      thoughts.noteDiscovery('ASH');
     } else if (d.type === 'campfire') {
       ui.logMessage(clockLabel, 'Discovered CAMPFIRE');
       highlights.spawnDiscovery(d.x, d.y, 'CAMPFIRE');
+      thoughts.noteDiscovery('CAMPFIRE');
     } else {
       ui.logDiscovery(clockLabel, d.type);
       highlights.spawnDiscovery(d.x, d.y, discoveryLabel(d.type));
+      thoughts.noteDiscovery(discoveryLabel(d.type));
     }
   }
+  if (anyNew) onDiscovery();
 }
 
 const DISCOVERY_FLOATS = new Set([
@@ -657,8 +886,14 @@ function setupHoverLabels(
   getSim: () => Sim,
   ui: Ui,
   highlights: HighlightLayer,
+  isRecording: () => boolean,
 ): void {
   const update = (e: PointerEvent): void => {
+    if (isRecording()) {
+      highlights.setHover(null);
+      ui.setHoverLabel(null);
+      return;
+    }
     const hit = pickHover(
       worldLayer,
       host,

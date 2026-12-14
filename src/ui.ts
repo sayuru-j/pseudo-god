@@ -54,7 +54,7 @@ export class Ui {
   private speedInput: HTMLInputElement | null = null;
   private seedInput: HTMLInputElement | null = null;
   private strikeBtn: HTMLButtonElement | null = null;
-  private tooltipEl: HTMLElement;
+  readonly tooltipEl: HTMLElement;
   private toggleBtn: HTMLButtonElement;
   private paused = false;
   private following = true;
@@ -348,6 +348,19 @@ export class Ui {
 
   isStrikeMode(): boolean {
     return this.strikeMode;
+  }
+
+  /** Hide full HUD chrome for recording mode (minimap/hover handled outside). */
+  setRecordingMode(on: boolean): void {
+    this.root.classList.toggle('rec-hidden', on);
+    this.tooltipEl.classList.toggle('rec-hidden', on);
+    if (on) this.setHoverLabel(null);
+  }
+
+  /** Apply a speed preset from hotkeys (1–5). */
+  setSpeedFromHotkey(speed: number, callbacks: UiCallbacks): void {
+    this.applySpeed(speed, callbacks, { fromPreset: true });
+    if (this.speedInput) this.speedInput.value = String(speed);
   }
 
   clearLog(): void {
