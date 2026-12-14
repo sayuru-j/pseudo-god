@@ -75,8 +75,10 @@ export class Man {
   sickRemainingHours = 0;
   /** Learned that sea water is undrinkable. */
   knowsSeaIsSalty = false;
-  /** Learned fire burns — never touch again. */
+  /** Learned fire burns — will not touch again (still crafts with it). */
   knowsFireIsHot = false;
+  /** Absolute game-hour until fire fear ends (−1 if not fearing). */
+  fireFearUntil = -1;
   /** Absolute game-hour when carried torch expires (−1 if none). */
   torchExpiresAt = -1;
   moveT = 1;
@@ -405,14 +407,19 @@ export class Man {
     return null;
   }
 
-  /** Touch fire: burn, learn hot, INT +1. */
-  burnOnFire(): void {
+  /** Touch fire: burn, learn hot, fear for 6h, INT +1. */
+  burnOnFire(gameHoursAbs: number): void {
     this.energy = Math.max(0, this.energy - RATES.fireBurnEnergy);
     this.sickRemainingHours = RATES.sickDurationHours;
     this.knowsFireIsHot = true;
+    this.fireFearUntil = gameHoursAbs + 6;
     this.gainIntelligence();
     this.action = 'gather';
     this.checkDeath();
+  }
+
+  fearsFire(gameHoursAbs: number): boolean {
+    return this.knowsFireIsHot && gameHoursAbs < this.fireFearUntil;
   }
 
   /** Start torch burn timer when a torch is crafted. */

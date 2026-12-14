@@ -5,7 +5,17 @@ import type { TileType } from './world';
 import { DEFAULT_SEED, TILE_LABELS } from './world';
 
 /** Preset buttons; god mode also allows any custom multiplier. */
-export type SpeedPreset = 1 | 2 | 4;
+export type SpeedPreset = 1 | 2 | 4 | 10 | 50 | 200;
+
+/** God mode: Vite dev, or production with `?god=1`. */
+export function isGodMode(): boolean {
+  if (import.meta.env.DEV) return true;
+  try {
+    return new URLSearchParams(window.location.search).get('god') === '1';
+  } catch {
+    return false;
+  }
+}
 
 export interface UiCallbacks {
   onPauseToggle: () => void;
@@ -23,8 +33,8 @@ export interface UiCallbacks {
   onStrikeToggle?: () => void;
 }
 
-/** God mode is on during Vite dev (`npm run dev`). */
-export const GOD_MODE = import.meta.env.DEV;
+/** God mode is on during Vite dev (`npm run dev`) or `?god=1`. */
+export const GOD_MODE = isGodMode();
 
 export class Ui {
   readonly root: HTMLElement;
@@ -106,6 +116,13 @@ export class Ui {
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
           <button type="button" data-speed="4">4×</button>
+          ${
+            GOD_MODE
+              ? `<button type="button" data-speed="10">10×</button>
+          <button type="button" data-speed="50">50×</button>
+          <button type="button" data-speed="200">200×</button>`
+              : ''
+          }
         </div>
         ${
           GOD_MODE
@@ -379,6 +396,14 @@ export class Ui {
   logMessage(clockLabel: string, message: string): void {
     const li = document.createElement('li');
     li.className = 'msg';
+    li.textContent = `${clockLabel}: ${message}`;
+    this.prependLog(li);
+  }
+
+  /** World events (lightning, god strike) — gold, with full clock label. */
+  logEvent(clockLabel: string, message: string): void {
+    const li = document.createElement('li');
+    li.className = 'event';
     li.textContent = `${clockLabel}: ${message}`;
     this.prependLog(li);
   }

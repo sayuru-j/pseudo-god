@@ -437,3 +437,7 @@ body {
 .log-panel li.msg {
   color: var(--danger);
 }
+
+.log-panel li.event {
+  color: #e8c547;
+}

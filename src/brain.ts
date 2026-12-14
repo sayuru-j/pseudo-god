@@ -45,10 +45,14 @@ const CRAFTED_ITEMS = new Set<ItemId>([
 ]);
 /** Energy below this (absolute %) → tired → sleep in place. */
 const TIRED_ENERGY = 25;
-/** Don't sleep while thirst satisfaction is below this. */
+/** Search (thirst/hunger) may sleep when energy falls below this. */
+const SEARCH_SLEEP_ENERGY = 15;
+/** Don't sleep while thirst satisfaction is below this (except search collapse). */
 const SLEEP_MIN_THIRST_SAT = 20;
 /** Smoke landmark pull range (Manhattan). */
 const SMOKE_RANGE = 15;
+/** Day-1 expanding explore rings around spawn. */
+const DAY1_RINGS = [8, 15, 25] as const;
 
 export type Urgency =
   | 'thirst'
@@ -86,9 +90,16 @@ export class Brain {
   private loggedSearchThirst = false;
   private loggedSearchHunger = false;
   private loggedSmokeDiscover = false;
-  /** After one close look (and optional touch), stop chasing smoke. */
-  private fireCuriosityDone = false;
+  /** After first look / burn — no more smoke chase until fear ends + stick craft. */
+  private fireSeenUpClose = false;
   private craftAccHours = 0;
+  /** Bushes known empty until world regrows fruit. */
+  private readonly emptyBushes = new Set<string>();
+  private lastWasBushEmpty = false;
+  /** Day-1 ring index into DAY1_RINGS. */
+  private day1Ring = 0;
+  /** When true, decide may not beginMove / sleep / eat (mid-tile). */
+  private moveLocked = false;
   private craftDay = 1;
   private combineAttemptsToday = 0;
   /** Hours until another inventory swap is allowed (max 1 / game hour). */
@@ -139,7 +150,14 @@ export class Brain {
     this.craftAccHours += hoursDelta;
   }
 
-  decide(man: Man, world: World): BrainDecision {
+  decide(
+    man: Man,
+    world: World,
+    opts: { moveLocked?: boolean } = {},
+  ): BrainDecision {
+    this.moveLocked = opts.moveLocked ?? false;
+    this.syncEmptyBushes(world);
+
     if (!man.alive) {
       this.lastDecision = { urgency: 'none', detail: 'dead' };
       return this.lastDecision;
@@ -154,15 +172,35 @@ export class Brain {
       if (man.isRested()) {
         this.sleeping = false;
       } else {
-        man.startSleep();
+        if (!this.moveLocked) man.startSleep();
         this.lastDecision = { urgency: 'energy', detail: 'sleeping' };
         return this.lastDecision;
       }
     } else if (this.sleeping) {
       this.sleeping = false;
+      if (thirstCrit) {
+        this.pendingLogs.push('woke up thirsty');
+      } else if (hungerCrit) {
+        this.pendingLogs.push('woke up hungry');
+      }
     }
 
     // ——— a/b) Any need < 30%: SURVIVE or SEARCH ———
+    // Search may collapse to sleep when energy is critical-low.
+    if (
+      (thirstCrit || hungerCrit) &&
+      man.energy < SEARCH_SLEEP_ENERGY &&
+      !this.moveLocked
+    ) {
+      this.sleeping = true;
+      man.startSleep();
+      this.lastDecision = {
+        urgency: 'energy',
+        detail: 'collapsed while searching',
+      };
+      return this.lastDecision;
+    }
+
     if (thirstCrit) {
       return this.surviveDrink(man, world);
     }
@@ -171,21 +209,29 @@ export class Brain {
     }
 
     // Tired: energy < 25% → sleep in place (unless desperately thirsty).
-    if (man.energy < TIRED_ENERGY && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
+    if (
+      man.energy < TIRED_ENERGY &&
+      man.thirstSat >= SLEEP_MIN_THIRST_SAT &&
+      !this.moveLocked
+    ) {
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'tired — sleeping' };
       return this.lastDecision;
     }
 
-    if (energyCrit && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
+    if (
+      energyCrit &&
+      man.thirstSat >= SLEEP_MIN_THIRST_SAT &&
+      !this.moveLocked
+    ) {
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'collapsing to rest' };
       return this.lastDecision;
     }
 
-    // ——— Fire curiosity (needs all > 30%): smoke landmark + approach ———
+    // ——— Fire: first look / fear / post-fear torch chain ———
     if (
       man.thirstSat > NEED.critical &&
       man.hungerSat > NEED.critical &&
@@ -193,6 +239,8 @@ export class Brain {
     ) {
       const fire = this.reactToFire(man, world);
       if (fire) return fire;
+      const chain = this.seekFireCraftChain(man, world);
+      if (chain) return chain;
     }
 
     // ——— c) Needs 30–60%: proactively visit known sources ———
@@ -202,7 +250,11 @@ export class Brain {
     if (man.satProactive(man.hungerSat) && this.hasKnownFood(man, world)) {
       return this.seekFood(man, world, 'proactive eat');
     }
-    if (man.satProactive(man.energySat) && man.thirstSat >= SLEEP_MIN_THIRST_SAT) {
+    if (
+      man.satProactive(man.energySat) &&
+      man.thirstSat >= SLEEP_MIN_THIRST_SAT &&
+      !this.moveLocked
+    ) {
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'resting while able' };
@@ -293,13 +345,13 @@ export class Brain {
   }
 
   /**
-   * One-shot smoke landmark: walk over, look (maybe touch), then release.
-   * After that, only opportunistic crafts if already adjacent — no re-chase.
+   * First smoke pull → optional burn → 6h fear → then torch curiosity returns.
    */
   private reactToFire(man: Man, world: World): BrainDecision | null {
     const fire = world.nearestFire(man.pos);
     if (!fire) return null;
     const dist = Math.abs(man.x - fire.x) + Math.abs(man.y - fire.y);
+    const now = world.gameTime;
 
     if (dist <= SMOKE_RANGE && !this.loggedSmokeDiscover) {
       this.loggedSmokeDiscover = true;
@@ -307,78 +359,206 @@ export class Brain {
       this.pendingFloats.push({ text: 'SMOKE', life: 1.5 });
     }
 
-    // Standing on fire: burn once or step off; never park here.
+    // Standing on fire: burn once or step off.
     if (dist === 0 && isFireTile(world.get(man.x, man.y))) {
       if (!man.knowsFireIsHot) {
-        man.burnOnFire();
-        this.fireCuriosityDone = true;
+        man.burnOnFire(now);
+        this.fireSeenUpClose = true;
         this.pendingLogs.push('touched FIRE. Hot! Burned.');
         this.pendingLogs.push('Learned: fire is hot');
         this.lastDecision = { urgency: 'gather', detail: 'burned by fire' };
         return this.lastDecision;
       }
-      const away = world.randomStep(man.pos);
-      if (away) {
-        man.beginMove(away);
-        this.lastDecision = { urgency: 'explore', detail: 'backing from fire' };
-        return this.lastDecision;
-      }
+      return this.stepAwayFromFire(man, world);
+    }
+
+    // During fear: keep distance, don't chase.
+    if (man.fearsFire(now)) {
+      if (dist <= 1) return this.stepAwayFromFire(man, world);
       return null;
     }
 
-    // Curiosity finished: don't pull him back; crafts run from idle band.
-    if (this.fireCuriosityDone || man.knowsFireIsHot) return null;
+    // Already knows fire — craft chain handles re-approach with a stick.
+    if (man.knowsFireIsHot || this.fireSeenUpClose) return null;
 
     if (dist > SMOKE_RANGE) return null;
 
-    // Arrived: one close look, optional touch, then move on.
     if (dist === 1) {
+      this.fireSeenUpClose = true;
       if (!man.knowsFireIsHot && man.intelligence < 6 && this.rng() < 0.55) {
-        man.burnOnFire();
-        this.fireCuriosityDone = true;
+        man.burnOnFire(now);
         this.pendingLogs.push('touched FIRE. Hot! Burned.');
         this.pendingLogs.push('Learned: fire is hot');
         this.lastDecision = { urgency: 'gather', detail: 'burned by fire' };
         return this.lastDecision;
       }
-
-      // Watched from a tile away — curiosity satisfied, resume exploring.
-      this.fireCuriosityDone = true;
       man.action = 'idle';
-      this.lastDecision = { urgency: 'explore', detail: 'watched fire — moving on' };
+      this.lastDecision = {
+        urgency: 'explore',
+        detail: 'watched fire — moving on',
+      };
       return this.lastDecision;
     }
 
-    // Still approaching for the first look.
-    const ring = world.walkableNeighbours(fire);
-    if (ring.length === 0) {
-      this.fireCuriosityDone = true;
+    return this.approachFireRing(man, world, fire, 'drawn to smoke');
+  }
+
+  /**
+   * After fear ends: stick → torch → campfire → cooked berry.
+   */
+  private seekFireCraftChain(man: Man, world: World): BrainDecision | null {
+    if (!man.knowsFireIsHot) return null;
+    if (man.fearsFire(world.gameTime)) return null;
+
+    const fire = world.nearestFire(man.pos);
+    if (!fire) return null;
+
+    const place = this.tryPlaceCampfire(man, world);
+    if (place) return place;
+
+    // stick+stick → bundle so torch+bundle can place a campfire.
+    const bundle = this.tryCraftBundleForCampfire(man);
+    if (bundle) return bundle;
+
+    const adjCraft = this.tryFireCraft(man, world);
+    if (adjCraft) return adjCraft;
+
+    const dist = Math.abs(man.x - fire.x) + Math.abs(man.y - fire.y);
+
+    // Holding stick (or need torch): approach to 1 tile and light it.
+    if (
+      man.hasItem('stick') &&
+      man.hasInventorySpace() &&
+      (!man.foundRecipes.has('torch') || man.countItem('torch') < 1)
+    ) {
+      if (dist === 1) {
+        const craft = this.tryFireCraft(man, world);
+        if (craft) return craft;
+      }
+      if (dist > 1) {
+        return this.approachFireRing(man, world, fire, 'bringing stick to fire');
+      }
+    }
+
+    // Need materials for the chain — gather stick / berry when missing.
+    if (!man.foundRecipes.has('torch') || man.countItem('torch') < 1) {
+      if (!man.hasItem('stick')) {
+        const g = this.tryGatherStick(man, world);
+        if (g) return g;
+      }
+    } else if (
+      !man.hasItem('bundle') &&
+      man.hasItem('torch')
+    ) {
+      if (man.countItem('stick') < 2) {
+        const g = this.tryGatherStick(man, world);
+        if (g) return g;
+      }
+    } else if (
+      man.foundRecipes.has('campfire') ||
+      world.listFires().some((f) => world.get(f.x, f.y) === 'campfire')
+    ) {
+      if (
+        !man.foundRecipes.has('cooked-berry') &&
+        !man.hasItem('berry') &&
+        !man.hasItem('cooked berry')
+      ) {
+        const g = this.tryGather(man, world);
+        if (g) return g;
+      }
+      // Walk to campfire with berry.
+      if (man.hasItem('berry') && !man.foundRecipes.has('cooked-berry')) {
+        const camp = world
+          .listFires()
+          .find((f) => world.get(f.x, f.y) === 'campfire');
+        if (camp) {
+          const d =
+            Math.abs(man.x - camp.x) + Math.abs(man.y - camp.y);
+          if (d === 1) {
+            const c = this.tryFireCraft(man, world);
+            if (c) return c;
+          }
+          if (d > 1) {
+            return this.approachFireRing(
+              man,
+              world,
+              camp,
+              'bringing berry to campfire',
+            );
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private tryGatherStick(man: Man, world: World): BrainDecision | null {
+    const needed = missingRecipeInputs(man.foundRecipes);
+    needed.add('stick');
+    if (man.countItem('stick') >= MAX_STACK && this.seekItem !== 'stick') {
       return null;
     }
+    if (!man.hasInventorySpace() && man.countItem('stick') < 1) return null;
+    this.seekItem = 'stick';
+    return this.tryGather(man, world);
+  }
+
+  private tryCraftBundleForCampfire(man: Man): BrainDecision | null {
+    if (this.moveLocked) return null;
+    if (!man.hasItem('torch') || man.hasItem('bundle')) return null;
+    if (man.countItem('stick') < 2) return null;
+    const recipe = findRecipe('stick', 'stick');
+    if (!recipe) return null;
+    if (!man.removePair('stick', 'stick')) return null;
+    const added = man.addItem(recipe.output);
+    const first = man.markRecipeFound(recipe.id);
+    this.pendingLogs.push('combined stick + stick = bundle!');
+    if (added.newDiscovery) {
+      this.pendingLogs.push('Discovered BUNDLE');
+    }
+    if (first) this.pendingLogs.push(recipe.description);
+    this.pendingFloats.push({ text: 'bundle', life: 1.8 });
+    man.action = 'craft';
+    this.lastDecision = { urgency: 'craft', detail: 'crafted bundle' };
+    return this.lastDecision;
+  }
+
+  private approachFireRing(
+    man: Man,
+    world: World,
+    fire: GridPos,
+    detail: string,
+  ): BrainDecision | null {
+    const ring = world.walkableNeighbours(fire);
+    if (ring.length === 0) return null;
     const goal = ring.reduce((b, p) => {
       const db = Math.abs(b.x - man.x) + Math.abs(b.y - man.y);
       const dp = Math.abs(p.x - man.x) + Math.abs(p.y - man.y);
       return dp < db ? p : b;
     });
-    if (goal.x === man.x && goal.y === man.y) {
-      this.fireCuriosityDone = true;
-      return null;
-    }
-
+    if (goal.x === man.x && goal.y === man.y) return null;
     const step = world.stepTowardWobbly(man.pos, goal);
-    if (!step) {
-      this.fireCuriosityDone = true;
-      return null;
-    }
-    man.beginMove(step);
-    this.lastDecision = {
-      urgency: 'explore',
-      detail: `drawn to smoke (${fire.x},${fire.y})`,
-    };
+    if (!step || !this.tryBeginMove(man, step)) return null;
+    this.lastDecision = { urgency: 'craft', detail };
     return this.lastDecision;
   }
 
+  private stepAwayFromFire(man: Man, world: World): BrainDecision | null {
+    const away = world.randomStep(man.pos);
+    if (!away || !this.tryBeginMove(man, away)) return null;
+    this.lastDecision = { urgency: 'explore', detail: 'backing from fire' };
+    return this.lastDecision;
+  }
+
+  private tryBeginMove(man: Man, step: GridPos): boolean {
+    if (this.moveLocked) return false;
+    man.beginMove(step);
+    return true;
+  }
+
   private tryFireCraft(man: Man, world: World): BrainDecision | null {
+    if (this.moveLocked) return null;
     // stick + fire → torch; berry + campfire → cooked berry
     const adjFire = this.adjacentFire(man, world);
     if (!adjFire) return null;
@@ -427,13 +607,15 @@ export class Brain {
   }
 
   private tryPlaceCampfire(man: Man, world: World): BrainDecision | null {
+    if (this.moveLocked) return null;
     if (!man.hasItem('torch') || !man.hasItem('bundle')) return null;
     const recipe = findPlaceRecipe('torch', 'bundle');
     if (!recipe) return null;
-    if (man.foundRecipes.has(recipe.id) && world.nearestFire(man.pos)) {
-      // Already knows how; only place if no fire nearby and we want one — skip spam.
-      return null;
-    }
+
+    const hasCampfire = world
+      .listFires()
+      .some((f) => world.get(f.x, f.y) === 'campfire');
+    if (hasCampfire && man.foundRecipes.has(recipe.id)) return null;
 
     const here = world.get(man.x, man.y);
     if (
@@ -522,8 +704,7 @@ export class Brain {
     }
 
     const step = world.stepToward(man.pos, stand);
-    if (step) {
-      man.beginMove(step);
+    if (step && this.tryBeginMove(man, step)) {
       this.lastDecision = {
         urgency: 'thirst',
         detail: `${mode} → (${stand.x},${stand.y})`,
@@ -568,13 +749,15 @@ export class Brain {
       isBerryTile(here) &&
       world.known[man.y]![man.x] !== null &&
       world.hasBerries[man.y]![man.x] &&
-      !this.avoidedFood.has(here)
+      !this.avoidedFood.has(here) &&
+      !this.isBushMarkedEmpty(man.x, man.y)
     ) {
       return this.eatAt(man, world, man.x, man.y);
     }
 
-    const bush = world.nearestEdibleBush(man.pos, this.avoidedFood);
+    const bush = this.nearestStockedBush(man, world);
     if (!bush) {
+      this.lastWasBushEmpty = false;
       return this.exploreNatural(man, world, true, 'seeking food');
     }
 
@@ -583,8 +766,8 @@ export class Brain {
     }
 
     const step = world.stepToward(man.pos, bush);
-    if (step) {
-      man.beginMove(step);
+    if (step && this.tryBeginMove(man, step)) {
+      this.lastWasBushEmpty = false;
       this.lastDecision = {
         urgency: 'hunger',
         detail: `${mode} → bush (${bush.x},${bush.y})`,
@@ -593,6 +776,50 @@ export class Brain {
     }
 
     return this.exploreNatural(man, world, true, 'blocked from food');
+  }
+
+  private nearestStockedBush(man: Man, world: World): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    for (let y = 0; y < world.size; y++) {
+      for (let x = 0; x < world.size; x++) {
+        const known = world.known[y]![x];
+        if (!known || !isBerryTile(known)) continue;
+        if (this.avoidedFood.has(known)) continue;
+        if (!world.hasBerries[y]![x]) continue;
+        if (this.isBushMarkedEmpty(x, y)) continue;
+        const d = Math.abs(man.x - x) + Math.abs(man.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  private bushKey(x: number, y: number): string {
+    return `${x},${y}`;
+  }
+
+  private isBushMarkedEmpty(x: number, y: number): boolean {
+    return this.emptyBushes.has(this.bushKey(x, y));
+  }
+
+  private markBushEmpty(x: number, y: number): void {
+    this.emptyBushes.add(this.bushKey(x, y));
+  }
+
+  /** Drop marks once the world has regrown fruit. */
+  private syncEmptyBushes(world: World): void {
+    for (const key of [...this.emptyBushes]) {
+      const comma = key.indexOf(',');
+      const x = Number(key.slice(0, comma));
+      const y = Number(key.slice(comma + 1));
+      if (!world.inBounds(x, y) || world.hasBerries[y]![x]) {
+        this.emptyBushes.delete(key);
+      }
+    }
   }
 
   private eatCarried(man: Man): BrainDecision {
@@ -609,11 +836,25 @@ export class Brain {
   }
 
   private eatAt(man: Man, world: World, x: number, y: number): BrainDecision {
-    const type = world.get(x, y);
-    if (!world.pickBerries(x, y)) {
-      this.lastDecision = { urgency: 'hunger', detail: 'bush empty' };
+    if (this.moveLocked) {
+      this.lastDecision = { urgency: 'hunger', detail: 'heading to food' };
       return this.lastDecision;
     }
+    const type = world.get(x, y);
+    if (!world.pickBerries(x, y)) {
+      this.markBushEmpty(x, y);
+      if (this.lastWasBushEmpty) {
+        this.lastWasBushEmpty = false;
+        return this.exploreNatural(man, world, true, 'seeking food');
+      }
+      this.lastWasBushEmpty = true;
+      const next = this.nearestStockedBush(man, world);
+      if (next) return this.seekFood(man, world, 'next bush');
+      return this.exploreNatural(man, world, true, 'seeking food');
+    }
+
+    this.lastWasBushEmpty = false;
+    this.markBushEmpty(x, y); // just picked — empty until regrow
 
     if (type === 'poisonBerry') {
       man.eatPoisonBerry();
@@ -892,7 +1133,7 @@ export class Brain {
       if (stand.x === man.x && stand.y === man.y) return null;
       const step = world.stepToward(man.pos, stand);
       if (!step) return null;
-      man.beginMove(step);
+      if (!this.tryBeginMove(man, step)) return null;
       this.lastDecision = {
         urgency: 'gather',
         detail: `walking to tree (${known.x},${known.y})`,
@@ -924,7 +1165,17 @@ export class Brain {
     const targets = this.gatherTargetTypes(man);
     if (targets.length === 0) return null;
 
-    const goal = world.nearestKnownAny(man.pos, targets);
+    // Berries: only stocked bushes (skip empty-until-regrow).
+    let goal: GridPos | null = null;
+    if (targets.includes('berry')) {
+      goal = this.nearestStockedBush(man, world);
+      const nonBerry = targets.filter((t) => t !== 'berry');
+      if (!goal && nonBerry.length > 0) {
+        goal = world.nearestKnownAny(man.pos, nonBerry);
+      }
+    } else {
+      goal = world.nearestKnownAny(man.pos, targets);
+    }
     if (!goal) return null;
 
     const stand = world.approachTile(man.pos, goal);
@@ -936,7 +1187,8 @@ export class Brain {
       if (
         isBerryTile(world.get(goal.x, goal.y)) &&
         goal.x === man.x &&
-        goal.y === man.y
+        goal.y === man.y &&
+        !this.isBushMarkedEmpty(goal.x, goal.y)
       ) {
         return this.pickBerryToInventory(man, world, goal.x, goal.y);
       }
@@ -944,8 +1196,7 @@ export class Brain {
     }
 
     const step = world.stepToward(man.pos, stand);
-    if (step) {
-      man.beginMove(step);
+    if (step && this.tryBeginMove(man, step)) {
       this.lastDecision = {
         urgency: 'gather',
         detail: `gathering toward (${goal.x},${goal.y})`,
@@ -964,13 +1215,9 @@ export class Brain {
     const types: TileType[] = [];
 
     const prefer = this.seekItem;
-    if (prefer === 'stone' && man.wantsToGather('stone', needed)) {
-      types.push('stone');
-    } else if (prefer === 'stick' && man.wantsToGather('stick', needed)) {
-      types.push('tree');
-    } else if (prefer === 'berry' && man.wantsToGather('berry', needed)) {
-      types.push('berry');
-    }
+    if (prefer === 'stone') types.push('stone');
+    else if (prefer === 'stick') types.push('tree');
+    else if (prefer === 'berry') types.push('berry');
 
     if (man.wantsToGather('stone', needed) && !types.includes('stone')) {
       types.push('stone');
@@ -997,7 +1244,10 @@ export class Brain {
       if (stone) return this.pickup(man, 'stone', 'chipped stone');
     }
 
-    if (man.wantsToGather('stick', needed)) {
+    if (
+      man.wantsToGather('stick', needed) ||
+      this.seekItem === 'stick'
+    ) {
       const tree = world.adjacentKnownOf(man.pos, 'tree');
       if (tree) return this.pickup(man, 'stick', 'picked up stick');
     }
@@ -1007,7 +1257,8 @@ export class Brain {
       if (
         here === 'berry' &&
         world.known[man.y]![man.x] !== null &&
-        world.hasBerries[man.y]![man.x]
+        world.hasBerries[man.y]![man.x] &&
+        !this.isBushMarkedEmpty(man.x, man.y)
       ) {
         return this.pickBerryToInventory(man, world, man.x, man.y);
       }
@@ -1023,9 +1274,9 @@ export class Brain {
         if (!world.inBounds(x, y)) continue;
         if (world.known[y]![x] !== 'berry') continue;
         if (world.get(x, y) !== 'berry' || !world.hasBerries[y]![x]) continue;
+        if (this.isBushMarkedEmpty(x, y)) continue;
         const step = world.stepToward(man.pos, { x, y });
-        if (step) {
-          man.beginMove(step);
+        if (step && this.tryBeginMove(man, step)) {
           this.lastDecision = {
             urgency: 'gather',
             detail: `walking to berry bush (${x},${y})`,
@@ -1045,9 +1296,18 @@ export class Brain {
     y: number,
   ): BrainDecision {
     if (!world.pickBerries(x, y)) {
-      this.lastDecision = { urgency: 'gather', detail: 'bush empty' };
-      return this.lastDecision;
+      this.markBushEmpty(x, y);
+      if (this.lastWasBushEmpty) {
+        this.lastWasBushEmpty = false;
+        return this.exploreNatural(man, world, false, 'exploring');
+      }
+      this.lastWasBushEmpty = true;
+      const gather = this.tryGather(man, world);
+      if (gather) return gather;
+      return this.exploreNatural(man, world, false, 'exploring');
     }
+    this.lastWasBushEmpty = false;
+    this.markBushEmpty(x, y);
     return this.pickup(man, 'berry', 'picked berry');
   }
 
@@ -1140,7 +1400,10 @@ export class Brain {
     this.exploreHeading = Math.atan2(this.exploreLastStep.y, this.exploreLastStep.x);
     this.nudgeHeading();
 
-    man.beginMove(step);
+    if (!this.tryBeginMove(man, step)) {
+      this.lastDecision = { urgency, detail: reason };
+      return this.lastDecision;
+    }
     this.exploreLegLeft -= 1;
     if (
       this.exploreLegLeft <= 0 ||
@@ -1156,27 +1419,78 @@ export class Brain {
   private beginExploreLeg(man: Man, world: World, search: boolean): void {
     this.turnHeading(search);
 
-    const minR = search ? SEARCH_RANGE_MIN : EXPLORE_RANGE_MIN;
-    const maxR = search ? SEARCH_RANGE_MAX : EXPLORE_RANGE_MAX;
     const legMin = search ? SEARCH_LEG_MIN : EXPLORE_LEG_MIN;
     const legMax = search ? SEARCH_LEG_MAX : EXPLORE_LEG_MAX;
 
-    // Prefer short-horizon fog; if the pocket is fully known, widen then face fog.
-    let goal = this.pickExploreTarget(man, world, minR, maxR, search);
-    if (!goal) {
-      goal = this.pickExploreTarget(man, world, maxR + 1, maxR + 14, search);
+    let goal: GridPos | null = null;
+
+    // Day 1: expand rings 8 → 15 → 25 around spawn before long walks.
+    if (man.calendarDay <= 1) {
+      goal = this.pickDay1RingTarget(man, world, search);
     }
+
     if (!goal) {
-      this.steerHeadingTowardFog(man, world);
+      const minR = search ? SEARCH_RANGE_MIN : EXPLORE_RANGE_MIN;
+      const maxR = search ? SEARCH_RANGE_MAX : EXPLORE_RANGE_MAX;
+      goal = this.pickExploreTarget(man, world, minR, maxR, search);
+      if (!goal) {
+        goal = this.pickExploreTarget(man, world, maxR + 1, maxR + 14, search);
+      }
+      if (!goal) {
+        this.steerHeadingTowardFog(man, world);
+      }
     }
 
     this.exploreGoal = goal;
     this.exploreLegLeft =
       legMin + Math.floor(this.rng() * (legMax - legMin + 1));
-    // Leave explored pockets faster when chasing distant fog.
     if (!goal && !search) {
       this.exploreLegLeft = Math.max(this.exploreLegLeft, 6);
     }
+  }
+
+  /** Unexplored tiles in the current Day-1 spawn ring; advance ring when clear. */
+  private pickDay1RingTarget(
+    man: Man,
+    world: World,
+    search: boolean,
+  ): GridPos | null {
+    const spawn = world.spawn;
+    while (this.day1Ring < DAY1_RINGS.length) {
+      const r = DAY1_RINGS[this.day1Ring]!;
+      const prev = this.day1Ring > 0 ? DAY1_RINGS[this.day1Ring - 1]! : 0;
+      const candidates: GridPos[] = [];
+      for (let y = spawn.y - r; y <= spawn.y + r; y++) {
+        for (let x = spawn.x - r; x <= spawn.x + r; x++) {
+          if (!world.inBounds(x, y)) continue;
+          if (world.known[y]![x] !== null) continue;
+          if (!world.isWalkable(x, y)) continue;
+          const dSpawn = Math.abs(x - spawn.x) + Math.abs(y - spawn.y);
+          if (dSpawn < prev || dSpawn > r) continue;
+          const dMan = Math.abs(x - man.x) + Math.abs(y - man.y);
+          if (dMan < 1) continue;
+          candidates.push({ x, y });
+        }
+      }
+      if (candidates.length === 0) {
+        this.day1Ring += 1;
+        continue;
+      }
+      // Prefer closer to man within the ring; water-biased when searching.
+      let best = candidates[0]!;
+      let bestScore = Infinity;
+      for (const c of candidates) {
+        let score = Math.abs(c.x - man.x) + Math.abs(c.y - man.y);
+        if (search) score += world.heightAt(c.x, c.y) * 4;
+        score += world.pathNoise(c.x, c.y);
+        if (score < bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+      return best;
+    }
+    return null;
   }
 
   /** True if any unexplored walkable tile lies within Manhattan `range`. */

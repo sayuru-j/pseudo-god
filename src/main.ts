@@ -243,7 +243,7 @@ async function boot(): Promise<void> {
       props.refreshAround(pos.x, pos.y, 1);
       tileMap.markDirtyAround(pos.x, pos.y, 1);
       tileMap.redrawDirty();
-      ui.logMessage(`Day ${sim.man.calendarDay}`, 'The god struck a tree.');
+      ui.logEvent(clock(), 'The god struck a tree.');
       fogOverlay.markDirty();
     },
   );
@@ -359,7 +359,7 @@ function runGameMinute(
       props.refreshAround(strike.pos.x, strike.pos.y, 1);
       tileMap.markDirtyAround(strike.pos.x, strike.pos.y, 1);
       tilesDirty = true;
-      ui.logMessage(`Day ${sim.man.calendarDay}`, 'Lightning struck a tree.');
+      ui.logEvent(clock(), 'Lightning struck a tree.');
       fogOverlay.markDirty();
     }
   }
@@ -384,15 +384,17 @@ function runGameMinute(
     return tilesDirty;
   }
 
-  if (sim.man.moving) {
+  const wasMoving = sim.man.moving;
+  if (wasMoving) {
     sim.man.advanceMove(WALK_PER_GAME_MINUTE * sim.man.walkSpeedFactor);
-    if (sim.man.moving) {
-      return tilesDirty;
-    }
+  }
+  const midTile = sim.man.moving;
+  if (wasMoving && !midTile) {
     if (revealAndLog(sim, ui, clock(), fogOverlay, highlights)) tilesDirty = true;
   }
 
-  sim.brain.decide(sim.man, sim.world);
+  // Re-decide every minute; mid-tile locks movement until the step finishes.
+  sim.brain.decide(sim.man, sim.world, { moveLocked: midTile });
   flushBrainLogs(sim.brain, ui, clock());
   spawnFloats(
     sim.brain.takePendingFloats(),
@@ -401,7 +403,9 @@ function runGameMinute(
     sim.man,
     highlights,
   );
-  if (revealAndLog(sim, ui, clock(), fogOverlay, highlights)) tilesDirty = true;
+  if (!midTile && revealAndLog(sim, ui, clock(), fogOverlay, highlights)) {
+    tilesDirty = true;
+  }
 
   if (
     sim.man.action === 'eat' ||
