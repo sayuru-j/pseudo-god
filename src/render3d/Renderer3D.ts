@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { texture, uv, vec4 } from 'three/tsl';
+import { color, texture, uv, vec4 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -9,6 +9,7 @@ import type { TileType, World } from '../world';
 import { createRng } from '../worldgen';
 import { Camera3D } from './camera3d';
 import { Environment, type EnvContext, type EnvQuality, type EnvSyncExtras } from './env';
+import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
 import { Palette, PaletteHex } from './palette';
 import type { FittedWorldMesh } from './env/worldAssets';
 
@@ -65,6 +66,21 @@ const PROP_COLOR: Record<PropKind, number> = {
   campfire: PaletteHex.fire,
 };
 
+const PROP_COLOR_HEX: Record<PropKind, string> = {
+  stone: Palette.rock,
+  stump: Palette.trunk,
+  burntStump: Palette.burntTrunk,
+  campfire: Palette.fire,
+};
+
+/** Max rock footprint width (metres). */
+const ROCK_MAX_WIDTH = 1.6;
+/** Sink props into the ground (metres). */
+const PROP_SINK_MIN = 0.03;
+const PROP_SINK_MAX = 0.05;
+/** Max terrain-align tilt (radians ≈ 15°). */
+const PROP_MAX_TILT = (15 * Math.PI) / 180;
+
 const PROP_HEIGHT: Record<PropKind, number> = {
   stone: 0.48,
   stump: 0.32,
@@ -73,21 +89,28 @@ const PROP_HEIGHT: Record<PropKind, number> = {
 };
 
 /**
- * Procedural rock: icosahedron with seeded vertex displacement, flat-shaded.
- * Bottom sits slightly below y=0 so placed stones sink a little.
+ * Procedural rock: lumpy boulder or flatter slab (not a round disc).
+ * Flat variants stay ≤ `ROCK_MAX_WIDTH` wide; bottom sits at y≈0 for sink.
  */
 function createRockGeometry(variant: number): THREE.BufferGeometry {
   const rng = createRng((ROCK_GEO_SEED ^ Math.imul(variant + 1, 0x9e3779b1)) >>> 0);
-  const detail = variant % 2 === 0 ? 0 : 1;
-  const base = new THREE.IcosahedronGeometry(0.32 + rng() * 0.08, detail);
+  const flat = variant % 3 === 0;
+  const detail = flat ? 1 : 0;
+  const radius = flat ? 0.42 + rng() * 0.18 : 0.28 + rng() * 0.14;
+  const base = new THREE.IcosahedronGeometry(radius, detail);
   const pos = base.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
-    const radial = 0.72 + rng() * 0.55;
-    const bump = 1 + (rng() - 0.5) * 0.4;
-    v.multiplyScalar(radial * bump);
-    v.y *= 0.78 + rng() * 0.35;
+    // Strong anisotropic lumps — avoid pancake discs.
+    const bump = 0.55 + rng() * 0.9;
+    v.x *= bump * (0.85 + rng() * 0.45);
+    v.z *= bump * (0.85 + rng() * 0.45);
+    v.y *= flat ? 0.28 + rng() * 0.22 : 0.55 + rng() * 0.55;
+    // Extra mid-frequency jitter for a rocky silhouette.
+    v.x += (rng() - 0.5) * 0.08;
+    v.y += (rng() - 0.5) * (flat ? 0.03 : 0.07);
+    v.z += (rng() - 0.5) * 0.08;
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   pos.needsUpdate = true;
@@ -97,8 +120,14 @@ function createRockGeometry(variant: number): THREE.BufferGeometry {
   geo.computeBoundingBox();
   const box = geo.boundingBox;
   if (box) {
-    // Slight Y sink so the mesh embeds in the ground.
-    geo.translate(0, -box.min.y - 0.06, 0);
+    const width = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+    if (width > ROCK_MAX_WIDTH) {
+      const s = ROCK_MAX_WIDTH / width;
+      geo.scale(s, s, s);
+      geo.computeBoundingBox();
+    }
+    const b2 = geo.boundingBox!;
+    geo.translate(0, -b2.min.y, 0);
   }
   return geo;
 }
@@ -160,12 +189,16 @@ export class Renderer3D {
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
-  private readonly propMaterial = new Map<PropKind, FoggedLambertMaterial>();
+  private readonly propMaterial = new Map<PropKind, MeshDefaultMaterial>();
   /** Procedural rock variants (used when no stone GLB overrides the mesh). */
   private readonly stoneGeometries: THREE.BufferGeometry[] = [];
-  private readonly stoneMaterials: FoggedLambertMaterial[] = [];
+  private readonly stoneMaterials: MeshDefaultMaterial[] = [];
   private useProceduralRocks = true;
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
+  private readonly _propUp = new THREE.Vector3(0, 1, 0);
+  private readonly _propNormal = new THREE.Vector3();
+  private readonly _propTilt = new THREE.Quaternion();
+  private readonly _propYaw = new THREE.Quaternion();
 
   private world: World | null = null;
   private quality: EnvQuality;
@@ -677,36 +710,67 @@ export class Renderer3D {
     }
   }
 
+  private makePropMaterial(hex: string, map?: THREE.Texture | null): MeshDefaultMaterial {
+    return new MeshDefaultMaterial(this.env.ctx, {
+      colorNode: map ? texture(map, uv()).rgb : color(hex),
+      hasLightBounce: true,
+      hasDropShadows: true,
+      hasCoreShadows: true,
+      hasFog: true,
+    });
+  }
+
   private ensurePropMaterials(): void {
     for (const kind of PROP_KINDS) {
       if (this.propMaterial.has(kind)) continue;
-      const flat = kind === 'stone';
-      const mat = new FoggedLambertMaterial({
-        color: PROP_COLOR[kind],
-        flatShading: flat,
-      });
-      mat.envFog = this.env.ctx.fog ?? null;
-      if (kind === 'campfire') {
-        mat.emissive.setHex(PaletteHex.fire);
-        mat.emissiveIntensity = 0.7;
-      }
-      this.propMaterial.set(kind, mat);
+      this.propMaterial.set(kind, this.makePropMaterial(PROP_COLOR_HEX[kind]));
     }
     if (!this.stoneMaterials.length) {
-      const rock = new FoggedLambertMaterial({
-        color: PaletteHex.rock,
-        flatShading: true,
-      });
-      rock.envFog = this.env.ctx.fog ?? null;
-      const shaded = new FoggedLambertMaterial({
-        color: PaletteHex.rockShaded,
-        flatShading: true,
-      });
-      shaded.envFog = this.env.ctx.fog ?? null;
-      this.stoneMaterials.push(rock, shaded);
-    } else {
-      for (const mat of this.stoneMaterials) mat.envFog = this.env.ctx.fog ?? null;
+      this.stoneMaterials.push(
+        this.makePropMaterial(Palette.rock),
+        this.makePropMaterial(Palette.rockShaded),
+      );
     }
+  }
+
+  /** Terrain normal at xz, tilt capped so props don't tip over. */
+  private samplePropNormal(x: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+    const e = 0.4;
+    const hL = this.env.sampleSurfaceY(x - e, z);
+    const hR = this.env.sampleSurfaceY(x + e, z);
+    const hD = this.env.sampleSurfaceY(x, z - e);
+    const hU = this.env.sampleSurfaceY(x, z + e);
+    out.set(hL - hR, e * 2, hD - hU).normalize();
+    const up = this._propUp;
+    const angle = Math.acos(Math.min(1, Math.max(-1, out.dot(up))));
+    if (angle > PROP_MAX_TILT && angle > 1e-4) {
+      const t = PROP_MAX_TILT / angle;
+      out.copy(up).lerp(out, t).normalize();
+    }
+    return out;
+  }
+
+  /** Place a prop: sink 3–5 cm, align to terrain (±15°), random yaw, ±15% scale. */
+  private placePropInstance(
+    mesh: THREE.InstancedMesh,
+    index: number,
+    x: number,
+    z: number,
+    top: number,
+    rng: () => number,
+    scaleMul = 1,
+  ): void {
+    const sink = PROP_SINK_MIN + rng() * (PROP_SINK_MAX - PROP_SINK_MIN);
+    const yaw = rng() * Math.PI * 2;
+    const scale = scaleMul * (0.85 + rng() * 0.3);
+    this.samplePropNormal(x, z, this._propNormal);
+    this._propTilt.setFromUnitVectors(this._propUp, this._propNormal);
+    this._propYaw.setFromAxisAngle(this._propUp, yaw);
+    this.dummy.quaternion.copy(this._propTilt).multiply(this._propYaw);
+    this.dummy.position.set(x, top - sink, z);
+    this.dummy.scale.set(scale, scale, scale);
+    this.dummy.updateMatrix();
+    mesh.setMatrixAt(index, this.dummy.matrix);
   }
 
   private rebuildProps(): void {
@@ -743,16 +807,10 @@ export class Renderer3D {
       for (let i = 0; i < list.length; i++) {
         const cell = list[i]!;
         const rng = createRng((world.seed ^ cell.x ^ Math.imul(cell.y, 0x85ebca6b)) >>> 0);
-        this.dummy.position.set(
-          cell.x + 0.5 + (rng() - 0.5) * 0.45,
-          cell.top,
-          cell.y + 0.5 + (rng() - 0.5) * 0.45,
-        );
-        this.dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-        const s = 0.88 + rng() * 0.22;
-        this.dummy.scale.set(s, s, s);
-        this.dummy.updateMatrix();
-        mesh.setMatrixAt(i, this.dummy.matrix);
+        const px = cell.x + 0.5 + (rng() - 0.5) * 0.45;
+        const pz = cell.y + 0.5 + (rng() - 0.5) * 0.45;
+        const top = this.env.sampleSurfaceY(px, pz);
+        this.placePropInstance(mesh, i, px, pz, top, rng);
       }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
@@ -790,13 +848,11 @@ export class Renderer3D {
         rng();
         const ox = (rng() - 0.5) * 0.55;
         const oz = (rng() - 0.5) * 0.55;
-        const scale = 0.6 + rng() * 0.8;
-        const sink = 0.04 + rng() * 0.08;
-        this.dummy.position.set(cell.x + 0.5 + ox, cell.top - sink, cell.y + 0.5 + oz);
-        this.dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
-        this.dummy.scale.set(scale, scale * (0.85 + rng() * 0.3), scale);
-        this.dummy.updateMatrix();
-        mesh.setMatrixAt(i, this.dummy.matrix);
+        const px = cell.x + 0.5 + ox;
+        const pz = cell.y + 0.5 + oz;
+        const top = this.env.sampleSurfaceY(px, pz);
+        // Cap footprint: base scale kept modest so flat rocks stay ≤ 1.6 m.
+        this.placePropInstance(mesh, i, px, pz, top, rng, 0.75 + rng() * 0.35);
       }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
@@ -1148,22 +1204,19 @@ export class Renderer3D {
     }
   }
 
-  /** Textured (or tinted) fogged material for a world_assets mesh. */
-  private makeWorldPropMaterial(asset: FittedWorldMesh, fallback: number): FoggedLambertMaterial {
-    const mat = new FoggedLambertMaterial({
-      color: 0xffffff,
-      flatShading: false,
-    });
+  /** Textured (or tinted) MeshDefaultMaterial for a world_assets mesh. */
+  private makeWorldPropMaterial(asset: FittedWorldMesh, fallback: number): MeshDefaultMaterial {
     if (asset.map) {
       asset.map.colorSpace = THREE.SRGBColorSpace;
       asset.map.flipY = false;
       asset.map.needsUpdate = true;
-      mat.colorNode = texture(asset.map, uv()).rgb;
-    } else {
-      mat.color.setHex(asset.tint || fallback);
+      return this.makePropMaterial('#ffffff', asset.map);
     }
-    mat.envFog = this.env.ctx.fog ?? null;
-    return mat;
+    const hex =
+      asset.tint != null
+        ? `#${asset.tint.toString(16).padStart(6, '0')}`
+        : `#${fallback.toString(16).padStart(6, '0')}`;
+    return this.makePropMaterial(hex);
   }
 
   private async loadProps(): Promise<void> {
@@ -1177,8 +1230,19 @@ export class Renderer3D {
         this.stoneMaterials.length = 0;
 
         for (const rock of wa.rocks) {
-          this.stoneGeometries.push(rock.geometry);
-          this.ownedGeos.push(rock.geometry);
+          const geo = rock.geometry;
+          geo.computeBoundingBox();
+          const box = geo.boundingBox;
+          if (box) {
+            const width = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+            if (width > ROCK_MAX_WIDTH) {
+              const s = ROCK_MAX_WIDTH / width;
+              geo.scale(s, s, s);
+              geo.computeBoundingBox();
+            }
+          }
+          this.stoneGeometries.push(geo);
+          this.ownedGeos.push(geo);
           this.stoneMaterials.push(this.makeWorldPropMaterial(rock, PaletteHex.rock));
         }
         this.propGeometry.set('stone', this.stoneGeometries[0]!);
