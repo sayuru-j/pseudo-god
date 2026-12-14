@@ -1,4 +1,7 @@
+import { gameAudio } from '../audio';
 import { GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
+import { PhotoCapture } from '../photoCapture';
+import { readRecFlag } from '../recording';
 import type { SimStepEvent } from '../simCore';
 import {
   clockLabel,
@@ -7,8 +10,8 @@ import {
   stepSimMinute,
   type SimCore,
 } from '../simCore';
-import { PhotoCapture } from '../photoCapture';
 import { GOD_MODE, Ui } from '../ui';
+import { VideoCapture } from '../videoCapture';
 import { DEFAULT_SEED } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
 import type { EnvQuality, EnvSyncExtras } from './env';
@@ -67,14 +70,38 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let diedLogged = false;
   let strikeMode = false;
   let pendingTilesDirty = false;
+  let recording = readRecFlag();
   /** Previous man render position (tiles), for velocity (grass push, foliage). */
   let prevPos: { x: number; y: number } | null = null;
+
+  let video!: VideoCapture;
+  let photo!: PhotoCapture;
 
   const setStrikeMode = (on: boolean): void => {
     strikeMode = on;
     ui.setStrikeMode(on);
-    // Targeting clicks must not start a pan.
-    view.setPanningEnabled(!on);
+    // Targeting clicks must not start a pan while recording or striking.
+    view.setPanningEnabled(!on && !recording);
+  };
+
+  const applyRecordingMode = (on: boolean): void => {
+    recording = on;
+    ui.setRecordingMode(on);
+    canvasHost.classList.toggle('rec-mode', on);
+    document.getElementById('r3d-stats')?.classList.toggle('rec-hidden', on);
+    if (on) {
+      view.setFollow(true);
+      view.setPanningEnabled(false);
+      ui.setHoverLabel(null);
+    } else {
+      view.setPanningEnabled(!strikeMode);
+    }
+  };
+
+  const toggleVideoCapture = async (): Promise<void> => {
+    if (!recording) applyRecordingMode(true);
+    await video.toggle();
+    ui.setVideoRecording(video.isRecording);
   };
 
   const applyViewPatch = (patch: Partial<ViewSettings>): void => {
@@ -89,8 +116,6 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
   };
 
-  let photo!: PhotoCapture;
-
   const ui = new Ui(appRoot, readSeed(), {
     onPauseToggle: () => {
       paused = !paused;
@@ -99,6 +124,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       speed = Math.max(0, next);
     },
     onFollowToggle: () => {
+      if (recording) return;
       if (view.isFollowing()) view.setFollow(false);
       else view.setFollow(true);
     },
@@ -111,8 +137,34 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
           setStrikeMode(!strikeMode);
         }
       : undefined,
+    onRecModeToggle: () => {
+      if (video.isRecording) {
+        ui.logMessage(
+          clockLabel(sim),
+          'Stop video capture before leaving Recording Mode',
+        );
+        return;
+      }
+      applyRecordingMode(!recording);
+    },
+    onVideoToggle: () => {
+      void toggleVideoCapture();
+    },
+    onClipsToggle: () => {
+      if (!recording) {
+        ui.logMessage(clockLabel(sim), 'Turn on Rec Mode first');
+        return;
+      }
+      video.setClipsEnabled(!video.clipsEnabled);
+      ui.setClipsEnabled(video.clipsEnabled);
+    },
     onPhoto: () => {
       void photo.snap();
+    },
+    onVolume: (v) => {
+      gameAudio.setMuted(false);
+      gameAudio.setVolume(v);
+      ui.setMuted(false);
     },
     onRendererToggle: () => {
       switchRenderer('pixi');
@@ -131,6 +183,19 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       applyViewPatch({ ...DEFAULT_VIEW_SETTINGS });
     },
   }, { rendererMode: '3d', quality });
+
+  video = new VideoCapture({
+    getCanvas: () => view.canvas,
+    host: canvasHost,
+    parent: appRoot,
+    getMeta: () => ({
+      seed: sim.seed,
+      episode: 1,
+      dayStart: Math.floor(sim.gameHours / 24) + 1,
+    }),
+    getClock: () => clockLabel(sim),
+    onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
+  });
 
   photo = new PhotoCapture({
     parent: appRoot,
@@ -154,6 +219,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
   });
 
+  applyRecordingMode(recording);
+
   view.setOnFollowChange((following) => {
     ui.setFollowing(following);
   });
@@ -172,7 +239,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     ui.setSeed(sim.seed);
     writeSeed(sim.seed);
     ui.logMessage(clockLabel(sim), `Renderer: three.js · seed ${sim.seed}`);
-    for (const ev of events) noteEvent(ui, sim, ev);
+    for (const ev of events) noteEvent(ui, sim, ev, video);
     pushHud(ui, sim);
   };
 
@@ -220,6 +287,39 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     ) {
       return;
     }
+    void gameAudio.unlock();
+    if (e.key === 'm' || e.key === 'M') {
+      e.preventDefault();
+      ui.setMuted(gameAudio.toggleMute());
+      return;
+    }
+    if (e.key === 'F9') {
+      e.preventDefault();
+      void toggleVideoCapture();
+      return;
+    }
+    if (e.key === 'F10') {
+      e.preventDefault();
+      if (!recording) {
+        ui.logMessage(clockLabel(sim), 'Turn on Rec Mode first');
+        return;
+      }
+      video.setClipsEnabled(!video.clipsEnabled);
+      ui.setClipsEnabled(video.clipsEnabled);
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (video.isRecording) {
+        ui.logMessage(
+          clockLabel(sim),
+          'Stop video capture before leaving Recording Mode',
+        );
+        return;
+      }
+      applyRecordingMode(!recording);
+      return;
+    }
     if (e.key === 'p' || e.key === 'P') {
       e.preventDefault();
       void photo.snap();
@@ -239,6 +339,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
     if (e.key === 'f' || e.key === 'F') {
       e.preventDefault();
+      if (recording) return;
       if (view.isFollowing()) view.setFollow(false);
       else view.setFollow(true);
     }
@@ -247,6 +348,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       const next = !viewSettings.overview;
       applyViewPatch({ overview: next });
     }
+  });
+
+  window.addEventListener('pointerdown', () => {
+    void gameAudio.unlock();
   });
 
   window.__R3D = {
@@ -297,7 +402,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         const result = stepSimMinute(sim);
         if (result.tilesDirty) tilesDirty = true;
         for (const ev of result.events) {
-          noteEvent(ui, sim, ev);
+          noteEvent(ui, sim, ev, video);
           // Visual-only bolt where the sim already struck (tile centre).
           if (ev.kind === 'lightning' && ev.x !== undefined && ev.y !== undefined) {
             view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
@@ -347,6 +452,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     );
     view.render();
 
+    const stats = view.getStats();
+    video.tick(dt, stats.fps);
+
     hudAcc += dt;
     if (hudAcc >= 0.25) {
       hudAcc = 0;
@@ -368,15 +476,22 @@ function pushHud(ui: Ui, sim: SimCore): void {
   );
 }
 
-function noteEvent(ui: Ui, sim: SimCore, ev: SimStepEvent): void {
+function noteEvent(
+  ui: Ui,
+  sim: SimCore,
+  ev: SimStepEvent,
+  video?: VideoCapture,
+): void {
   const clock = clockLabel(sim);
   if (ev.kind === 'lightning') {
     ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
+    video?.noteEvent('lightning', clock, true);
     return;
   }
   if (ev.kind === 'discovery') {
     if (ev.message) ui.logMessage(clock, ev.message);
     else if (ev.type) ui.logDiscovery(clock, ev.type);
+    video?.noteEvent(ev.type ? `discover_${ev.type}` : 'discovery', clock, true);
     return;
   }
   if (ev.message) ui.logMessage(clock, ev.message);

@@ -242,6 +242,7 @@ async function boot(): Promise<void> {
 
   video = new VideoCapture({
     pixi,
+    getCanvas: () => pixi.canvas,
     host: canvasHost,
     parent: appRoot,
     getMeta: () => ({

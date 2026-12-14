@@ -67,12 +67,28 @@ function slugEvent(name: string): string {
     .slice(0, 40) || 'EVENT';
 }
 
+export interface VideoCaptureOptions {
+  /** Live canvas to capture (Pixi or three.js). */
+  getCanvas: () => HTMLCanvasElement;
+  host: HTMLElement;
+  parent: HTMLElement;
+  getMeta: () => CaptureMeta;
+  getClock: () => string;
+  onLog: (msg: string) => void;
+  /**
+   * Optional Pixi 1080p lock. When omitted (three.js), capture uses the live
+   * canvas size — WebGPU streams whatever is on screen.
+   */
+  pixi?: Application;
+}
+
 /**
  * Full-session recorder + rolling highlight buffer.
- * Must run while Recording Mode is on; canvas locked to 1080p.
+ * Pixi path locks to 1080p; three.js path captures the live WebGPU canvas.
  */
 export class VideoCapture {
-  private readonly pixi: Application;
+  private readonly getCanvas: () => HTMLCanvasElement;
+  private readonly pixi: Application | null;
   private readonly host: HTMLElement;
   private readonly badge: HTMLElement;
   private readonly getMeta: () => CaptureMeta;
@@ -95,15 +111,9 @@ export class VideoCapture {
   private fpsWarnAt = 0;
   private badgeTimer = 0;
 
-  constructor(opts: {
-    pixi: Application;
-    host: HTMLElement;
-    parent: HTMLElement;
-    getMeta: () => CaptureMeta;
-    getClock: () => string;
-    onLog: (msg: string) => void;
-  }) {
-    this.pixi = opts.pixi;
+  constructor(opts: VideoCaptureOptions) {
+    this.getCanvas = opts.getCanvas;
+    this.pixi = opts.pixi ?? null;
     this.host = opts.host;
     this.getMeta = opts.getMeta;
     this.onLog = opts.onLog;
@@ -154,8 +164,26 @@ export class VideoCapture {
 
     this.lock1080();
 
-    const canvas = this.pixi.canvas;
-    const videoStream = canvas.captureStream(CAPTURE_FPS);
+    const canvas = this.getCanvas();
+    if (!canvas || typeof canvas.captureStream !== 'function') {
+      this.unlockResolution();
+      this.onLog('Video capture failed: canvas stream unavailable');
+      return;
+    }
+    let videoStream: MediaStream;
+    try {
+      videoStream = canvas.captureStream(CAPTURE_FPS);
+    } catch (err) {
+      this.unlockResolution();
+      console.warn('[video] captureStream failed', err);
+      this.onLog('Video capture failed: captureStream error');
+      return;
+    }
+    if (!videoStream.getVideoTracks().length) {
+      this.unlockResolution();
+      this.onLog('Video capture failed: no video track');
+      return;
+    }
     const audioStream = gameAudio.stream;
     const tracks: MediaStreamTrack[] = [
       ...videoStream.getVideoTracks(),
@@ -170,22 +198,33 @@ export class VideoCapture {
       audioBitsPerSecond: 192_000,
     };
 
-    this.mainRec = new MediaRecorder(this.mixedStream, opts);
-    this.mainRec.ondataavailable = (e) => {
-      if (e.data.size > 0) this.mainChunks.push(e.data);
-    };
-    this.mainRec.start(CHUNK_MS);
+    try {
+      this.mainRec = new MediaRecorder(this.mixedStream, opts);
+      this.mainRec.ondataavailable = (e) => {
+        if (e.data.size > 0) this.mainChunks.push(e.data);
+      };
+      this.mainRec.start(CHUNK_MS);
 
-    this.bufRec = new MediaRecorder(this.mixedStream, opts);
-    this.bufRec.ondataavailable = (e) => {
-      if (e.data.size <= 0) return;
-      const t = (performance.now() - this.startedAt) / 1000;
-      if (!this.bufferInit) this.bufferInit = e.data;
-      this.bufferRing.push({ t, blob: e.data });
-      this.trimBuffer(t);
-      this.feedPendingClips(t, e.data);
-    };
-    this.bufRec.start(CHUNK_MS);
+      this.bufRec = new MediaRecorder(this.mixedStream, opts);
+      this.bufRec.ondataavailable = (e) => {
+        if (e.data.size <= 0) return;
+        const t = (performance.now() - this.startedAt) / 1000;
+        if (!this.bufferInit) this.bufferInit = e.data;
+        this.bufferRing.push({ t, blob: e.data });
+        this.trimBuffer(t);
+        this.feedPendingClips(t, e.data);
+      };
+      this.bufRec.start(CHUNK_MS);
+    } catch (err) {
+      this.unlockResolution();
+      this.mixedStream.getTracks().forEach((t) => {
+        if (t.kind === 'video') t.stop();
+      });
+      this.mixedStream = null;
+      console.warn('[video] MediaRecorder failed', err);
+      this.onLog('Video capture failed: MediaRecorder unsupported');
+      return;
+    }
 
     this.recording = true;
     this.badge.hidden = false;
@@ -378,22 +417,26 @@ export class VideoCapture {
   }
 
   private lock1080(): void {
-    this.prevResizeTo = this.pixi.resizeTo ?? null;
-    this.pixi.resizeTo = null!;
-    this.pixi.renderer.resize(CAPTURE_W, CAPTURE_H);
-    const canvas = this.pixi.canvas;
+    const pixi = this.pixi;
+    if (!pixi) return;
+    this.prevResizeTo = pixi.resizeTo ?? null;
+    pixi.resizeTo = null!;
+    pixi.renderer.resize(CAPTURE_W, CAPTURE_H);
+    const canvas = pixi.canvas;
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.objectFit = 'contain';
   }
 
   private unlockResolution(): void {
-    this.pixi.resizeTo = this.prevResizeTo ?? this.host;
+    const pixi = this.pixi;
+    if (!pixi) return;
+    pixi.resizeTo = this.prevResizeTo ?? this.host;
     const w = this.host.clientWidth || window.innerWidth;
     const h = this.host.clientHeight || window.innerHeight;
-    this.pixi.renderer.resize(w, h);
-    this.pixi.resize();
-    const canvas = this.pixi.canvas;
+    pixi.renderer.resize(w, h);
+    pixi.resize();
+    const canvas = pixi.canvas;
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.objectFit = '';

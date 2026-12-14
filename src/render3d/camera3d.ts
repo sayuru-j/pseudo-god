@@ -14,6 +14,10 @@ const DEFAULT_BASE_RATIO = 0.6
 const ZOOM_SENSITIVITY = 0.05
 const FOLLOW_LERP = 8
 const ZOOM_SMOOTH = 6
+/** Pan inertia damping (higher = stops sooner). */
+const PAN_DAMP = 7
+/** Max coast speed after release (world units / sec). */
+const PAN_INERTIA_MAX = 48
 
 /** Map zoom ratio (0 far .. 1 near) so 0.6 still lands on RADIUS_DEFAULT. */
 function ratioToRadius(ratio: number): number {
@@ -70,7 +74,10 @@ export class Camera3D {
   private readonly raycaster = new THREE.Raycaster()
   private readonly ndc = new THREE.Vector2()
   private readonly groundHit = new THREE.Vector3()
-  private readonly panPrev = new THREE.Vector3()
+  /** World point under the cursor when the drag began (stays fixed). */
+  private readonly panGrab = new THREE.Vector3()
+  private readonly panVelocity = new THREE.Vector2()
+  private panLastMoveAt = 0
   private readonly cornerHit = new THREE.Vector3()
   private onFollowChange: ((following: boolean) => void) | null = null
 
@@ -181,24 +188,42 @@ export class Camera3D {
   attachPointer(host: HTMLElement): () => void {
     const down = (ev: PointerEvent): void => {
       if (ev.button !== 0 || !this.panEnabled || this.overview) return
-      if (!this.clientToGround(host, ev.clientX, ev.clientY, this.panPrev)) return
+      // Camera must be current before the grab raycast.
+      this.applySpherical()
+      if (!this.clientToGround(host, ev.clientX, ev.clientY, this.panGrab)) return
       this.dragging = true
+      this.panVelocity.set(0, 0)
+      this.panLastMoveAt = performance.now()
+      this.breakFollow()
       host.setPointerCapture(ev.pointerId)
     }
     const move = (ev: PointerEvent): void => {
       if (!this.dragging || !this.panEnabled) return
+      // Keep grab point under the cursor: focus += grab − hit, then sync camera
+      // immediately so the next raycast uses the updated view (no stutter).
       if (!this.clientToGround(host, ev.clientX, ev.clientY, this.groundHit)) return
-      const dx = this.groundHit.x - this.panPrev.x
-      const dz = this.groundHit.z - this.panPrev.z
+      const dx = this.panGrab.x - this.groundHit.x
+      const dz = this.panGrab.z - this.groundHit.z
       if (dx === 0 && dz === 0) return
-      this.breakFollow()
-      this.focus.x -= dx
-      this.focus.z -= dz
-      this.panPrev.copy(this.groundHit)
+      const now = performance.now()
+      const dt = Math.max(1 / 240, (now - this.panLastMoveAt) / 1000)
+      this.panLastMoveAt = now
+      // Blend velocity for a short coast after release.
+      const vx = dx / dt
+      const vz = dz / dt
+      this.panVelocity.x = this.panVelocity.x * 0.55 + vx * 0.45
+      this.panVelocity.y = this.panVelocity.y * 0.55 + vz * 0.45
+      this.focus.x += dx
+      this.focus.z += dz
+      this.applySpherical()
     }
     const up = (ev: PointerEvent): void => {
       if (!this.dragging) return
       this.dragging = false
+      // Clamp coast speed so a flick stays controllable.
+      const speed = this.panVelocity.length()
+      if (speed > PAN_INERTIA_MAX) this.panVelocity.multiplyScalar(PAN_INERTIA_MAX / speed)
+      if (speed < 2) this.panVelocity.set(0, 0)
       if (host.hasPointerCapture(ev.pointerId)) host.releasePointerCapture(ev.pointerId)
     }
     host.addEventListener('pointerdown', down)
@@ -231,25 +256,38 @@ export class Camera3D {
    * `manFocus` is the look-at point (typically man feet + 0.7).
    */
   update(manFocus: THREE.Vector3, dt: number): void {
+    const safeDt = Math.max(0, dt)
+
     if (this.following && !this.overview) {
       this.desired.copy(manFocus)
       if (!this.focused) {
         this.focus.copy(this.desired)
         this.focused = true
       } else {
-        const k = 1 - Math.exp(-FOLLOW_LERP * Math.max(0, dt))
+        const k = 1 - Math.exp(-FOLLOW_LERP * safeDt)
         this.focus.lerp(this.desired, k)
+      }
+      this.panVelocity.set(0, 0)
+    } else if (!this.dragging && !this.overview) {
+      // Coast after a manual pan flick.
+      const spd = this.panVelocity.length()
+      if (spd > 0.05) {
+        this.focus.x += this.panVelocity.x * safeDt
+        this.focus.z += this.panVelocity.y * safeDt
+        const damp = Math.exp(-PAN_DAMP * safeDt)
+        this.panVelocity.multiplyScalar(damp)
+        if (this.panVelocity.lengthSq() < 0.01) this.panVelocity.set(0, 0)
       }
     }
 
     if (!this.overview) {
-      const k = 1 - Math.exp(-ZOOM_SMOOTH * Math.max(0, dt))
+      const k = 1 - Math.exp(-ZOOM_SMOOTH * safeDt)
       this.smoothedRatio += (this.baseRatio - this.smoothedRatio) * k
       this.spherical.radius = ratioToRadius(this.smoothedRatio)
     }
 
     if (this.orbit && !this.overview) {
-      this.orbitAngle += dt * 0.15
+      this.orbitAngle += safeDt * 0.15
       this.spherical.theta = this.orbitAngle
     }
 

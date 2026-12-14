@@ -521,6 +521,10 @@ body {
   display: none !important;
 }
 
+#r3d-stats.rec-hidden {
+  display: none !important;
+}
+
 #stage.rec-mode,
 #stage.rec-mode:active {
   cursor: none !important;
