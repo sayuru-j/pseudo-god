@@ -1,10 +1,11 @@
 import { createRng } from './worldgen';
-import { Man, RATES } from './man';
+import { Man, MAX_STACK, RATES } from './man';
 import {
   findRecipe,
   findWorldRecipe,
   missingRecipeInputs,
   pairKey,
+  RECIPES,
   type ItemId,
 } from './recipes';
 import { isBerryTile, type TileType, type World } from './world';
@@ -45,6 +46,10 @@ export class Brain {
   private loggedSearchThirst = false;
   private loggedSearchHunger = false;
   private craftAccHours = 0;
+  private craftDay = 1;
+  private combineAttemptsToday = 0;
+  /** After a swap, prefer gathering this item. */
+  private seekItem: ItemId | null = null;
   private readonly rng: () => number;
   pendingLogs: string[] = [];
   pendingFloats: FloatingText[] = [];
@@ -52,6 +57,16 @@ export class Brain {
 
   constructor(seed: number) {
     this.rng = createRng(seed ^ 0xc0ffee11);
+  }
+
+  /** Log yesterday's combine attempts when the calendar day rolls. */
+  tickCraftDay(day: number): void {
+    if (day === this.craftDay) return;
+    console.log(
+      `[craft] Day ${this.craftDay}: ${this.combineAttemptsToday} combine attempts`,
+    );
+    this.craftDay = day;
+    this.combineAttemptsToday = 0;
   }
 
   /**
@@ -119,8 +134,21 @@ export class Brain {
 
     // ——— d) All needs > 60%: IDLE gather / combine / explore ———
     if (man.isIdleBand) {
-      const craft = this.tryCuriosity(man);
+      // Prefer untried slot pairs first (includes stone+stone via two slots).
+      const craft = this.tryCuriosity(man, /* untriedOnly */ true);
       if (craft) return craft;
+
+      // No untried pairs left with current inventory → swap toward a recipe input.
+      if (!this.hasUntriedPair(man)) {
+        const swap = this.trySwapForRecipe(man, world);
+        if (swap) return swap;
+      }
+
+      // INT < 3 may retry failed pairs after swap isn't possible.
+      if (!man.remembersFailures()) {
+        const retry = this.tryCuriosity(man, /* untriedOnly */ false);
+        if (retry) return retry;
+      }
 
       const chop = this.tryChopTree(man, world);
       if (chop) return chop;
@@ -316,7 +344,7 @@ export class Brain {
     return this.lastDecision;
   }
 
-  private tryCuriosity(man: Man): BrainDecision | null {
+  private tryCuriosity(man: Man, untriedOnly: boolean): BrainDecision | null {
     if (man.inventory.length < 2) return null;
 
     const interval = 1 / man.comboAttemptsPerHour();
@@ -324,9 +352,9 @@ export class Brain {
 
     while (this.craftAccHours >= interval) {
       this.craftAccHours -= interval;
-      acted = this.attemptCombine(man);
+      acted = this.attemptCombine(man, untriedOnly);
       if (acted) break;
-      if (!this.hasTryablePair(man)) {
+      if (!this.hasComboPair(man, untriedOnly)) {
         this.craftAccHours = 0;
         break;
       }
@@ -335,30 +363,60 @@ export class Brain {
     return acted;
   }
 
-  private hasTryablePair(man: Man): boolean {
+  /** Any two inventory slots whose pair key has never been attempted. */
+  private hasUntriedPair(man: Man): boolean {
+    return this.hasComboPair(man, true);
+  }
+
+  /**
+   * Build candidate pairs from inventory SLOTS (i < j), not unique types.
+   * stone@0 + stone@1 is a valid same-type pair.
+   */
+  private hasComboPair(man: Man, untriedOnly: boolean): boolean {
+    return this.listComboPairs(man, untriedOnly).length > 0;
+  }
+
+  private listComboPairs(
+    man: Man,
+    untriedOnly: boolean,
+  ): [ItemId, ItemId, number, number][] {
     const items = man.inventory;
+    const options: [ItemId, ItemId, number, number][] = [];
     for (let i = 0; i < items.length; i++) {
       for (let j = i + 1; j < items.length; j++) {
         const a = items[i]!;
         const b = items[j]!;
         const key = pairKey(a, b);
-        if (man.remembersFailures() && man.failedCombos.has(key)) continue;
-        return true;
+        if (untriedOnly && man.failedCombos.has(key)) continue;
+        if (
+          !untriedOnly &&
+          man.remembersFailures() &&
+          man.failedCombos.has(key)
+        ) {
+          continue;
+        }
+        options.push([a, b, i, j]);
       }
     }
-    return false;
+    return options;
   }
 
-  private attemptCombine(man: Man): BrainDecision | null {
-    const pair = this.pickComboPair(man);
+  private attemptCombine(
+    man: Man,
+    untriedOnly: boolean,
+  ): BrainDecision | null {
+    const pair = this.pickComboPair(man, untriedOnly);
     if (!pair) return null;
 
     const [a, b, ia, ib] = pair;
+    this.combineAttemptsToday += 1;
+
     const recipe = findRecipe(a, b);
     const labelA = man.itemLabel(a);
     const labelB = man.itemLabel(b);
 
     if (!recipe) {
+      // Only mark failed for pairs we actually tried with both items in hand.
       const key = pairKey(a, b);
       man.recordFailedCombo(key);
       this.pendingLogs.push(`${labelA} + ${labelB}... nothing.`);
@@ -391,22 +449,110 @@ export class Brain {
     return this.lastDecision;
   }
 
+  /**
+   * Seeded pick of two inventory slot indices.
+   * Same-type pairs (stone+stone) come from two different slots.
+   */
   private pickComboPair(
     man: Man,
+    untriedOnly: boolean,
   ): [ItemId, ItemId, number, number] | null {
-    const items = man.inventory;
-    const options: [ItemId, ItemId, number, number][] = [];
-    for (let i = 0; i < items.length; i++) {
-      for (let j = i + 1; j < items.length; j++) {
-        const a = items[i]!;
-        const b = items[j]!;
-        const key = pairKey(a, b);
-        if (man.remembersFailures() && man.failedCombos.has(key)) continue;
-        options.push([a, b, i, j]);
-      }
-    }
+    const options = this.listComboPairs(man, untriedOnly);
     if (options.length === 0) return null;
     return options[Math.floor(this.rng() * options.length)]!;
+  }
+
+  /**
+   * Drop one item and seek a type used by an undiscovered recipe.
+   */
+  private trySwapForRecipe(man: Man, world: World): BrainDecision | null {
+    const target = this.pickNeededGatherItem(man);
+    if (!target) return null;
+
+    const dropIdx = this.pickDropIndex(man, target);
+    if (dropIdx < 0) {
+      // Inventory may already have space — just seek the target.
+      if (!man.hasInventorySpace() && man.inventory.length > 0) return null;
+      this.seekItem = target;
+      const gather = this.tryGather(man, world);
+      if (gather) return gather;
+      return null;
+    }
+
+    const dropped = man.dropAt(dropIdx);
+    if (!dropped) return null;
+
+    this.seekItem = target;
+    this.pendingLogs.push(
+      `dropped ${man.itemLabel(dropped)} to seek ${man.itemLabel(target)}`,
+    );
+
+    const gather = this.tryGather(man, world);
+    if (gather) return gather;
+
+    man.action = 'gather';
+    this.lastDecision = {
+      urgency: 'gather',
+      detail: `seeking ${man.itemLabel(target)}`,
+    };
+    return this.lastDecision;
+  }
+
+  /** Item type from undiscovered recipes that we still need more of. */
+  private pickNeededGatherItem(man: Man): ItemId | null {
+    const needed = missingRecipeInputs(man.foundRecipes);
+    const candidates: ItemId[] = [];
+
+    for (const id of needed) {
+      const dual = RECIPES.some(
+        (r) =>
+          !man.foundRecipes.has(r.id) &&
+          r.inputs[0] === id &&
+          r.inputs[1] === id,
+      );
+      const have = man.countItem(id);
+      if (dual) {
+        if (have < 2 && (man.hasInventorySpace() || have >= 1)) {
+          candidates.push(id);
+        }
+      } else if (have < 1 && man.hasInventorySpace()) {
+        candidates.push(id);
+      } else if (have < MAX_STACK && man.wantsToGather(id, needed)) {
+        candidates.push(id);
+      }
+    }
+
+    for (const id of needed) {
+      if (!man.seenItems.has(id) && !candidates.includes(id)) {
+        candidates.push(id);
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    return candidates[Math.floor(this.rng() * candidates.length)]!;
+  }
+
+  /** Prefer dropping items that aren't needed for remaining recipes. */
+  private pickDropIndex(man: Man, keep: ItemId): number {
+    const needed = missingRecipeInputs(man.foundRecipes);
+    const items = man.inventory;
+    const scored: { i: number; score: number }[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const id = items[i]!;
+      if (id === keep && man.countItem(keep) <= 1) continue;
+      let score = 0;
+      if (!needed.has(id)) score += 5;
+      if (man.countItem(id) > 1) score += 2;
+      if (id === 'bundle' || id === 'log' || id === 'crushed berry') score += 3;
+      if (id === 'axe') score -= 10;
+      scored.push({ i, score });
+    }
+    if (scored.length === 0) return -1;
+    scored.sort((a, b) => b.score - a.score);
+    const best = scored[0]!.score;
+    const top = scored.filter((s) => s.score === best);
+    return top[Math.floor(this.rng() * top.length)]!.i;
   }
 
   private tryChopTree(man: Man, world: World): BrainDecision | null {
@@ -490,15 +636,30 @@ export class Brain {
 
   /**
    * Only items for undiscovered recipes, or never-held types.
-   * Max 2 of any single item.
+   * Max 2 of any single item. Prefer seekItem after a swap.
    */
   private gatherTargetTypes(man: Man): TileType[] {
     const needed = missingRecipeInputs(man.foundRecipes);
     const types: TileType[] = [];
 
-    if (man.wantsToGather('stone', needed)) types.push('stone');
-    if (man.wantsToGather('stick', needed)) types.push('tree');
-    if (man.wantsToGather('berry', needed)) types.push('berry');
+    const prefer = this.seekItem;
+    if (prefer === 'stone' && man.wantsToGather('stone', needed)) {
+      types.push('stone');
+    } else if (prefer === 'stick' && man.wantsToGather('stick', needed)) {
+      types.push('tree');
+    } else if (prefer === 'berry' && man.wantsToGather('berry', needed)) {
+      types.push('berry');
+    }
+
+    if (man.wantsToGather('stone', needed) && !types.includes('stone')) {
+      types.push('stone');
+    }
+    if (man.wantsToGather('stick', needed) && !types.includes('tree')) {
+      types.push('tree');
+    }
+    if (man.wantsToGather('berry', needed) && !types.includes('berry')) {
+      types.push('berry');
+    }
 
     return types;
   }
@@ -567,7 +728,7 @@ export class Brain {
 
   private pickup(man: Man, item: ItemId, detail: string): BrainDecision {
     const needed = missingRecipeInputs(man.foundRecipes);
-    if (!man.wantsToGather(item, needed)) {
+    if (!man.wantsToGather(item, needed) && this.seekItem !== item) {
       this.lastDecision = { urgency: 'gather', detail: 'skipping item' };
       return this.lastDecision;
     }
@@ -576,6 +737,7 @@ export class Brain {
       this.lastDecision = { urgency: 'gather', detail: 'pack full' };
       return this.lastDecision;
     }
+    if (this.seekItem === item) this.seekItem = null;
     if (added.newDiscovery) {
       this.pendingLogs.push(`Discovered ${man.itemLabel(item).toUpperCase()}`);
     }

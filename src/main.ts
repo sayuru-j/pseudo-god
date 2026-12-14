@@ -186,6 +186,9 @@ function runGameMinute(
   sim.gameHours += GAME_MINUTE_HOURS;
   if (sim.world.advanceTime(sim.gameHours)) tilesDirty = true;
 
+  sim.man.tickCalendar(sim.gameHours);
+  sim.brain.tickCraftDay(sim.man.calendarDay);
+
   const sleeping = sim.man.action === 'sleep';
   sim.man.advanceNeeds(GAME_MINUTE_HOURS, sleeping);
   sim.brain.noteIdleTime(sim.man, GAME_MINUTE_HOURS);

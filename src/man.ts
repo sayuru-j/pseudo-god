@@ -80,9 +80,17 @@ export class Man {
   readonly seenItems = new Set<ItemId>();
   /** Recipe ids successfully crafted. */
   readonly foundRecipes = new Set<string>();
-  /** Failed unordered pair keys remembered at INT >= 3. */
+  /**
+   * Pair keys that were actually attempted and produced nothing.
+   * Never used for "couldn't try — missing ingredient".
+   */
   readonly failedCombos = new Set<string>();
   private failedComboCount = 0;
+  /** In-game day index (Day 1 = 0..24h). */
+  calendarDay = 1;
+  private intelGainedToday = 0;
+  static readonly INTEL_PER_DAY_CAP = 3;
+  static readonly FAILS_PER_INTEL = 10;
 
   constructor(spawn: GridPos) {
     this.x = spawn.x;
@@ -187,9 +195,22 @@ export class Man {
     return this.intelligence >= 5;
   }
 
-  /** +1 INT (discoveries, recipes, sickness milestones, failed-combo batches). */
+  /** Roll calendar day from absolute game hours; resets daily INT budget. */
+  tickCalendar(gameHours: number): void {
+    const day = Math.floor(gameHours / 24) + 1;
+    if (day === this.calendarDay) return;
+    this.calendarDay = day;
+    this.intelGainedToday = 0;
+  }
+
+  /**
+   * +1 INT for discoveries / recipes / sickness / failed-combo batches.
+   * Capped at INTEL_PER_DAY_CAP per in-game day.
+   */
   gainIntelligence(): boolean {
+    if (this.intelGainedToday >= Man.INTEL_PER_DAY_CAP) return false;
     this.intelligence += 1;
+    this.intelGainedToday += 1;
     return true;
   }
 
@@ -244,12 +265,19 @@ export class Man {
     return true;
   }
 
+  /** Record a pair that was actually combined and yielded nothing. */
   recordFailedCombo(key: string): void {
     this.failedCombos.add(key);
     this.failedComboCount += 1;
-    if (this.failedComboCount % 5 === 0) {
+    if (this.failedComboCount % Man.FAILS_PER_INTEL === 0) {
       this.gainIntelligence();
     }
+  }
+
+  /** Drop one inventory slot by index. */
+  dropAt(index: number): ItemId | null {
+    if (index < 0 || index >= this.inventory.length) return null;
+    return this.inventory.splice(index, 1)[0] ?? null;
   }
 
   advanceNeeds(gameHours: number, sleeping: boolean): void {
