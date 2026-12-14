@@ -342,7 +342,10 @@ export class IslandTerrain {
       const weights = texture(this.biomeTexture, worldPositionToUv(position))
       const data = texture(this.dataTexture, worldPositionToUv(position))
       const perlin = this.ctx.noises.perlin
-      const elev = this.elevationNode(position)
+      // Continuous elevation texture (hi-res). data.r is the same height at
+      // tile centres / ELEVATION_RANGE — keep as a soft max so a failed
+      // half-float upload cannot paint the whole island as seabed.
+      const elev = this.elevationNode(position).max(data.r.mul(ELEVATION_RANGE))
       const aboveSea = elev.sub(this.surfaceLevel)
 
       // Soft noise variation on bare orange only — meadow stays yellow-green.
@@ -509,26 +512,30 @@ export class IslandTerrain {
   }
 
   private resize(size: number): void {
-    if (size === this.size) return
+    // Also rebuild when upsample density changes (HMR / TERRAIN_RES).
+    const nextGrid = size * TERRAIN_RES + 1
+    if (size === this.size && nextGrid === this.grid) return
     this.size = size
-    this.grid = size * TERRAIN_RES + 1
+    this.grid = nextGrid
     this.worldSizeUniform.value = size
     this.gridSizeUniform.value = this.grid
     this.heights = new Float32Array(this.grid * this.grid)
     this.tileElev = new Float32Array(size * size)
     this.depth = new Float32Array(size * size)
 
-    // Dimensions changed: drop the GPU copy, then swap the CPU image.
-    this.dataTexture.dispose()
+    // Keep the same DataTexture objects (shaders close over them). Swap the
+    // CPU image and flag needsUpdate — do not dispose (that left a 1×1 GPU
+    // upload so elevationNode read ~0 and the island shaded as seabed).
     this.dataTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
-    this.biomeTexture.dispose()
+    this.dataTexture.needsUpdate = true
     this.biomeTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
-    this.elevationTexture.dispose()
+    this.biomeTexture.needsUpdate = true
     this.elevationTexture.image = {
       data: new Uint16Array(this.grid * this.grid),
       width: this.grid,
       height: this.grid,
     }
+    this.elevationTexture.needsUpdate = true
   }
 
   /**
@@ -639,18 +646,22 @@ export class IslandTerrain {
         const n2 = valueNoise2D(warpSeed2, wx * 0.07 + 17.3, wz * 0.07 + 9.1)
         const sx = wx - 0.5 + (n1 - 0.5) * COAST_WARP * coastW
         const sz = wz - 0.5 + (n2 - 0.5) * COAST_WARP * coastW
-        const landness = sampleBicubic(softMask, sx, sz)
+        const landness = Math.min(1, Math.max(0, sampleBicubic(softMask, sx, sz)))
         const landH = sampleBicubic(softElev, sx, sz)
         const edge = landness * landness * (3 - 2 * landness)
         // Bed from sampled elevation when already underwater, else sea bed.
         const bed = landH < SEA_LEVEL ? landH : SEA_BED
         const landTop = Math.max(landH, SEA_LEVEL + 0.04)
-        raw[gz * grid + gx] = bed + (landTop - bed) * edge
+        const h = bed + (landTop - bed) * edge
+        raw[gz * grid + gx] = Number.isFinite(h) ? h : SEA_BED
       }
     }
 
     const heights = this.heights
     heights.set(gaussianBlur(raw, grid))
+    for (let i = 0; i < heights.length; i++) {
+      if (!Number.isFinite(heights[i]!)) heights[i] = SEA_LEVEL
+    }
 
     // Cap slope ≈ 25° so banks never read as vertical purple-shadow walls.
     const cell = 1 / TERRAIN_RES
@@ -697,8 +708,10 @@ export class IslandTerrain {
 
     const elevationData = this.elevationTexture.image.data as Uint16Array
     for (let i = 0; i < heights.length; i++) {
-      elevationData[i] = THREE.DataUtils.toHalfFloat(heights[i]!)
+      const h = heights[i]!
+      elevationData[i] = THREE.DataUtils.toHalfFloat(Number.isFinite(h) ? h : SEA_LEVEL)
     }
+    this.elevationTexture.needsUpdate = true
   }
 
   private writeTextures(includeElevation: boolean): void {
