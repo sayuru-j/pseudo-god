@@ -269,6 +269,7 @@ export class Renderer3D {
 
     this.manGroup.scale.setScalar(1.3);
     this.manOutline = new ManOutline(this.manGroup);
+    this.env.setManOutline(this.manOutline);
     this.mountLowPolyPerson();
 
     // Soft dark contact blob (r=0.35 m, 25% black). Not coloured / additive —
@@ -526,6 +527,9 @@ export class Renderer3D {
     this.applyManAnim(man, locoSpeed, scared);
     this.mixer?.update(dt);
     this.animateLowPoly(locoSpeed > 0.05, dt);
+    // Ghosts live in outlineScene — sync after bones / limbs settle.
+    this.manGroup.updateMatrixWorld(true);
+    this.manOutline.sync();
 
     // Velocity from continuous display (tiles/sec → world xz).
     if (this.hasPrevFeet && dt > 1e-4) {

@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu'
-import { pass, renderOutput } from 'three/tsl'
+import { float, mix, pass, renderOutput, vec4 } from 'three/tsl'
 import { createRng } from '../../worldgen'
 import type { TileType, World } from '../../world'
+import type { ManOutline } from '../manOutline'
 import { Palette } from '../palette'
 import { Bushes } from './bushes'
 import type { EnvContext, EnvQuality } from './context'
@@ -138,13 +139,15 @@ export class Environment {
   private readonly berryMaterials: THREE.Material[] = []
   private useWorldBerryMeshes = false
 
-  /** Folio-style post: scenePass → cheapDOF (high) + bloom. */
+  /** Folio-style post: scenePass → cheapDOF (high) + bloom (+ man outline). */
   private pipeline: THREE.RenderPipeline | null = null
   private bloomPass: BloomNode | null = null
   private dofPass: CheapDof | null = null
   private pipelineFailed = false
   private bloomStrength = 0.25
   private dofStrength = 1.5
+  /** Optional man X-ray outline (composited after DOF/bloom). */
+  private manOutline: ManOutline | null = null
 
   private readonly ticker = new Ticker()
   private elapsedMs = 0
@@ -291,6 +294,18 @@ export class Environment {
     this.burningTrees?.leaves.setNearManFade(on)
   }
 
+  /** Attach the man outline so the post graph can composite it after DOF/bloom. */
+  setManOutline(outline: ManOutline | null): void {
+    this.manOutline = outline
+    outline?.setOnEnabledChange(() => this.invalidatePipeline())
+    this.invalidatePipeline()
+  }
+
+  /** Drop the cached RenderPipeline so the next frame rebuilds it. */
+  invalidatePipeline(): void {
+    this.releasePipeline()
+  }
+
   setWorld(world: World, seed: number): void {
     this.world = world
     this.seed = seed
@@ -352,10 +367,14 @@ export class Environment {
     }
   }
 
-  /** Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom. */
+  /**
+   * Folio Rendering.js graph: scenePass → cheapDOF (high) + bloom, then
+   * optional man outline where outline viewZ is farther than scene by 0.05 m.
+   */
   private buildPipeline(scene: THREE.Scene, camera: THREE.Camera): void {
     const renderer = this.ctx.renderer as THREE.WebGPURenderer
     const quality = this.ctx.quality
+
     const scenePass = pass(scene, camera)
     const scenePassColor = scenePass.getTextureNode('output')
 
@@ -368,13 +387,29 @@ export class Environment {
       strength: this.dofStrength,
     })
 
+    const beauty =
+      quality === 'high'
+        ? this.dofPass.node.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
+        : scenePassColor.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
+
     this.pipeline = new THREE.RenderPipeline(renderer)
-    if (quality === 'high') {
-      // Additive composite: DOF'd beauty + bloom (folio Rendering.js).
-      this.pipeline.outputNode = this.dofPass.node.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
+
+    const outline = this.manOutline
+    if (outline?.enabled) {
+      // Ghosts only — cleared with alpha 0; no fog / bloom / DOF on this pass.
+      const outlinePass = pass(outline.outlineScene, camera)
+      const outlineColor = outlinePass.getTextureNode('output')
+      // viewZ is negative in front of the camera; farther ⇒ more negative.
+      const sceneViewZ = scenePass.getViewZNode()
+      const outlineViewZ = outlinePass.getViewZNode()
+      const hidden = outlineViewZ.lessThan(sceneViewZ.sub(0.05)).select(float(1), float(0))
+      const outlineA = outlineColor.a.mul(hidden)
+      this.pipeline.outputNode = vec4(
+        mix(beauty.rgb, outlineColor.rgb, outlineA),
+        float(1),
+      )
     } else {
-      // Low: bloom only (no DOF), matching folio quality level 1.
-      this.pipeline.outputNode = scenePassColor.add(this.bloomPass as unknown as THREE.Node<'vec4'>)
+      this.pipeline.outputNode = beauty
     }
     this.pipeline.needsUpdate = true
   }

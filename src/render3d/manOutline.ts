@@ -4,35 +4,52 @@ import {
   abs,
   color,
   float,
+  mix,
   normalView,
   positionViewDirection,
-  pow,
   vec4,
 } from 'three/tsl'
 
-/** Soft rim only (kept under bloom threshold 1). No soft fill — that read as a highlight blob. */
+const FILL_HEX = '#c8c2c1'
 const RIM_HEX = '#fff2e8'
-const RIM_ALPHA = 0.85
+const FILL_ALPHA = 0.4
+const RIM_ALPHA = 0.95
+
+interface GhostPair {
+  source: THREE.Mesh | THREE.SkinnedMesh
+  ghost: THREE.Mesh | THREE.SkinnedMesh
+}
 
 /**
- * Occlusion X-ray for the man: duplicate meshes sharing the same skeleton,
- * drawn only where solid scene depth is already closer (trunks / rocks / terrain).
+ * Occlusion X-ray for the man.
  *
- * Foliage and grass do not write depth, so canopy shade / tree *shadows* never
- * turn this on — the man must be geometrically behind something solid.
- * Visible parts keep the normal lit material (GreaterDepth fails there).
+ * Ghost meshes live in a dedicated `outlineScene` (not the main beauty pass),
+ * share the man's skeleton / local transforms, and are composited after DOF +
+ * bloom where their viewZ is farther than the scene by ≥ 0.05 m. Visible body
+ * fails that test; foliage / trunks / rocks pass. Grass does not write depth,
+ * so blades never trigger the rim.
  */
 export class ManOutline {
   enabled = true
 
+  /** Separate scene for the post outline pass (no fog / background). */
+  readonly outlineScene = new THREE.Scene()
+
   private readonly root: THREE.Object3D
   private readonly material: THREE.MeshBasicNodeMaterial
-  private readonly ghosts: THREE.Object3D[] = []
+  private readonly pairs: GhostPair[] = []
   private built = false
+  private onEnabledChange: ((on: boolean) => void) | null = null
 
   constructor(manRoot: THREE.Object3D) {
     this.root = manRoot
+    this.outlineScene.background = null
     this.material = createOutlineMaterial()
+  }
+
+  /** Environment rebuilds the post graph when the toggle flips. */
+  setOnEnabledChange(cb: ((on: boolean) => void) | null): void {
+    this.onEnabledChange = cb
   }
 
   /** Drop ghost meshes (call before clearing the man visual tree). */
@@ -43,6 +60,11 @@ export class ManOutline {
   /** Rebuild ghost meshes after the man visual is swapped (GLB / low-poly). */
   rebuild(): void {
     this.disposeGhosts()
+    if (!this.enabled) {
+      this.built = false
+      return
+    }
+
     this.root.updateMatrixWorld(true)
     this.root.traverse((obj) => {
       const mesh = obj as THREE.SkinnedMesh
@@ -64,45 +86,47 @@ export class ManOutline {
       ghost.frustumCulled = false
       ghost.castShadow = false
       ghost.receiveShadow = false
-      ghost.renderOrder = 50
-      ghost.layers.set(0)
+      ghost.matrixAutoUpdate = false
 
-      // Same local transform as the source so non-skinned limbs stay locked.
-      ghost.position.copy(mesh.position)
-      ghost.quaternion.copy(mesh.quaternion)
-      ghost.scale.copy(mesh.scale)
-
-      mesh.parent?.add(ghost)
-      this.ghosts.push(ghost)
+      this.outlineScene.add(ghost)
+      this.pairs.push({ source: mesh, ghost })
     })
     this.built = true
-    this.applyVisibility()
+    this.sync()
   }
 
   setEnabled(on: boolean): void {
+    if (this.enabled === on) return
     this.enabled = on
-    this.applyVisibility()
+    if (on) this.rebuild()
+    else this.disposeGhosts()
+    this.onEnabledChange?.(on)
   }
 
-  /** Keep non-skinned ghosts aligned if parents animate (low-poly limbs). */
+  /**
+   * Copy source world matrices onto ghosts so skinned / low-poly limbs stay
+   * locked to the man without living in the beauty scene.
+   */
   sync(): void {
     if (!this.built || !this.enabled) return
+    for (const { source, ghost } of this.pairs) {
+      source.updateWorldMatrix(true, false)
+      ghost.matrix.copy(source.matrix)
+      ghost.matrixWorld.copy(source.matrixWorld)
+    }
   }
 
   dispose(): void {
     this.disposeGhosts()
     this.material.dispose()
-  }
-
-  private applyVisibility(): void {
-    for (const ghost of this.ghosts) ghost.visible = this.enabled
+    this.onEnabledChange = null
   }
 
   private disposeGhosts(): void {
-    for (const ghost of this.ghosts) {
+    for (const { ghost } of this.pairs) {
       ghost.removeFromParent()
     }
-    this.ghosts.length = 0
+    this.pairs.length = 0
     this.built = false
   }
 }
@@ -111,21 +135,17 @@ function createOutlineMaterial(): THREE.MeshBasicNodeMaterial {
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: true,
-    depthWrite: false,
-    // Strictly behind solid depth — never on the visible lit man, never from shadows.
-    depthFunc: THREE.GreaterDepth,
-    side: THREE.DoubleSide,
+    depthWrite: true,
+    side: THREE.FrontSide,
     fog: false,
   })
-  // Thin fresnel rim only (no inner fill) so open ground / shade never reads as a glow.
+  mat.toneMapped = false
+  // Solid fill + crisp fresnel rim (no discard). Composited after DOF/bloom.
   mat.outputNode = Fn(() => {
     const nDotV = abs(normalView.dot(positionViewDirection)).clamp(0, 1)
-    const rim = pow(float(1).sub(nDotV), float(3.2))
-    const rimMask = rim.smoothstep(0.35, 0.85)
-    const rgb = color(RIM_HEX)
-    const alpha = rimMask.mul(RIM_ALPHA)
-    // Discard the flat face fill so only the silhouette edge draws.
-    rimMask.lessThan(0.02).discard()
+    const rim = float(1).sub(nDotV).smoothstep(0.25, 0.75)
+    const rgb = mix(color(FILL_HEX), color(RIM_HEX), rim)
+    const alpha = mix(float(FILL_ALPHA), float(RIM_ALPHA), rim)
     return vec4(rgb, alpha)
   })()
   return mat
