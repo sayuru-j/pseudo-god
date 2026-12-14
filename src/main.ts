@@ -1,5 +1,6 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
 import { Brain, type FloatingText } from './brain';
+import { createCameraController, setupCameraControls } from './camera';
 import {
   formatGameClock,
   GAME_MINUTE_HOURS,
@@ -11,11 +12,12 @@ import {
   WALK_PER_GAME_MINUTE,
 } from './iso';
 import { Man } from './man';
+import { Minimap } from './minimap';
+import { ChunkedTileMap } from './tilesRender';
 import { Ui } from './ui';
 import {
   DEFAULT_SEED,
   isBerryTile,
-  isWaterTile,
   TILE_COLORS,
   TILE_LABELS,
   World,
@@ -59,22 +61,26 @@ async function boot(): Promise<void> {
 
   const pixi = new Application();
   await pixi.init({
-    background: 0x1a1f24,
+    // Match sea so any gap beyond the fringe still reads as ocean.
+    background: TILE_COLORS.sea,
     resizeTo: canvasHost,
     antialias: true,
   });
   canvasHost.appendChild(pixi.canvas);
 
   const worldLayer = new Container();
-  const tileLayer = new Container();
+  const tileMap = new ChunkedTileMap();
   const entityLayer = new Container();
   const floatLayer = new Container();
-  worldLayer.addChild(tileLayer, entityLayer, floatLayer);
+  worldLayer.addChild(tileMap.root, entityLayer, floatLayer);
   pixi.stage.addChild(worldLayer);
 
   const manGfx = drawMan();
   entityLayer.addChild(manGfx);
   const floats: ActiveFloat[] = [];
+  const minimap = new Minimap(appRoot);
+  const cam = createCameraController();
+  worldLayer.scale.set(0.85);
 
   const uiCallbacks = {
     onPauseToggle: () => {
@@ -99,6 +105,14 @@ async function boot(): Promise<void> {
   let hourAcc = 0;
   /** Safety cap so a single frame can't freeze the tab at extreme speeds. */
   const MAX_STEPS_PER_FRAME = 12_000;
+  let minimapAcc = 0;
+
+  const refreshTiles = (dirtyAroundMan: boolean): void => {
+    if (dirtyAroundMan) {
+      tileMap.markDirtyAround(sim.man.x, sim.man.y, 2);
+    }
+    tileMap.redrawDirty();
+  };
 
   const loadWorld = (seed: number): void => {
     Object.assign(sim, createSim(seed >>> 0));
@@ -107,10 +121,14 @@ async function boot(): Promise<void> {
     ui.setSeed(sim.seed);
     ui.clearLog();
     clearFloats(floats, floatLayer);
-    recenterCamera(worldLayer, pixi, sim.world);
+    tileMap.rebuild(sim.world);
     revealStart(sim, ui);
-    redrawTiles(tileLayer, sim.world);
+    tileMap.markAllDirty();
+    tileMap.redrawDirty();
     updateManSprite(manGfx, sim.man);
+    cam.snapToMan(sim.man, pixi, worldLayer);
+    tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+    minimap.draw(sim.world, sim.man);
     pushHud(ui, sim, clock());
   };
 
@@ -118,18 +136,30 @@ async function boot(): Promise<void> {
     ui.setSpeedExternal(10, uiCallbacks);
   }
 
+  tileMap.rebuild(sim.world);
   revealStart(sim, ui);
-  recenterCamera(worldLayer, pixi, sim.world);
-  redrawTiles(tileLayer, sim.world);
+  tileMap.markAllDirty();
+  tileMap.redrawDirty();
   updateManSprite(manGfx, sim.man);
+  cam.snapToMan(sim.man, pixi, worldLayer);
+  tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+  minimap.draw(sim.world, sim.man);
   pushHud(ui, sim, clock());
 
-  setupCamera(worldLayer, canvasHost);
+  setupCameraControls(worldLayer, canvasHost, cam, () => sim.man, pixi);
   setupHoverLabels(worldLayer, canvasHost, () => sim, ui);
 
   pixi.ticker.add((ticker) => {
     const dt = ticker.deltaMS;
     tickFloats(floats, floatLayer, sim.man, dt / 1000);
+    cam.tick(sim.man, pixi, worldLayer);
+    tileMap.updateVisibility(worldLayer, pixi.screen.width, pixi.screen.height);
+
+    minimapAcc += dt;
+    if (minimapAcc >= 200) {
+      minimapAcc = 0;
+      minimap.draw(sim.world, sim.man);
+    }
 
     if (!sim.man.alive) {
       if (!sim.diedLogged) {
@@ -163,7 +193,7 @@ async function boot(): Promise<void> {
       }
     }
 
-    if (tilesDirty) redrawTiles(tileLayer, sim.world);
+    if (tilesDirty) refreshTiles(true);
     updateManSprite(manGfx, sim.man);
     pushHud(ui, sim, clock());
   });
@@ -288,17 +318,6 @@ function revealStart(sim: Sim, ui: Ui): void {
   );
 }
 
-function recenterCamera(
-  worldLayer: Container,
-  pixi: Application,
-  world: World,
-): void {
-  const mapCentre = gridToScreen(world.size / 2, world.size / 2);
-  worldLayer.x = pixi.screen.width / 2 - mapCentre.x;
-  worldLayer.y = pixi.screen.height / 2 - mapCentre.y * 0.55;
-  worldLayer.scale.set(0.7);
-}
-
 function flushBrainLogs(brain: Brain, ui: Ui, clockLabel: string): void {
   for (const msg of brain.takePendingLogs()) {
     ui.logMessage(clockLabel, msg);
@@ -384,90 +403,6 @@ function clearFloats(floats: ActiveFloat[], layer: Container): void {
   floats.length = 0;
 }
 
-function redrawTiles(layer: Container, world: World): void {
-  layer.removeChildren().forEach((c) => c.destroy());
-
-  const order: { x: number; y: number; type: TileType; known: boolean }[] = [];
-  for (let y = 0; y < world.size; y++) {
-    for (let x = 0; x < world.size; x++) {
-      order.push({
-        x,
-        y,
-        type: world.get(x, y),
-        known: world.known[y]![x] !== null,
-      });
-    }
-  }
-  order.sort((a, b) => a.x + a.y - (b.x + b.y));
-
-  for (const t of order) {
-    const { x: sx, y: sy } = gridToScreen(t.x, t.y);
-    const g = new Graphics();
-
-    // Sea and freshwater are always visible — fog never hides them.
-    if (isWaterTile(t.type)) {
-      const base = TILE_COLORS[t.type];
-      const sheen = t.type === 'sea' ? 0x2a6a9e : 0x7ec8ec;
-      g.poly(diamondPoints(sx, sy)).fill({ color: base });
-      g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.18 });
-      g.poly(diamondPoints(sx, sy, TILE_W * 0.65, TILE_H * 0.65)).fill({
-        color: sheen,
-        alpha: 0.35,
-      });
-      layer.addChild(g);
-      continue;
-    }
-
-    if (!t.known) {
-      g.poly(diamondPoints(sx, sy)).fill({ color: 0x2a3138, alpha: 1 });
-      g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.25 });
-      layer.addChild(g);
-      continue;
-    }
-
-    const color = TILE_COLORS[t.type];
-    g.poly(diamondPoints(sx, sy)).fill({ color });
-    g.poly(diamondPoints(sx, sy)).stroke({ width: 1, color: 0x000000, alpha: 0.18 });
-
-    if (t.type === 'tree') {
-      g.rect(sx - 2, sy - 4, 4, 10).fill({ color: 0x5c3a21 });
-      g.circle(sx, sy - 12, 8).fill({ color: 0x1e4d2b });
-    } else if (t.type === 'stump') {
-      g.rect(sx - 4, sy - 2, 8, 5).fill({ color: 0x5c3a21 });
-      g.circle(sx, sy - 2, 5).fill({ color: 0x6b4423 });
-    } else if (t.type === 'stone') {
-      g.ellipse(sx, sy - 2, 10, 5).fill({ color: 0x6e6e6e });
-    } else if (isBerryTile(t.type)) {
-      drawBush(g, sx, sy, t.type, world.hasBerries[t.y]![t.x]!);
-    }
-
-    layer.addChild(g);
-  }
-}
-
-function drawBush(
-  g: Graphics,
-  sx: number,
-  sy: number,
-  type: TileType,
-  hasFruit: boolean,
-): void {
-  g.ellipse(sx, sy - 2, 11, 7).fill({ color: 0x3d6b38 });
-  g.circle(sx - 4, sy - 8, 5).fill({ color: 0x2f5a2c });
-  g.circle(sx + 4, sy - 7, 5).fill({ color: 0x356534 });
-  if (!hasFruit) return;
-  const berryColor = type === 'poisonBerry' ? 0xc23b3b : 0x6b4fcf;
-  g.circle(sx - 5, sy - 6, 2.2).fill({ color: berryColor });
-  g.circle(sx + 3, sy - 9, 2.2).fill({ color: berryColor });
-  g.circle(sx + 1, sy - 4, 2).fill({ color: berryColor });
-}
-
-function diamondPoints(cx: number, cy: number, w = TILE_W, h = TILE_H): number[] {
-  const hw = w / 2;
-  const hh = h / 2;
-  return [cx, cy - hh, cx + hw, cy, cx, cy + hh, cx - hw, cy];
-}
-
 function drawMan(): Graphics {
   const g = new Graphics();
   g.roundRect(-6, -18, 12, 16, 3).fill({ color: 0xc45c26 });
@@ -492,52 +427,6 @@ function updateManSprite(gfx: Graphics, man: Man): void {
   else if (man.action === 'craft') gfx.tint = 0xffd27a;
   else if (man.action === 'gather') gfx.tint = 0xd4c4a8;
   else gfx.tint = 0xffffff;
-}
-
-function setupCamera(worldLayer: Container, host: HTMLElement): void {
-  let dragging = false;
-  let lastX = 0;
-  let lastY = 0;
-
-  host.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    dragging = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    host.setPointerCapture(e.pointerId);
-  });
-  host.addEventListener('pointerup', () => {
-    dragging = false;
-  });
-  host.addEventListener('pointercancel', () => {
-    dragging = false;
-  });
-  host.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    worldLayer.x += e.clientX - lastX;
-    worldLayer.y += e.clientY - lastY;
-    lastX = e.clientX;
-    lastY = e.clientY;
-  });
-
-  host.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      const factor = e.deltaY > 0 ? 0.9 : 1.1;
-      const prev = worldLayer.scale.x;
-      const next = Math.min(2.5, Math.max(0.35, prev * factor));
-      const rect = host.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      const wx = (mx - worldLayer.x) / prev;
-      const wy = (my - worldLayer.y) / prev;
-      worldLayer.scale.set(next);
-      worldLayer.x = mx - wx * next;
-      worldLayer.y = my - wy * next;
-    },
-    { passive: false },
-  );
 }
 
 function setupHoverLabels(
@@ -585,7 +474,12 @@ function pickHoverLabel(
   }
 
   const tile = pickTileAt(world, worldX, worldY);
-  if (!tile) return null;
+  if (!tile) {
+    // Outside the finite map — endless sea.
+    return 'Sea';
+  }
+
+  if (!world.inBounds(tile.x, tile.y)) return 'Sea';
 
   const type = world.get(tile.x, tile.y);
   // Water is always visible, so always label it.

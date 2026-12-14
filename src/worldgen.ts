@@ -7,11 +7,13 @@ function isWaterTile(t: TileType): boolean {
 }
 
 /** Full map including ocean. */
-export const MAP_SIZE = 40;
-/** Target land diameter in tiles (~25–30). */
-export const ISLAND_DIAMETER = 28;
+export const MAP_SIZE = 120;
+/** Target land diameter in tiles. */
+export const ISLAND_DIAMETER = 100;
 /** Guaranteed ocean ring width (tiles) inside the map. */
-export const OCEAN_MARGIN = 3;
+export const OCEAN_MARGIN = 8;
+/** Baseline map size used when scaling lengths / counts. */
+const BASE_MAP_SIZE = 40;
 /**
  * Keep spawn a short walk from water/stone (not adjacent).
  * Freshwater on seed 69 should land ~5–10 tiles away (Day-1 findable, not in starting vision).
@@ -96,14 +98,17 @@ export function generateIsland(seed: number): GeneratedIsland {
   // Flood-fill from map edge: connected water = sea; unconnected basin = freshwater.
   classifySeaAndFreshwater(tiles, size);
 
-  const riverLength = ensureRiver(tiles, height, size, SEA_LEVEL, rng);
-  console.log(`[worldgen] seed=${seed} river length=${riverLength}`);
+  const scale = size / BASE_MAP_SIZE;
+  const riverInfo = placeRivers(tiles, height, size, SEA_LEVEL, rng, scale);
+  console.log(
+    `[worldgen] seed=${seed} rivers=${riverInfo.count} river tiles=${riverInfo.length}`,
+  );
 
   const pondNoise = createNoise2D(rng);
   const ponds = placeInlandPonds(tiles, height, size, SEA_LEVEL, rng, pondNoise);
   console.log(`[worldgen] seed=${seed} inland ponds=${ponds}`);
 
-  placeResources(tiles, height, size, SEA_LEVEL, {
+  placeResources(tiles, height, size, SEA_LEVEL, scale, {
     treeNoise,
     stoneNoise,
     berryNoise,
@@ -125,40 +130,64 @@ export function generateIsland(seed: number): GeneratedIsland {
   return { seed, size, tiles, height, spawn };
 }
 
-const MIN_RIVER_LENGTH = 8;
+const BASE_MIN_RIVER_LENGTH = 8;
 
-/** Carve until we have at least MIN_RIVER_LENGTH fresh-water tiles (or give up). */
-function ensureRiver(
+/**
+ * Place 1–2 rivers. Retries use a tile clone so existing freshwater is kept.
+ */
+function placeRivers(
   tiles: TileType[][],
   height: number[][],
   size: number,
   seaLevel: number,
   rng: () => number,
-): number {
-  let best = 0;
-  for (let attempt = 0; attempt < 32; attempt++) {
-    clearInlandWater(tiles, height, size, seaLevel);
-    const len = carveRiver(tiles, height, size, seaLevel, rng);
-    if (len > best) best = len;
-    if (len >= MIN_RIVER_LENGTH) return len;
-  }
-  console.warn(
-    `[worldgen] river short after retries (best=${best}, need=${MIN_RIVER_LENGTH})`,
+  scale: number,
+): { count: number; length: number } {
+  const riverTarget = 1 + Math.floor(rng() * 2); // 1..2
+  const minLen = Math.max(
+    BASE_MIN_RIVER_LENGTH,
+    Math.floor(BASE_MIN_RIVER_LENGTH * scale),
   );
-  return best;
+  let totalLen = 0;
+  let placed = 0;
+
+  for (let r = 0; r < riverTarget; r++) {
+    let bestLen = 0;
+    let bestTrial: TileType[][] | null = null;
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const trial = tiles.map((row) => row.slice());
+      // Clear only trial's inland freshwater that isn't already on the live map
+      // by carving on a copy that starts from current tiles (existing rivers stay).
+      const len = carveRiver(trial, height, size, seaLevel, rng, scale);
+      if (len > bestLen) {
+        bestLen = len;
+        bestTrial = trial;
+      }
+      if (len >= minLen) break;
+    }
+    if (bestTrial && bestLen > 0) {
+      applyFreshwaterDiff(tiles, bestTrial, size);
+      totalLen += bestLen;
+      placed += 1;
+    } else {
+      console.warn(
+        `[worldgen] river ${r + 1} short after retries (best=${bestLen}, need=${minLen})`,
+      );
+    }
+  }
+  return { count: placed, length: totalLen };
 }
 
-/** Remove freshwater on land heights so a river carve can be retried. */
-function clearInlandWater(
-  tiles: TileType[][],
-  height: number[][],
+/** Copy freshwater from trial onto live tiles (never overwrite sea). */
+function applyFreshwaterDiff(
+  live: TileType[][],
+  trial: TileType[][],
   size: number,
-  seaLevel: number,
 ): void {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      if (tiles[y]![x] === 'freshwater' && height[y]![x]! > seaLevel) {
-        tiles[y]![x] = 'grass';
+      if (trial[y]![x] === 'freshwater' && live[y]![x] !== 'sea') {
+        live[y]![x] = 'freshwater';
       }
     }
   }
@@ -241,7 +270,7 @@ function classifySeaAndFreshwater(tiles: TileType[][], size: number): void {
   }
 }
 
-/** 1–3 small inland ponds (2–4 tiles) in low grassy spots. */
+/** 3–6 small inland ponds (2–4 tiles) in low grassy spots. */
 function placeInlandPonds(
   tiles: TileType[][],
   height: number[][],
@@ -250,14 +279,16 @@ function placeInlandPonds(
   rng: () => number,
   pondNoise: (x: number, y: number) => number,
 ): number {
-  const pondCount = 1 + Math.floor(rng() * 3); // 1..3
+  const pondCount = 3 + Math.floor(rng() * 4); // 3..6
   let placed = 0;
+  const minWaterDist = Math.max(3, Math.floor(3 * (size / BASE_MAP_SIZE)));
 
   const candidates: { x: number; y: number; score: number }[] = [];
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
       if (height[y]![x]! <= seaLevel + 0.02) continue;
+      // Same per-tile noise frequency as the small map → same density.
       const n = pondNoise(x * 0.15 + 200, y * 0.15 + 200);
       const low = 1 - height[y]![x]!;
       const score = n * 0.6 + low * 0.4;
@@ -269,7 +300,7 @@ function placeInlandPonds(
   for (const c of candidates) {
     if (placed >= pondCount) break;
     if (tiles[c.y]![c.x] !== 'grass') continue;
-    if (minDistToWater(tiles, c.x, c.y, size) < 3) continue;
+    if (minDistToWater(tiles, c.x, c.y, size) < minWaterDist) continue;
 
     const body = new Set<string>();
     body.add(`${c.x},${c.y}`);
@@ -428,24 +459,28 @@ function carveRiver(
   size: number,
   seaLevel: number,
   rng: () => number,
+  scale = size / BASE_MAP_SIZE,
 ): number {
   const key = (px: number, py: number) => py * size + px;
   const isOceanHeight = (px: number, py: number) => height[py]![px]! <= seaLevel;
 
-  // Highest inland grass point (away from coast).
+  // Highest inland grass point (away from coast). Distances scale with map.
   let start: GridPos | null = null;
   let bestH = -Infinity;
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
+  const minCentre = Math.max(3, Math.floor(3 * scale));
+  const maxCentre = Math.max(16, Math.floor(ISLAND_DIAMETER * 0.55));
+  const minCoast = Math.max(4, Math.floor(4 * scale));
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
       if (isOceanHeight(x, y)) continue;
       const distCentre = Math.abs(x - cx) + Math.abs(y - cy);
-      if (distCentre < 3 || distCentre > 16) continue;
+      if (distCentre < minCentre || distCentre > maxCentre) continue;
       // Prefer higher ground a bit inland.
       const coastDist = minDistToOceanHeight(height, x, y, size, seaLevel);
-      if (coastDist < 4) continue;
+      if (coastDist < minCoast) continue;
       const score = height[y]![x]! + coastDist * 0.01 + rng() * 0.02;
       if (score > bestH) {
         bestH = score;
@@ -573,6 +608,7 @@ function placeResources(
   height: number[][],
   size: number,
   seaLevel: number,
+  scale: number,
   noise: {
     treeNoise: (x: number, y: number) => number;
     stoneNoise: (x: number, y: number) => number;
@@ -580,7 +616,7 @@ function placeResources(
     poisonNoise: (x: number, y: number) => number;
   },
 ): void {
-  // Forests from tree noise clusters.
+  // Per-tile noise freqs unchanged → same resource density as the 40× map.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
@@ -592,7 +628,6 @@ function placeResources(
     }
   }
 
-  // Stone patches — prefer higher ground.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
@@ -604,16 +639,16 @@ function placeResources(
     }
   }
 
-  // Berry bushes near forest edges; some far from water.
   const forestEdge: GridPos[] = [];
   const farGrass: GridPos[] = [];
+  const farWater = Math.max(6, Math.floor(6 * scale));
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
       const nearTree = hasNeighbourType(tiles, x, y, size, 'tree');
       const dw = minDistToWater(tiles, x, y, size);
       if (nearTree) forestEdge.push({ x, y });
-      if (dw >= 6) farGrass.push({ x, y });
+      if (dw >= farWater) farGrass.push({ x, y });
     }
   }
 
@@ -622,17 +657,17 @@ function placeResources(
     tiles[p.y]![p.x] = poison ? 'poisonBerry' : 'berry';
   };
 
-  // Forest-edge bushes via berry noise.
   for (const p of forestEdge) {
     const b = noise.berryNoise(p.x * 0.22 + 50, p.y * 0.22 + 50);
     const poi = noise.poisonNoise(p.x * 0.25 + 70, p.y * 0.25 + 70);
     if (b > 0.42) placeBush(p, poi > 0.55);
   }
 
-  // Ensure some bushes far from water.
+  // Scale guaranteed far bushes with land area (~scale²).
+  const farTarget = Math.max(5, Math.floor(5 * scale * scale));
   let farPlaced = 0;
   for (const p of farGrass) {
-    if (farPlaced >= 5) break;
+    if (farPlaced >= farTarget) break;
     if (tiles[p.y]![p.x] !== 'grass') continue;
     const b = noise.berryNoise(p.x * 0.3 + 90, p.y * 0.3 + 90);
     if (b > 0.2) {
