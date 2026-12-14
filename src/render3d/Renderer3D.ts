@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { color, texture, uv } from 'three/tsl';
+import { color, mix, texture, uv } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -730,16 +730,36 @@ export class Renderer3D {
     });
   }
 
+  /**
+   * Stones: #c8c2c1 base, #7c7691 only in the shaded mix — no ground bounce
+   * (that was turning rocks lavender against the meadow).
+   */
+  private makeRockMaterial(map?: THREE.Texture | null): MeshDefaultMaterial {
+    const rock = color(Palette.rock);
+    const rockShade = color(Palette.rockDark);
+    const colorNode = map
+      ? mix(texture(map, uv()).rgb, rockShade, 0.18)
+      : mix(rock, rockShade, 0.22);
+    return new MeshDefaultMaterial(this.env.ctx, {
+      colorNode,
+      hasLightBounce: false,
+      hasDropShadows: true,
+      hasCoreShadows: true,
+      hasFog: true,
+    });
+  }
+
   private ensurePropMaterials(): void {
     for (const kind of PROP_KINDS) {
       if (this.propMaterial.has(kind)) continue;
+      if (kind === 'stone') {
+        this.propMaterial.set(kind, this.makeRockMaterial());
+        continue;
+      }
       this.propMaterial.set(kind, this.makePropMaterial(PROP_COLOR_HEX[kind]));
     }
     if (!this.stoneMaterials.length) {
-      this.stoneMaterials.push(
-        this.makePropMaterial(Palette.rock),
-        this.makePropMaterial(Palette.rockShaded),
-      );
+      this.stoneMaterials.push(this.makeRockMaterial(), this.makeRockMaterial());
     }
   }
 
@@ -829,40 +849,46 @@ export class Renderer3D {
     }
   }
 
-  /** Scatter procedural rock variants inside stone tiles (seeded, not grid-centred). */
+  /**
+   * Scatter rock variants inside stone tiles (seeded). Clusters are 1–3 rocks
+   * per tile; each sinks 3–5 cm with random yaw and ±15% scale.
+   */
   private rebuildStoneProps(
     world: World,
     list: { x: number; y: number; top: number }[],
   ): void {
-    const variantBuckets: { x: number; y: number; top: number }[][] = Array.from(
-      { length: this.stoneGeometries.length },
-      () => [],
-    );
+    type RockInst = { x: number; z: number; top: number; seed: number; scaleMul: number };
+    const byVariant: RockInst[][] = Array.from({ length: this.stoneGeometries.length }, () => []);
     for (const cell of list) {
       const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
-      const variant = Math.floor(rng() * this.stoneGeometries.length) % this.stoneGeometries.length;
-      variantBuckets[variant]!.push(cell);
-    }
-    for (let v = 0; v < variantBuckets.length; v++) {
-      const cells = variantBuckets[v]!;
-      const geo = this.stoneGeometries[v];
-      const mat = this.stoneMaterials[v % this.stoneMaterials.length];
-      if (!geo || !mat || !cells.length) continue;
-      const mesh = new THREE.InstancedMesh(geo, mat, cells.length);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      for (let i = 0; i < cells.length; i++) {
-        const cell = cells[i]!;
-        const rng = createRng((world.seed ^ cell.x ^ cell.y) >>> 0);
-        // Consume the variant roll so placement matches the bucket seed stream.
-        rng();
+      const count = 1 + Math.floor(rng() * 3); // 1–3
+      for (let n = 0; n < count; n++) {
+        const variant = Math.floor(rng() * this.stoneGeometries.length) % this.stoneGeometries.length;
         const ox = (rng() - 0.5) * 0.55;
         const oz = (rng() - 0.5) * 0.55;
         const px = cell.x + 0.5 + ox;
         const pz = cell.y + 0.5 + oz;
-        const top = this.env.sampleSurfaceY(px, pz);
-        // Cap footprint: base scale kept modest so flat rocks stay ≤ 1.6 m.
-        this.placePropInstance(mesh, i, px, pz, top, rng, 0.75 + rng() * 0.35);
+        byVariant[variant]!.push({
+          x: px,
+          z: pz,
+          top: this.env.sampleSurfaceY(px, pz),
+          seed: (world.seed ^ cell.x ^ Math.imul(cell.y, n + 1)) >>> 0,
+          scaleMul: 1,
+        });
+      }
+    }
+    for (let v = 0; v < byVariant.length; v++) {
+      const rocks = byVariant[v]!;
+      const geo = this.stoneGeometries[v];
+      const mat = this.stoneMaterials[v % this.stoneMaterials.length];
+      if (!geo || !mat || !rocks.length) continue;
+      const mesh = new THREE.InstancedMesh(geo, mat, rocks.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      for (let i = 0; i < rocks.length; i++) {
+        const rock = rocks[i]!;
+        const rng = createRng(rock.seed);
+        this.placePropInstance(mesh, i, rock.x, rock.z, rock.top, rng, rock.scaleMul);
       }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
@@ -1233,13 +1259,18 @@ export class Renderer3D {
   }
 
   /** Textured (or tinted) MeshDefaultMaterial for a world_assets mesh. */
-  private makeWorldPropMaterial(asset: FittedWorldMesh, fallback: number): MeshDefaultMaterial {
+  private makeWorldPropMaterial(
+    asset: FittedWorldMesh,
+    fallback: number,
+    asRock = false,
+  ): MeshDefaultMaterial {
     if (asset.map) {
       asset.map.colorSpace = THREE.SRGBColorSpace;
       asset.map.flipY = false;
       asset.map.needsUpdate = true;
-      return this.makePropMaterial('#ffffff', asset.map);
+      return asRock ? this.makeRockMaterial(asset.map) : this.makePropMaterial('#ffffff', asset.map);
     }
+    if (asRock) return this.makeRockMaterial();
     const hex =
       asset.tint != null
         ? `#${asset.tint.toString(16).padStart(6, '0')}`
@@ -1271,7 +1302,7 @@ export class Renderer3D {
           }
           this.stoneGeometries.push(geo);
           this.ownedGeos.push(geo);
-          this.stoneMaterials.push(this.makeWorldPropMaterial(rock, PaletteHex.rock));
+          this.stoneMaterials.push(this.makeWorldPropMaterial(rock, PaletteHex.rock, true));
         }
         this.propGeometry.set('stone', this.stoneGeometries[0]!);
         this.useProceduralRocks = true;
