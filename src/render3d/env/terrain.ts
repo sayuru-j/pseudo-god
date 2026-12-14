@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { Fn, color, mix, smoothstep, step, texture, uniform, vec2, vec4 } from 'three/tsl'
+import { Fn, color, mix, smoothstep, step, texture, uniform, vec2 } from 'three/tsl'
 import type { TileType, World } from '../../world'
 import { createRng } from '../../worldgen'
 import { Palette } from '../palette'
@@ -25,8 +25,6 @@ const POND_BED = -0.12
 const DEEP_TILES = 8
 
 const GRASS_HEX = Palette.grassMain
-/** Thin feet leave a faint ribbon; the gain makes it read as flattened grass. */
-const FOOTPRINT_GAIN = 3
 const DIRT_HEX = Palette.ground
 const SAND_HEX = Palette.sand
 const ROCK_HEX = Palette.rock
@@ -331,12 +329,8 @@ export class IslandTerrain {
       position.div(this.worldSizeUniform)
 
     this.terrainNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
-      const data = texture(this.dataTexture, worldPositionToUv(position))
-      // Footprints: the man's track render target (r) wears the grass channel.
-      const tracks = this.ctx.tracks
-      if (!tracks) return data
-      const wear = texture(tracks.renderTarget.texture, tracks.worldToUv(position)).r.mul(FOOTPRINT_GAIN).oneMinus().max(0)
-      return vec4(data.r, data.g.mul(wear), data.b, data.a)
+      // Grass density stays baked — trampling flattens blades in Grass, not dirt strips.
+      return texture(this.dataTexture, worldPositionToUv(position))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.TextureNode
 
     this.elevationNode = Fn(([position]: [THREE.Node<'vec2'>]) => {

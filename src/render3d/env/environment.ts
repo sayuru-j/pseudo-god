@@ -291,6 +291,7 @@ export class Environment {
     this.ctx.terrain.setWorld(world)
     this.terrainMesh?.rebuild()
     this.water?.setWorld(world.size)
+    this.tracks?.setWorld(world.size)
     this.grass?.setSeed(seed)
     this.leaves?.setSeed(seed)
     this.windLines?.setSeed(seed)

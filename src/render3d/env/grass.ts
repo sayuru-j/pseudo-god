@@ -170,6 +170,9 @@ export class Grass {
     const terrainDataGrass = terrainData.g
     const grassField = terrain.grassPaletteNode(bladePosition)
     const biome = texture(terrain.biomeTexture, bladePosition.div(terrain.worldSizeUniform))
+    const trample = ctx.tracks
+      ? ctx.tracks.trampleNode(bladePosition).clamp(0, 1)
+      : float(0)
 
     // Hide: low grass density, underwater, sand/rock biome, bare dirt weight.
     const hidden = step(terrainDataGrass.sub(0.4), 0.1)
@@ -215,10 +218,13 @@ export class Grass {
       // Mild low-freq scale so blades stay in ~0.15–0.3 m (not hip-deep).
       const heightNoise = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r
       const heightVariation = mix(float(0.92), float(1.32), heightNoise)
+      // Trample shortens blades (keeps them) instead of cutting density to dirt.
+      const tramp = trample
       const height = this.bladeHeight
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
         .mul(heightVariation)
         .mul(terrainDataGrass)
+        .mul(mix(float(1), float(0.12), tramp))
 
       const shapeIndex = vertexLoopIndex.mod(3).mul(2).toInt()
       const localX = shapeAt(shapeIndex)
@@ -232,16 +238,16 @@ export class Grass {
       const offset = vec3(localX.mul(c), localY, localX.mul(s))
       const vertexPosition = position3.add(offset).toVar()
 
-      // Wind sway (stronger at tip).
+      // Wind sway (stronger at tip); eased on trampled path.
       const phase = heightRand.mul(6.283)
       const wind = ctx.wind
         .offsetNode(worldPosition.xz.add(vec2(phase, phase.mul(0.7))))
         .mul(tipness)
         .mul(height)
-        .mul(2)
+        .mul(mix(float(2), float(0.35), tramp))
       vertexPosition.addAssign(vec3(wind.x, 0, wind.y))
 
-      // Man push / flatten.
+      // Man push / flatten, plus lasting path flatten from the trample map.
       const rootToMan = worldPosition.xz.sub(this.manPosition.xz)
       const manDistance = rootToMan.length()
       const manFalloff = float(1).sub(smoothstep(0.06, this.bendRadius, manDistance))
@@ -255,6 +261,7 @@ export class Grass {
       const tipHeight = tipness.mul(height)
       vertexPosition.addAssign(vec3(push.x.mul(tipHeight), 0, push.y.mul(tipHeight)))
       vertexPosition.y.subAssign(tipHeight.mul(influence).mul(this.flatten))
+      vertexPosition.y.subAssign(tipHeight.mul(tramp).mul(0.85))
 
       vertexPosition.y.addAssign(hidden.mul(100))
 
