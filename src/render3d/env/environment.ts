@@ -74,15 +74,15 @@ function isBushTile(type: TileType): boolean {
 
 /** Tiles around a tree that make it a "waterside" (birch) tree. */
 const WATERSIDE_RADIUS = 3
-/** Share of trees that are cherry (rare), independent of the shore. */
-const CHERRY_CHANCE = 0.08
+/** Cherry minority (~15%); remainder is oak inland / birch waterside. */
+const CHERRY_CHANCE = 0.15
 /** Visual thinning: keep about one trunk per two tree tiles. */
 const TREE_KEEP_CHANCE = 0.52
 /** Minimum spacing between visible trunks (tiles). */
 const TREE_MIN_SPACING = 1.7
-  /** Trunk scale vs the man (1.3×): trees should tower over him. */
-  const TREE_SCALE_MIN = 1.85
-  const TREE_SCALE_MAX = 2.7
+/** Trunk scale vs the man (1.3×): trees should tower over him. */
+const TREE_SCALE_MIN = 1.85
+const TREE_SCALE_MAX = 2.7
 
 type Species = 'oak' | 'birch' | 'cherry'
 
@@ -106,10 +106,9 @@ function pickSpecies(world: World, x: number, y: number, roll: number): Species 
 }
 
 /**
- * Folio-style environment layer (grass, bushes, trees, flowers, fog, wind,
- * lighting) driven by our tile `World`. It owns every system, wires the
- * mutable `EnvContext` in dependency order, and rebuilds instances when tiles
- * change. No sim state is touched.
+ * Environment layer (grass, bushes, trees, flowers, fog, wind, lighting)
+ * driven by our tile `World`. Owns every visual system and rebuilds when
+ * tiles change. No sim state is touched.
  */
 export class Environment {
   readonly ctx: EnvContext
