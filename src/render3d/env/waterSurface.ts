@@ -5,6 +5,9 @@ import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import type { Water } from './water'
 
+/** Metres of water column that map to full deep colour. */
+const DEEP_METRES = 1.35
+
 /** NDC corners used to measure the ground footprint of the camera frustum. */
 const FRUSTUM_CORNERS = [
   new THREE.Vector2(-1, -1),
@@ -29,11 +32,6 @@ export class WaterSurface {
   readonly foamColor = uniform(new THREE.Color(Palette.foam))
   readonly seaShallow = uniform(new THREE.Color(Palette.seaShallow))
   readonly seaDeep = uniform(new THREE.Color(Palette.seaDeep))
-  /** Warm shore tint mixed in at very shallow depth. */
-  readonly seaShore = uniform(new THREE.Color(Palette.seaShore))
-  /** Freshwater: a little paler / greener than open sea. */
-  readonly freshShallow = uniform(new THREE.Color(Palette.grassVariation))
-  readonly freshDeep = uniform(new THREE.Color(Palette.rockShaded))
 
   private readonly ctx: EnvContext
   private readonly surfaceY: number
@@ -59,31 +57,32 @@ export class WaterSurface {
     const colorNode = Fn(() => {
       const xz = positionWorld.xz
 
-      // Terrain: depth01 (B), freshwater flag (A), real depth under this fragment.
-      const data = terrain.terrainNode(xz)
-      const fresh = data.a
-      const localDepth = water.surfaceElevationUniform.sub(terrain.elevationNode(xz))
+      // Water column from elevation: shore (thin) → offshore (deep). Never inverted.
+      const elev = terrain.elevationNode(xz)
+      const localDepth = water.surfaceElevationUniform.sub(elev)
+      // Hide the sheet over land (and dry filled-in pits).
+      localDepth.lessThan(0.008).discard()
 
-      // Smooth depth gradient — no fine speckles in the deep.
       const depthSlow = texture(perlin, xz.mul(0.012)).r.sub(0.5)
-      const depth = data.b.add(depthSlow.mul(0.04)).clamp(0, 1)
-      // Shallow #5bc2b9 → deep #13375f; warm shore only at the waterline.
-      const seaDepth = mix(this.seaShallow, this.seaDeep, smoothstep(0.05, 0.9, depth))
-      const shoreMix = smoothstep(0.12, 0.0, depth).mul(0.5)
-      const seaColor = mix(seaDepth, this.seaShore, shoreMix)
-      const freshColor = mix(this.freshShallow, this.freshDeep, smoothstep(0.1, 0.65, depth))
-      const base = mix(seaColor, freshColor, fresh).toVar()
+      // Metres → 0..1, biased so the waterline stays #5bc2b9 (no dark shore band).
+      const depth = localDepth
+        .div(DEEP_METRES)
+        .add(depthSlow.mul(0.03))
+        .clamp(0, 1)
+      const depthMix = smoothstep(0.04, 0.85, depth)
+      // Shallow #5bc2b9 → deep #13375f (sea and freshwater share the same stops).
+      const base = mix(this.seaShallow, this.seaDeep, depthMix).toVar()
 
-      // Shallow band mask: foam / fine noise only where depth < 0.3.
-      const shallow = float(1).sub(smoothstep(0.18, 0.32, depth))
+      // Foam / fine noise only in the shallow band.
+      const shallow = float(1).sub(smoothstep(0.12, 0.38, depth))
 
       // Deep: subtle large-scale ripples only.
       const scrollSlow = wind.direction.mul(wind.localTime.mul(0.55))
       const deepRipple = texture(perlin, xz.mul(0.028).add(scrollSlow)).r
       base.addAssign(deepRipple.sub(0.5).mul(0.035).mul(this.rippleStrength).mul(float(1).sub(shallow.mul(0.5))))
 
-      // Shallow: finer ripples + foam glints (gated by shallow mask).
-      const amplitude = this.rippleStrength.mul(mix(1, 0.35, fresh)).mul(shallow)
+      // Shallow: finer ripples + foam glints.
+      const amplitude = this.rippleStrength.mul(shallow)
       const scroll = wind.direction.mul(wind.localTime.mul(2.2))
       const ripple1 = texture(perlin, xz.mul(0.14).add(scroll)).r
       const ripple2 = texture(perlin, xz.mul(0.32).sub(scroll.mul(0.7)).add(vec2(0.5, 0.25))).r
@@ -100,14 +99,14 @@ export class WaterSurface {
       const ring = smoothstep(0.72, 0.9, ringWave).mul(manFalloff).mul(manNearWater).mul(shallow)
       base.assign(mix(base, this.foamColor, ring.mul(0.55)))
 
-      // Shore foam line (kept) — waterline band + slow outward pulse, shallow only.
+      // Shore foam line — waterline band + slow outward pulse, shallow only.
       const depthNoise = texture(perlin, xz.mul(0.045)).r.sub(0.5)
       const edge = localDepth.add(depthNoise.mul(0.05))
-      const foamBand = smoothstep(0.06, 0.018, edge)
+      const foamBand = smoothstep(0.08, 0.02, edge)
       const phase = fract(this.time.mul(0.11).add(depthNoise.mul(0.6)))
       const pulseCentre = phase.mul(0.16).add(0.05)
       const pulse = smoothstep(0.03, 0.0, abs(edge.sub(pulseCentre))).mul(float(1).sub(phase)).mul(0.7)
-      const foam = foamBand.add(pulse).clamp(0, 1).mul(mix(1, 0.6, fresh)).mul(shallow)
+      const foam = foamBand.add(pulse).clamp(0, 1).mul(shallow)
       base.assign(mix(base, this.foamColor, foam))
 
       return base
@@ -116,7 +115,7 @@ export class WaterSurface {
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode,
       hasCoreShadows: false,
-      hasDropShadows: true,
+      hasDropShadows: false,
       hasLightBounce: false,
       hasFog: true,
       depthWrite: true,
