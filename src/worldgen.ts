@@ -5,7 +5,9 @@ import type { TileType } from './world';
 /** Full map including ocean. */
 export const MAP_SIZE = 40;
 /** Target land diameter in tiles (~25–30). */
-export const ISLAND_DIAMETER = 30;
+export const ISLAND_DIAMETER = 28;
+/** Guaranteed ocean ring width (tiles) inside the map. */
+export const OCEAN_MARGIN = 3;
 export const SPAWN_CLEARANCE = 6;
 
 export interface GeneratedIsland {
@@ -71,13 +73,20 @@ export function generateIsland(seed: number): GeneratedIsland {
   }
 
   const SEA_LEVEL = 0.05;
+  // Push map-edge heights underwater so the island never touches the rim.
+  enforceOceanMarginHeight(height, size, SEA_LEVEL);
+
   const tiles: TileType[][] = Array.from({ length: size }, (_, y) =>
     Array.from({ length: size }, (_, x) =>
       height[y]![x]! > SEA_LEVEL ? ('grass' as TileType) : ('water' as TileType),
     ),
   );
+  // Every below-sea-level cell is ocean water; margin ring is at least OCEAN_MARGIN wide.
+  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
 
-  carveRiver(tiles, height, size, SEA_LEVEL, rng);
+  const riverLength = carveRiver(tiles, height, size, SEA_LEVEL, rng);
+  console.log(`[worldgen] seed=${seed} river length=${riverLength}`);
+
   placeResources(tiles, height, size, SEA_LEVEL, {
     treeNoise,
     stoneNoise,
@@ -85,21 +94,61 @@ export function generateIsland(seed: number): GeneratedIsland {
     poisonNoise,
   });
 
+  // Re-assert ocean after resources so nothing spawns in the water ring.
+  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
+
   const spawn = findSpawn(tiles, size);
-  // Clear blockers near spawn so clearance holds.
   clearAroundSpawn(tiles, spawn, size);
+  paintOceanFromHeight(tiles, height, size, SEA_LEVEL);
 
   return { seed, size, tiles, height, spawn: findSpawn(tiles, size) };
 }
 
+/** Force outer OCEAN_MARGIN rings below sea level. */
+function enforceOceanMarginHeight(
+  height: number[][],
+  size: number,
+  seaLevel: number,
+): void {
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
+      if (edgeDist < OCEAN_MARGIN) {
+        height[y]![x] = Math.min(height[y]![x]!, seaLevel - 0.05);
+      }
+    }
+  }
+}
+
+/** Paint all tiles at/below sea level as water (ocean + river bed). */
+function paintOceanFromHeight(
+  tiles: TileType[][],
+  height: number[][],
+  size: number,
+  seaLevel: number,
+): void {
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (height[y]![x]! <= seaLevel) tiles[y]![x] = 'water';
+    }
+  }
+}
+
+/**
+ * Carve one river downhill from an inland high point to the coast.
+ * Returns the number of distinct river tiles painted.
+ */
 function carveRiver(
   tiles: TileType[][],
   height: number[][],
   size: number,
   seaLevel: number,
   rng: () => number,
-): void {
-  // Pick a high inland point (prefer near centre-high).
+): number {
+  const key = (px: number, py: number) => py * size + px;
+  const isOceanHeight = (px: number, py: number) => height[py]![px]! <= seaLevel;
+
+  // Highest inland grass point (away from coast).
   let start: GridPos | null = null;
   let bestH = -Infinity;
   const cx = (size - 1) / 2;
@@ -107,9 +156,13 @@ function carveRiver(
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
+      if (isOceanHeight(x, y)) continue;
       const distCentre = Math.abs(x - cx) + Math.abs(y - cy);
-      if (distCentre < 4 || distCentre > 14) continue;
-      const score = height[y]![x]! + rng() * 0.05;
+      if (distCentre < 3 || distCentre > 16) continue;
+      // Prefer higher ground a bit inland.
+      const coastDist = minDistToOceanHeight(height, x, y, size, seaLevel);
+      if (coastDist < 4) continue;
+      const score = height[y]![x]! + coastDist * 0.01 + rng() * 0.02;
       if (score > bestH) {
         bestH = score;
         start = { x, y };
@@ -117,10 +170,9 @@ function carveRiver(
     }
   }
   if (!start) {
-    // Fallback: highest grass cell.
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
-        if (tiles[y]![x] !== 'grass') continue;
+        if (tiles[y]![x] !== 'grass' || isOceanHeight(x, y)) continue;
         if (height[y]![x]! > bestH) {
           bestH = height[y]![x]!;
           start = { x, y };
@@ -128,68 +180,78 @@ function carveRiver(
       }
     }
   }
-  if (!start) return;
+  if (!start) {
+    console.warn('[worldgen] river carve: no inland start found');
+    return 0;
+  }
 
+  const river = new Set<number>();
   let x = start.x;
   let y = start.y;
-  const visited = new Set<number>();
-  const key = (px: number, py: number) => py * size + px;
-  const maxSteps = size * 3;
+  const maxSteps = size * 4;
 
   for (let step = 0; step < maxSteps; step++) {
+    river.add(key(x, y));
     tiles[y]![x] = 'water';
-    // Slight width for a visible stream.
-    if (rng() < 0.35) {
-      const side = rng() < 0.5 ? 1 : -1;
-      const sx = x + (rng() < 0.5 ? side : 0);
-      const sy = y + (rng() < 0.5 ? 0 : side);
-      if (inBounds(sx, sy, size) && tiles[sy]![sx] === 'grass') {
-        tiles[sy]![sx] = 'water';
+
+    // Occasional width-2 for visibility (stay on land heights only).
+    if (rng() < 0.4) {
+      const sides = [
+        { x: x + 1, y },
+        { x: x - 1, y },
+        { x, y: y + 1 },
+        { x, y: y - 1 },
+      ];
+      const s = sides[Math.floor(rng() * sides.length)]!;
+      if (
+        inBounds(s.x, s.y, size) &&
+        !isOceanHeight(s.x, s.y) &&
+        tiles[s.y]![s.x] === 'grass'
+      ) {
+        tiles[s.y]![s.x] = 'water';
+        river.add(key(s.x, s.y));
       }
     }
 
-    visited.add(key(x, y));
-
-    // Reached coast / ocean neighbour → done.
-    let touchesOcean = false;
-    for (const [dx, dy] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ] as const) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (!inBounds(nx, ny, size)) {
-        touchesOcean = true;
+    // Reached true coast (neighbour is below sea level).
+    let coast: GridPos | null = null;
+    for (const n of [
+      { x: x + 1, y },
+      { x: x - 1, y },
+      { x, y: y + 1 },
+      { x, y: y - 1 },
+    ]) {
+      if (!inBounds(n.x, n.y, size)) continue;
+      if (isOceanHeight(n.x, n.y)) {
+        coast = n;
         break;
       }
-      if (height[ny]![nx]! <= seaLevel && !visited.has(key(nx, ny))) {
-        // Prefer flowing into existing sea.
-        if (tiles[ny]![nx] === 'water') touchesOcean = true;
-      }
     }
-    if (touchesOcean && height[y]![x]! < seaLevel + 0.12) break;
+    if (coast) {
+      tiles[coast.y]![coast.x] = 'water';
+      river.add(key(coast.x, coast.y));
+      break;
+    }
 
-    // Downhill neighbour (lowest height among unvisited 4-neighbours).
-    let next: GridPos | null = null;
-    let nextH = Infinity;
+    // Steepest descent among unvisited neighbours.
     const neighbours = [
       { x: x + 1, y },
       { x: x - 1, y },
       { x, y: y + 1 },
       { x, y: y - 1 },
     ];
-    // Slight shuffle for natural meander when heights tie.
     for (let i = neighbours.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       const tmp = neighbours[i]!;
       neighbours[i] = neighbours[j]!;
       neighbours[j] = tmp;
     }
+
+    let next: GridPos | null = null;
+    let nextH = Infinity;
     for (const n of neighbours) {
       if (!inBounds(n.x, n.y, size)) continue;
-      if (visited.has(key(n.x, n.y))) continue;
+      if (river.has(key(n.x, n.y))) continue;
       const h = height[n.y]![n.x]!;
       if (h < nextH) {
         nextH = h;
@@ -197,14 +259,35 @@ function carveRiver(
       }
     }
     if (!next) break;
-    // If we can't go downhill, still step to lowest neighbour to reach sea.
+
     x = next.x;
     y = next.y;
-    if (height[y]![x]! <= seaLevel) {
+    if (isOceanHeight(x, y)) {
       tiles[y]![x] = 'water';
+      river.add(key(x, y));
       break;
     }
   }
+
+  return river.size;
+}
+
+function minDistToOceanHeight(
+  height: number[][],
+  x: number,
+  y: number,
+  size: number,
+  seaLevel: number,
+): number {
+  let best = Infinity;
+  for (let ty = 0; ty < size; ty++) {
+    for (let tx = 0; tx < size; tx++) {
+      if (height[ty]![tx]! > seaLevel) continue;
+      const d = Math.abs(x - tx) + Math.abs(y - ty);
+      if (d < best) best = d;
+    }
+  }
+  return best;
 }
 
 function placeResources(

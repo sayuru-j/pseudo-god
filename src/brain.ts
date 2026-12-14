@@ -155,6 +155,7 @@ export class Brain {
       if (!this.loggedSickRed) {
         this.loggedSickRed = true;
         this.pendingLogs.push('Got sick from RED BERRY');
+        this.pendingLogs.push('Learned: RED BERRY is dangerous');
       }
       this.lastDecision = { urgency: 'hunger', detail: 'ate red berries — sick' };
       return this.lastDecision;

@@ -140,7 +140,7 @@ async function boot(): Promise<void> {
     }
 
     if (sim.man.moving) {
-      sim.man.advanceMove(simMs / TILE_WALK_MS);
+      sim.man.advanceMove((simMs / TILE_WALK_MS) * sim.man.walkSpeedFactor);
       if (sim.man.moving) {
         ui.updateStats(sim.man.stats, sim.brain.lastDecision.detail, clock(), true);
         return;
@@ -334,7 +334,9 @@ function updateManSprite(gfx: Graphics, man: Man): void {
   gfx.zIndex = Math.floor(p.x + p.y);
   gfx.alpha = man.alive ? 1 : 0.4;
   gfx.rotation = man.action === 'sleep' ? 0.45 : 0;
-  if (man.action === 'drink') gfx.tint = 0x88ccff;
+  if (!man.alive) gfx.tint = 0xffffff;
+  else if (man.isSick) gfx.tint = 0x3dcc6a; // green while sick
+  else if (man.action === 'drink') gfx.tint = 0x88ccff;
   else if (man.action === 'eat') gfx.tint = 0xb8e986;
   else gfx.tint = 0xffffff;
 }

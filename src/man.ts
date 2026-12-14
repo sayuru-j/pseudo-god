@@ -24,6 +24,11 @@ export const RATES = {
   poisonEnergyDrain: 35,
   poisonThirstHit: 25,
   sleepUntil: 95,
+  /** Food sickness lasts this many in-game hours. */
+  sickDurationHours: 6,
+  /** Walk speed multiplier while sick. */
+  sickWalkFactor: 0.45,
+  maxIntelligence: 5,
 } as const;
 
 export type DeathCause = 'thirst' | 'hunger';
@@ -38,6 +43,8 @@ export class Man {
   action: ManAction = 'idle';
   alive = true;
   deathCause: DeathCause | null = null;
+  /** Remaining in-game hours of food sickness. */
+  sickRemainingHours = 0;
   /** Continuous lerp between tiles (0..1). */
   moveT = 1;
   fromX: number;
@@ -67,12 +74,25 @@ export class Man {
     return this.moveT < 1;
   }
 
+  get isSick(): boolean {
+    return this.sickRemainingHours > 0;
+  }
+
+  /** 1 = normal, lower while sick. */
+  get walkSpeedFactor(): number {
+    return this.isSick ? RATES.sickWalkFactor : 1;
+  }
+
   /**
    * Advance needs by elapsed in-game hours.
    * Energy drains while awake; refills while sleeping.
    */
   advanceNeeds(gameHours: number, sleeping: boolean): void {
     if (!this.alive || gameHours <= 0) return;
+
+    if (this.sickRemainingHours > 0) {
+      this.sickRemainingHours = Math.max(0, this.sickRemainingHours - gameHours);
+    }
 
     this.thirst = Math.min(100, this.thirst + RATES.thirstPerHour * gameHours);
     this.hunger = Math.min(100, this.hunger + RATES.hungerPerHour * gameHours);
@@ -130,12 +150,24 @@ export class Man {
     this.action = 'eat';
   }
 
-  /** Eat poisonous berries — drains energy and raises thirst. */
-  eatPoisonBerry(): void {
+  /**
+   * Eat poisonous berries — drains energy/thirst, starts sickness.
+   * Raises intelligence by 1 (capped at maxIntelligence).
+   * @returns true if intelligence increased.
+   */
+  eatPoisonBerry(): boolean {
     this.energy = Math.max(0, this.energy - RATES.poisonEnergyDrain);
     this.thirst = Math.min(100, this.thirst + RATES.poisonThirstHit);
+    this.sickRemainingHours = RATES.sickDurationHours;
     this.action = 'eat';
+
+    let raised = false;
+    if (this.intelligence < RATES.maxIntelligence) {
+      this.intelligence += 1;
+      raised = true;
+    }
     this.checkDeath();
+    return raised;
   }
 
   startSleep(): void {
