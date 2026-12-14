@@ -4,13 +4,23 @@ import { Palette } from '../palette'
 import type { EnvContext } from './context'
 
 /**
- * Port of folio DayCycles.js / Cycles.js. Progress comes from the sim clock
- * (or a View-panel override). Folio hexes are used exactly.
+ * Day-cycle lighting keyed off the sim clock (or a View-panel lock).
+ * Preset colour values are fixed — do not retune them here.
  *
- * Progress 0 is noon (full day): `progress = ((hours - 12) / 24) mod 1`.
+ * Progress 0 is noon (full day):
+ *   progress = ((hours - 12) / 24 + 1) % 1
+ * Check: 12:00→0 day, 18:00→0.25 dusk, ~05:10→~0.71 (toward dawn), ~07:40→~0.82 (toward day).
  */
 
 export type DayPresetName = 'day' | 'dusk' | 'night' | 'dawn'
+
+/** Clock hours for View-panel presets (lighting lock targets). */
+export const PRESET_HOURS: Record<DayPresetName, number> = {
+  day: 12,
+  dusk: 18,
+  night: 0,
+  dawn: 5,
+}
 
 interface DayPreset {
   lightColor: THREE.Color
@@ -45,7 +55,7 @@ function preset(
   }
 }
 
-/** Folio DayCycles.js presets (exact). */
+/** Named lighting presets (exact hex / ratios). */
 export const PRESETS: Record<DayPresetName, DayPreset> = {
   day: preset(Palette.sun, 1.2, Palette.shadow, Palette.fog, Palette.fogB, 0.315, 1.25, 0),
   dusk: preset(Palette.duskLight, 1.2, Palette.duskShadow, Palette.duskFogA, Palette.duskFogB, 0, 1.25, 0.45),
@@ -58,7 +68,7 @@ interface Keyframe {
   preset: DayPreset
 }
 
-/** Folio keyframe stops. */
+/** Cycle keyframe stops (progress domain). */
 const KEYFRAMES: Keyframe[] = [
   { stop: 0.0, preset: PRESETS.day },
   { stop: 0.15, preset: PRESETS.day },
@@ -70,7 +80,7 @@ const KEYFRAMES: Keyframe[] = [
   { stop: 1.0, preset: PRESETS.day },
 ]
 
-/** Folio Ligthing.js swing amplitudes around base spherical. */
+/** Sun spherical swing amplitudes around the base direction. */
 export const THETA_AMPLITUDE = 1.25
 export const PHI_AMPLITUDE = 0.62
 
@@ -85,10 +95,10 @@ function smoothstep(value: number, min: number, max: number): number {
   return t * t * (3 - 2 * t)
 }
 
-/** gameHours (absolute) -> cycle progress, 0..1 (0 = noon). */
+/** Absolute game hours → cycle progress in [0,1), with 0 = noon. */
 export function gameHoursToProgress(gameHours: number): number {
-  const p = ((gameHours - NOON_HOURS) / 24) % 1
-  return p < 0 ? p + 1 : p
+  const hours = ((gameHours % 24) + 24) % 24
+  return (((hours - NOON_HOURS) / 24) + 1) % 1
 }
 
 export class DayCycles {
@@ -146,11 +156,15 @@ export class DayCycles {
     this.progress = gameHoursToProgress(hours)
   }
 
-  /** Snap to a named preset's first keyframe stop. */
+  /**
+   * Lock lighting to a named clock preset (Day 12:00, Dusk 18:00,
+   * Night 00:00, Dawn 05:00). Sim clock can keep running.
+   */
   setPreset(name: DayPresetName): void {
-    const stop = KEYFRAMES.find((k) => k.preset === PRESETS[name])?.stop ?? 0
-    this.manualProgress = stop
-    this.progress = stop
+    const progress = gameHoursToProgress(PRESET_HOURS[name])
+    this.manualProgress = progress
+    this.progress = progress
+    this.frozen = true
   }
 
   setManualProgress(value: number | null): void {
@@ -211,7 +225,7 @@ export class DayCycles {
       this.fogFarRatio -= 0.25 * storm
     }
 
-    // Folio: progressOffset 9/16 on the day cycle angle for sun swing.
+    // Progress offset 9/16 on the day-cycle angle for sun swing.
     const angle = (p + 9 / 16) * Math.PI * 2
     this.sunThetaOffset = Math.sin(-angle) * THETA_AMPLITUDE
     this.sunPhiOffset = (1 - Math.cos(angle)) * 0.5 * PHI_AMPLITUDE

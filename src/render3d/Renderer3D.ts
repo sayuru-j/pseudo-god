@@ -400,18 +400,27 @@ export class Renderer3D {
   }): void {
     const cycles = this.env.dayCycles;
     if (cycles) {
-      if (s.freezeTime !== undefined) cycles.setFrozen(s.freezeTime);
       if (s.timeMode === 'auto') {
         cycles.setManualProgress(null);
+        cycles.setFrozen(false);
       } else if (s.timeMode === 'manual' && s.dayProgress !== undefined) {
         cycles.setManualProgress(s.dayProgress);
+        cycles.setFrozen(true);
       } else if (
         s.timeMode === 'day' ||
         s.timeMode === 'dusk' ||
         s.timeMode === 'night' ||
         s.timeMode === 'dawn'
       ) {
+        // Clock-mapped presets: Day 12:00, Dusk 18:00, Night 00:00, Dawn 05:00.
         cycles.setPreset(s.timeMode);
+      } else if (s.freezeTime !== undefined) {
+        cycles.setFrozen(s.freezeTime);
+        if (!s.freezeTime) cycles.setManualProgress(null);
+      }
+      if (s.freezeTime === true && s.timeMode === undefined && s.dayProgress !== undefined) {
+        cycles.setManualProgress(s.dayProgress);
+        cycles.setFrozen(true);
       }
       if (s.weather && s.weather !== 'auto') {
         const storm =

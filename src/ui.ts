@@ -211,18 +211,18 @@ export class Ui {
                 <div class="view-grid">
                   <label>Time
                     <select data-view-time>
-                      <option value="auto">Auto</option>
-                      <option value="day">Day</option>
-                      <option value="dusk">Dusk</option>
-                      <option value="night">Night</option>
-                      <option value="dawn">Dawn</option>
+                      <option value="auto">Auto (sim clock)</option>
+                      <option value="day">Day (12:00)</option>
+                      <option value="dusk">Dusk (18:00)</option>
+                      <option value="night">Night (00:00)</option>
+                      <option value="dawn">Dawn (05:00)</option>
                       <option value="manual">Manual</option>
                     </select>
                   </label>
-                  <label>Progress
-                    <input type="range" data-view-progress min="0" max="1" step="0.01" value="0" />
+                  <label class="view-check"><input type="checkbox" data-view-freeze /> Lock time of day</label>
+                  <label>Locked time
+                    <input type="range" data-view-progress min="0" max="1" step="0.01" value="0" title="Cycle progress while locked (0 = noon)" />
                   </label>
-                  <label class="view-check"><input type="checkbox" data-view-freeze /> Freeze time</label>
                   <label>Weather
                     <select data-view-weather>
                       <option value="auto">Auto</option>
@@ -458,11 +458,34 @@ export class Ui {
     const wind = panel.querySelector<HTMLInputElement>('[data-view-wind]');
     const reset = panel.querySelector<HTMLButtonElement>('[data-view-reset]');
 
-    time?.addEventListener('change', () => emit({ timeMode: time.value }));
+    time?.addEventListener('change', () => {
+      const mode = time.value;
+      if (mode === 'auto') {
+        emit({ timeMode: 'auto', freezeTime: false });
+        return;
+      }
+      // Named presets + manual lock lighting; sim clock keeps running.
+      emit({ timeMode: mode, freezeTime: true });
+    });
     progress?.addEventListener('input', () =>
-      emit({ timeMode: 'manual', dayProgress: Number(progress.value) }),
+      emit({
+        timeMode: 'manual',
+        dayProgress: Number(progress.value),
+        freezeTime: true,
+      }),
     );
-    freeze?.addEventListener('change', () => emit({ freezeTime: freeze.checked }));
+    freeze?.addEventListener('change', () => {
+      if (freeze.checked) {
+        emit({
+          freezeTime: true,
+          timeMode: time?.value === 'auto' ? 'manual' : (time?.value ?? 'manual'),
+          dayProgress: Number(progress?.value ?? 0),
+        });
+      } else {
+        if (time) time.value = 'auto';
+        emit({ freezeTime: false, timeMode: 'auto' });
+      }
+    });
     weather?.addEventListener('change', () => emit({ weather: weather.value }));
     zoom?.addEventListener('input', () => emit({ baseRatio: Number(zoom.value) }));
     overview?.addEventListener('change', () => emit({ overview: overview.checked }));
