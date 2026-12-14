@@ -8,8 +8,8 @@ import { Man } from './man';
 import { Weather } from './weather';
 import { World, type TileType } from './world';
 
-/** Start mid-morning — full day lighting (progress ≈ 0.83). */
-export const START_GAME_HOURS = 8;
+/** Start mid-morning — full day lighting (progress 0.917 → past dawn→day at 0.9). */
+export const START_GAME_HOURS = 10;
 
 export interface SimCore {
   world: World;
