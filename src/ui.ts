@@ -249,6 +249,8 @@ export class Ui {
                     <input type="range" data-view-wind min="0.05" max="1" step="0.01" value="0.5" />
                   </label>
                   <label class="view-check"><input type="checkbox" data-view-wind-lines checked /> Wind lines</label>
+                  <label class="view-check"><input type="checkbox" data-view-man-outline checked /> Show man when hidden</label>
+                  <label class="view-check"><input type="checkbox" data-view-fade-trees /> Fade trees near man</label>
                   <button type="button" data-view-reset>Reset to default</button>
                 </div>
               </details>`
@@ -458,6 +460,8 @@ export class Ui {
     const shadows = panel.querySelector<HTMLInputElement>('[data-view-shadows]');
     const wind = panel.querySelector<HTMLInputElement>('[data-view-wind]');
     const windLines = panel.querySelector<HTMLInputElement>('[data-view-wind-lines]');
+    const manOutline = panel.querySelector<HTMLInputElement>('[data-view-man-outline]');
+    const fadeTrees = panel.querySelector<HTMLInputElement>('[data-view-fade-trees]');
     const reset = panel.querySelector<HTMLButtonElement>('[data-view-reset]');
 
     time?.addEventListener('change', () => {
@@ -500,6 +504,12 @@ export class Ui {
     windLines?.addEventListener('change', () =>
       emit({ windLinesEnabled: windLines.checked }),
     );
+    manOutline?.addEventListener('change', () =>
+      emit({ showManWhenHidden: manOutline.checked }),
+    );
+    fadeTrees?.addEventListener('change', () =>
+      emit({ fadeTreesNearMan: fadeTrees.checked }),
+    );
     reset?.addEventListener('click', () => callbacks.onViewSettingsReset?.());
   }
 
@@ -532,6 +542,8 @@ export class Ui {
     setCheck('[data-view-shadows]', s.shadowsEnabled);
     setRange('[data-view-wind]', s.windStrength);
     setCheck('[data-view-wind-lines]', s.windLinesEnabled ?? true);
+    setCheck('[data-view-man-outline]', s.showManWhenHidden ?? true);
+    setCheck('[data-view-fade-trees]', s.fadeTreesNearMan ?? false);
   }
 
   /** Show which client is running (`2D` Pixi / `3D` three.js). */

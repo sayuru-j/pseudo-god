@@ -194,6 +194,8 @@ export class Grass {
       hasDropShadows: false,
       hasCoreShadows: true,
       shadowNode: tipnessShadowMix,
+      // Thin blades must not occlude the man X-ray outline (or own feet).
+      depthWrite: false,
     })
 
     this.material.positionNode = Fn(() => {

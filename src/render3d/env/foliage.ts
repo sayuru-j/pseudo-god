@@ -26,11 +26,11 @@ type ColorNode = THREE.Node<'color'>
 const GEOMETRY_SEED = 0xf011a6e
 
 /**
- * Foliage see-through radius around the man, in world tiles.
- * Mapped to screen UV via / viewHeight (folio: 3 / 15 over camera radius).
+ * Near-man fade: dither foliage within ~2 m of the camera→man line
+ * (screen UV scaled by view height). Floor opacity ~35%.
  */
-const SEE_THROUGH_MIN_TILES = 3
-const SEE_THROUGH_MAX_TILES = 12
+const FADE_NEAR_METRES = 0.45
+const FADE_FAR_METRES = 2.0
 
 interface FoliageMaterial {
   threshold: THREE.UniformNode<'float'>
@@ -50,8 +50,9 @@ export class Foliage {
   readonly ctx: EnvContext
   readonly colorANode: ColorNode
   readonly colorBNode: ColorNode
-  readonly seeThrough: boolean
+  /** When > 0, dither-fade clusters near the camera→man line (View toggle). */
   seeThroughMultiplier = 1
+  private readonly seeThroughStrength = uniform(0)
 
   geometry!: THREE.BufferGeometry
   material!: FoliageMaterial
@@ -68,14 +69,13 @@ export class Foliage {
     references: THREE.Object3D[],
     colorANode: ColorNode,
     colorBNode: ColorNode,
-    seeThrough = false,
+    _seeThrough = false,
     seed = 1,
   ) {
     this.ctx = ctx
     this.references = references
     this.colorANode = colorANode
     this.colorBNode = colorBNode
-    this.seeThrough = seeThrough
     this.seed = seed
 
     this.setGeometry()
@@ -84,6 +84,11 @@ export class Foliage {
 
     this.ctx.ticker.events.on('tick', this.onTick, 10)
     this.update()
+  }
+
+  /** Enable / disable near-man foliage fade (0 = off, 1 = full). */
+  setNearManFade(on: boolean): void {
+    this.seeThroughStrength.value = on ? 1 : 0
   }
 
   private setGeometry(): void {
@@ -158,27 +163,18 @@ export class Foliage {
       return texture(ctx.foliageTexture, rotatedUv).r
     })
 
+    // Always compile the near-man fade path; strength 0 keeps full opacity.
+    // Within ~2 m of the camera→man line, opacity eases down to 35%.
     const alphaNode = Fn(() => {
-      const alpha = float(1).toVar()
-
-      // See through around the man
-      if (this.seeThrough) {
-        // Distance to man fade
-        const toMan = screenUV.sub(seeThroughPosition).toVar()
-        toMan.mulAssign(vec2(screenSize.x.div(screenSize.y), 1))
-        const distanceToMan = toMan.length()
-        const distanceFade = smoothstep(seeThroughEdgeMin, seeThroughEdgeMax, distanceToMan)
-
-        // Foliage texture
-        const foliageSDF = foliageAlpha()
-
-        // Alpha
-        alpha.assign(foliageSDF.mul(distanceFade.mul(threshold.oneMinus()).add(threshold)))
-      } else {
-        alpha.assign(foliageAlpha())
-      }
-
-      alpha.subAssign(threshold)
+      const foliageSDF = foliageAlpha()
+      const toMan = screenUV.sub(seeThroughPosition).toVar()
+      toMan.mulAssign(vec2(screenSize.x.div(screenSize.y), 1))
+      const distanceFade = smoothstep(seeThroughEdgeMin, seeThroughEdgeMax, toMan.length())
+      const cover = float(1).sub(distanceFade).mul(this.seeThroughStrength)
+      const opacityMul = mix(float(1), float(0.35), cover)
+      const alpha = foliageSDF.mul(opacityMul).toVar()
+      // Scale the cut so faded leaves still pass alphaTest at 35%.
+      alpha.subAssign(threshold.mul(float(1).sub(cover.mul(0.65))))
       return alpha
     })()
 
@@ -286,8 +282,8 @@ export class Foliage {
 
     const height = Math.max(1e-3, this.viewHeightWorld())
     const mult = this.seeThroughMultiplier
-    this.material.seeThroughEdgeMin.value = (SEE_THROUGH_MIN_TILES / height) * mult
-    this.material.seeThroughEdgeMax.value = (SEE_THROUGH_MAX_TILES / height) * mult
+    this.material.seeThroughEdgeMin.value = (FADE_NEAR_METRES / height) * mult
+    this.material.seeThroughEdgeMax.value = (FADE_FAR_METRES / height) * mult
   }
 
   dispose(): void {

@@ -21,6 +21,10 @@ export interface ViewSettings {
   windStrength: number
   windLinesEnabled: boolean
   shadowsEnabled: boolean
+  /** Soft rim outline where the man is behind props / trees. */
+  showManWhenHidden: boolean
+  /** Dither-fade foliage near the camera→man line (canopy). */
+  fadeTreesNearMan: boolean
 }
 
 export const DEFAULT_VIEW_SETTINGS: ViewSettings = {
@@ -38,6 +42,8 @@ export const DEFAULT_VIEW_SETTINGS: ViewSettings = {
   windStrength: 0.5,
   windLinesEnabled: true,
   shadowsEnabled: true,
+  showManWhenHidden: true,
+  fadeTreesNearMan: false,
 }
 
 export function loadViewSettings(): ViewSettings {

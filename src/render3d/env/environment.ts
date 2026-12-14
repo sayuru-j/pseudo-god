@@ -282,6 +282,15 @@ export class Environment {
     this.dofPass?.setStrength(this.dofStrength)
   }
 
+  /** View toggle: dither-fade tree/bush foliage near the camera→man line. */
+  setFoliageNearManFade(on: boolean): void {
+    this.bushes?.foliage.setNearManFade(on)
+    this.oakTrees?.leaves.setNearManFade(on)
+    this.birchTrees?.leaves.setNearManFade(on)
+    this.cherryTrees?.leaves.setNearManFade(on)
+    this.burningTrees?.leaves.setNearManFade(on)
+  }
+
   setWorld(world: World, seed: number): void {
     this.world = world
     this.seed = seed
