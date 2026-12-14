@@ -26,18 +26,19 @@ import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 
 /**
- * Dense knee-high grass carpet. Positions are baked once; each frame only the
- * wrap window (`sizeUniform`) and `center` move. Blade colour comes from the
- * terrain underneath (darker base → lighter tip). Wind sway is always on.
+ * Ankle-to-shin grass carpet. Positions are baked once; each frame only the
+ * wrap window (`sizeUniform`) and `center` move. Blade colour varies with
+ * low-frequency noise (yellow-green → warm yellow). Wind sway is always on.
  */
 const SUBDIVISIONS: Record<EnvQuality, number> = { low: 240, high: 320 }
-const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 3, high: 4 }
+/** ~60% of the previous blade count so the man's feet stay visible. */
+const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 2, high: 2 }
 /** Bake extent — covers zoom-out / overview. */
 const MAX_CARPET_RADIUS = 95
 const MIN_CARPET_RADIUS = 20
-/** Thin blades, ~0.25–0.4 tiles tall (knee-high next to a ~1.75 m man). */
-const BLADE_WIDTH = 0.055
-const BLADE_HEIGHT = 0.32
+/** Thin blades, 0.15–0.3 m (ankle–shin on a ~1.75 m man). */
+const BLADE_WIDTH = 0.05
+const BLADE_HEIGHT = 0.22
 const BLADE_SEED_SALT = 0x6a55e5
 
 export class Grass {
@@ -51,7 +52,8 @@ export class Grass {
   readonly sizeUniform = uniform(1)
   readonly bladeWidth = uniform(BLADE_WIDTH)
   readonly bladeHeight = uniform(BLADE_HEIGHT)
-  readonly bladeHeightRandomness = uniform(0.55)
+  /** Keeps final height roughly in the 0.15–0.3 m band with noise. */
+  readonly bladeHeightRandomness = uniform(0.35)
 
   readonly manPosition = uniform(new THREE.Vector3(0, -1000, 0))
   readonly manVelocity = uniform(new THREE.Vector3())
@@ -166,7 +168,7 @@ export class Grass {
 
     const terrainData = terrain.terrainNode(bladePosition)
     const terrainDataGrass = terrainData.g
-    const groundColor = terrain.groundColorNode(bladePosition)
+    const grassField = terrain.grassPaletteNode(bladePosition)
     const biome = texture(terrain.biomeTexture, bladePosition.div(terrain.worldSizeUniform))
 
     // Hide: low grass density, underwater, sand/rock biome, bare dirt weight.
@@ -178,12 +180,8 @@ export class Grass {
 
     const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
 
-    // Colour from terrain: darker at the base, lighter toward the tip.
-    const bladeColor = mix(
-      groundColor.mul(0.72),
-      mix(groundColor, groundColor.mul(1.18), 0.55),
-      tipness,
-    )
+    // Yellow-green → warm yellow field colour; slightly darker base, lighter tip.
+    const bladeColor = mix(grassField.mul(0.88), grassField.mul(1.08), tipness)
 
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode: bladeColor,
@@ -214,13 +212,13 @@ export class Grass {
       position3.y.assign(elevation.add(0.004))
 
       const heightRand = attribute('heightRandomness', 'float')
-      const heightVariation = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r.add(0.5)
-      // Height scales fully with grass density (bare → no blade).
+      // Mild low-freq scale so blades stay in ~0.15–0.3 m (not hip-deep).
+      const heightNoise = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r
+      const heightVariation = mix(float(0.92), float(1.32), heightNoise)
       const height = this.bladeHeight
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
         .mul(heightVariation)
         .mul(terrainDataGrass)
-        .mul(mix(0.78, 1.15, heightRand))
 
       const shapeIndex = vertexLoopIndex.mod(3).mul(2).toInt()
       const localX = shapeAt(shapeIndex)

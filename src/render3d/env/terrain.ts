@@ -363,7 +363,6 @@ export class IslandTerrain {
 
     const dirt = uniform(color(DIRT_HEX))
     const dirtWarm = uniform(color(Palette.groundWarm))
-    const dirtShade = uniform(color('#e09040'))
     const sand = uniform(color(SAND_HEX))
     const sandWet = uniform(color(Palette.sandWet))
     const rock = uniform(color(ROCK_HEX))
@@ -376,7 +375,6 @@ export class IslandTerrain {
       const noiseLarge = texture(perlin, position.mul(0.028)).r
       const noiseFine = texture(perlin, position.mul(0.09).add(vec2(0.41, 0.17))).r
       const dirtNoise = smoothstep(0.25, 0.75, noiseLarge.mul(0.7).add(noiseFine.mul(0.3)))
-      const underGrass = smoothstep(0.35, 0.85, data.g).mul(0.18)
 
       // Soft edges on biome blend (no hard blobs).
       const grassW = smoothstep(0.08, 0.78, weights.x)
@@ -384,13 +382,14 @@ export class IslandTerrain {
       const rockW = smoothstep(0.08, 0.78, weights.z)
       const dirtW = smoothstep(0.08, 0.78, weights.w)
       const sum = grassW.add(sandW).add(rockW).add(dirtW)
+      // Grass gaps use the blade family (#b8b62e…), not dark dirt.
       const grass = this.grassPaletteNode(position)
       const wet = smoothstep(0.15, 0.55, data.b)
       const sandCol = mix(sand, sandWet, wet)
       const dirtCol = mix(
-        mix(dirt, dirtWarm, dirtNoise.mul(0.55).add(smoothstep(0.35, 0.75, data.r).mul(0.35))),
-        dirtShade,
-        underGrass,
+        dirt,
+        dirtWarm,
+        dirtNoise.mul(0.55).add(smoothstep(0.35, 0.75, data.r).mul(0.35)),
       )
       const rockCol = mix(rock, rockShaded, smoothstep(0.4, 0.85, data.r))
       const rockSlab = this.ctx.floor
@@ -402,7 +401,9 @@ export class IslandTerrain {
         .add(rockSlab.mul(rockW))
         .add(dirtCol.mul(dirtW))
         .div(sum.max(0.0001))
-      return mix(grass, blended, step(0.02, sum))
+      // Prefer grass colour wherever meadow weight or density is present.
+      const meadow = grassW.max(smoothstep(0.2, 0.65, data.g))
+      return mix(mix(grass, blended, step(0.02, sum)), grass, meadow.mul(0.85))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
   }
 
