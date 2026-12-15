@@ -24,6 +24,11 @@ export interface WorldSave {
   godSprings?: string[];
 }
 
+interface ResourceRoute {
+  target: GridPos;
+  step: GridPos | null;
+}
+
 export type TileType =
   | 'grass'
   | 'sand'
@@ -772,37 +777,32 @@ export class World {
     return null;
   }
 
-  /**
-   * Nearest walkable bank beside known water of allowed kinds.
-   */
-  nearestWaterApproach(
-    from: GridPos,
-    allow: ReadonlySet<TileType>,
-  ): GridPos | null {
-    let best: GridPos | null = null;
-    let bestDist = Infinity;
-    for (let y = 0; y < this.size; y++) {
-      for (let x = 0; x < this.size; x++) {
-        const k = this.known[y]![x];
-        if (!k || !allow.has(k)) continue;
-        for (const d of [
-          { x: 1, y: 0 },
-          { x: -1, y: 0 },
-          { x: 0, y: 1 },
-          { x: 0, y: -1 },
-        ]) {
-          const ax = x + d.x;
-          const ay = y + d.y;
-          if (!this.isWalkable(ax, ay)) continue;
-          const dist = Math.abs(from.x - ax) + Math.abs(from.y - ay);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = { x: ax, y: ay };
-          }
-        }
+  /** Shortest walk to any bank beside a known water tile of an allowed kind. */
+  findWaterRoute(from: GridPos, allow: ReadonlySet<TileType>): ResourceRoute | null {
+    if (!this.known.some((row) => row.some((tile) => tile !== null && allow.has(tile)))) {
+      return null;
+    }
+    return this.findReachableRoute(from, (tile) => this.adjacentKnownWater(tile, allow) !== null);
+  }
+
+  /** Find the closest matching tile by walking distance and return its first step. */
+  findReachableRoute(from: GridPos, matches: (tile: GridPos) => boolean): ResourceRoute | null {
+    if (!this.inBounds(from.x, from.y)) return null;
+    const visited = new Uint8Array(this.size * this.size);
+    visited[from.y * this.size + from.x] = 1;
+    const queue: ResourceRoute[] = [{ target: from, step: null }];
+
+    for (let i = 0; i < queue.length; i++) {
+      const route = queue[i]!;
+      if (matches(route.target)) return route;
+      for (const next of this.walkableNeighbours(route.target)) {
+        const key = next.y * this.size + next.x;
+        if (visited[key]) continue;
+        visited[key] = 1;
+        queue.push({ target: next, step: route.step ?? next });
       }
     }
-    return best;
+    return null;
   }
 
   /** True if any freshwater is known. */

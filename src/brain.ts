@@ -437,11 +437,13 @@ export class Brain {
     }
 
     // ——— c) Needs 30–60%: proactively visit known sources ———
-    if (man.satProactive(man.thirstSat) && this.hasKnownWater(man, world)) {
-      return this.seekDrink(man, world, 'proactive drink');
+    if (man.satProactive(man.thirstSat)) {
+      const drink = this.seekDrink(man, world, 'proactive drink');
+      if (drink) return drink;
     }
-    if (man.satProactive(man.hungerSat) && this.hasKnownFood(man, world)) {
-      return this.seekFood(man, world, 'proactive eat');
+    if (man.satProactive(man.hungerSat)) {
+      const food = this.seekFood(man, world, 'proactive eat');
+      if (food) return food;
     }
     if (
       man.satProactive(man.energySat) &&
@@ -545,21 +547,6 @@ export class Brain {
 
   private drinkAllow(man: Man): ReadonlySet<TileType> {
     return man.knowsSeaIsSalty ? FRESH : ANY_WATER;
-  }
-
-  private hasKnownWater(man: Man, world: World): boolean {
-    return world.nearestWaterApproach(man.pos, this.drinkAllow(man)) !== null;
-  }
-
-  private hasKnownFood(man: Man, world: World): boolean {
-    if (
-      man.hasItem('berry') ||
-      man.hasItem('crushed berry') ||
-      man.hasItem('cooked berry')
-    ) {
-      return true;
-    }
-    return world.knowsEdibleFood(this.avoidedFood);
   }
 
   /**
@@ -1142,23 +1129,21 @@ export class Brain {
   }
 
   private surviveDrink(man: Man, world: World): BrainDecision {
-    if (this.hasKnownWater(man, world)) {
-      return this.seekDrink(man, world, 'survive drink');
-    }
+    const drink = this.seekDrink(man, world, 'survive drink');
+    if (drink) return drink;
     if (!this.loggedSearchThirst) {
       this.loggedSearchThirst = true;
-      this.pendingLogs.push('thirsty. No water known. Searching...');
+      this.pendingLogs.push('thirsty. No reachable water known. Searching...');
     }
     return this.exploreNatural(man, world, true, 'searching for water');
   }
 
   private surviveFood(man: Man, world: World): BrainDecision {
-    if (this.hasKnownFood(man, world)) {
-      return this.seekFood(man, world, 'survive eat');
-    }
+    const food = this.seekFood(man, world, 'survive eat');
+    if (food) return food;
     if (!this.loggedSearchHunger) {
       this.loggedSearchHunger = true;
-      this.pendingLogs.push('hungry. No food known. Searching...');
+      this.pendingLogs.push('hungry. No reachable food known. Searching...');
     }
     return this.exploreNatural(man, world, true, 'searching for food');
   }
@@ -1167,35 +1152,19 @@ export class Brain {
     man: Man,
     world: World,
     mode: string,
-  ): BrainDecision {
+  ): BrainDecision | null {
     const allow = this.drinkAllow(man);
-
     const beside = world.adjacentKnownWater(man.pos, allow);
-    if (beside) {
-      return this.drinkTile(man, beside);
-    }
+    if (beside) return this.drinkTile(man, beside);
 
-    const stand = world.nearestWaterApproach(man.pos, allow);
-    if (!stand) {
-      return this.exploreNatural(man, world, true, 'seeking water');
-    }
-
-    if (stand.x === man.x && stand.y === man.y) {
-      const again = world.adjacentKnownWater(man.pos, allow);
-      if (again) return this.drinkTile(man, again);
-      return this.exploreNatural(man, world, true, 'blocked from water');
-    }
-
-    const step = world.stepToward(man.pos, stand);
-    if (step && this.tryBeginMove(man, step)) {
-      this.lastDecision = {
-        urgency: 'thirst',
-        detail: `${mode} → (${stand.x},${stand.y})`,
-      };
-      return this.lastDecision;
-    }
-
-    return this.exploreNatural(man, world, true, 'blocked from water');
+    const route = world.findWaterRoute(man.pos, allow);
+    if (!route?.step) return null;
+    this.tryBeginMove(man, route.step);
+    this.lastDecision = {
+      urgency: 'thirst',
+      detail: `${mode} → (${route.target.x},${route.target.y})`,
+    };
+    return this.lastDecision;
   }
 
   private drinkTile(man: Man, kind: TileType): BrainDecision {
@@ -1218,7 +1187,7 @@ export class Brain {
     man: Man,
     world: World,
     mode: string,
-  ): BrainDecision {
+  ): BrainDecision | null {
     if (
       man.hasItem('berry') ||
       man.hasItem('crushed berry') ||
@@ -1227,38 +1196,27 @@ export class Brain {
       return this.eatCarried(man);
     }
 
-    const here = world.get(man.x, man.y);
-    if (
-      isBerryTile(here) &&
-      world.known[man.y]![man.x] !== null &&
-      world.hasBerries[man.y]![man.x] &&
-      !this.avoidedFood.has(here) &&
-      !this.isBushMarkedEmpty(man.x, man.y)
-    ) {
-      return this.eatAt(man, world, man.x, man.y);
+    const route = world.knowsEdibleFood(this.avoidedFood)
+      ? world.findReachableRoute(man.pos, ({ x, y }) => this.isStockedBush(world, x, y))
+      : null;
+    if (route && !route.step) {
+      return this.eatAt(man, world, route.target.x, route.target.y);
     }
 
-    const bush = this.nearestStockedBush(man, world);
-    if (!bush) {
-      this.lastWasBushEmpty = false;
-      return this.exploreNatural(man, world, true, 'seeking food');
-    }
+    this.lastWasBushEmpty = false;
+    if (!route?.step) return null;
+    this.tryBeginMove(man, route.step);
+    this.lastDecision = {
+      urgency: 'hunger',
+      detail: `${mode} → bush (${route.target.x},${route.target.y})`,
+    };
+    return this.lastDecision;
+  }
 
-    if (bush.x === man.x && bush.y === man.y) {
-      return this.eatAt(man, world, bush.x, bush.y);
-    }
-
-    const step = world.stepToward(man.pos, bush);
-    if (step && this.tryBeginMove(man, step)) {
-      this.lastWasBushEmpty = false;
-      this.lastDecision = {
-        urgency: 'hunger',
-        detail: `${mode} → bush (${bush.x},${bush.y})`,
-      };
-      return this.lastDecision;
-    }
-
-    return this.exploreNatural(man, world, true, 'blocked from food');
+  private isStockedBush(world: World, x: number, y: number): boolean {
+    const known = world.known[y]![x];
+    return !!known && isBerryTile(known) && !this.avoidedFood.has(known) &&
+      world.hasBerries[y]![x] === true && !this.isBushMarkedEmpty(x, y);
   }
 
   private nearestStockedBush(man: Man, world: World): GridPos | null {
@@ -1266,11 +1224,7 @@ export class Brain {
     let bestDist = Infinity;
     for (let y = 0; y < world.size; y++) {
       for (let x = 0; x < world.size; x++) {
-        const known = world.known[y]![x];
-        if (!known || !isBerryTile(known)) continue;
-        if (this.avoidedFood.has(known)) continue;
-        if (!world.hasBerries[y]![x]) continue;
-        if (this.isBushMarkedEmpty(x, y)) continue;
+        if (!this.isStockedBush(world, x, y)) continue;
         const d = Math.abs(man.x - x) + Math.abs(man.y - y);
         if (d < bestDist) {
           bestDist = d;
@@ -1331,9 +1285,8 @@ export class Brain {
         return this.exploreNatural(man, world, true, 'seeking food');
       }
       this.lastWasBushEmpty = true;
-      const next = this.nearestStockedBush(man, world);
-      if (next) return this.seekFood(man, world, 'next bush');
-      return this.exploreNatural(man, world, true, 'seeking food');
+      return this.seekFood(man, world, 'next bush') ??
+        this.exploreNatural(man, world, true, 'seeking food');
     }
 
     this.lastWasBushEmpty = false;
