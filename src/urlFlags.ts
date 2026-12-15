@@ -9,6 +9,7 @@ export function shouldSkipMainMenu(): boolean {
     const p = new URLSearchParams(window.location.search);
     if (p.has('seed')) return true;
     if (p.has('time')) return true;
+    if (readStoryFlag()) return true;
     for (const key of [
       'debugCollision',
       'debugSight',
@@ -22,6 +23,18 @@ export function shouldSkipMainMenu(): boolean {
     return false;
   } catch {
     return false;
+  }
+}
+
+/** `?story=<name>` — load `/stories/<name>/` and skip the main menu. */
+export function readStoryFlag(): string | null {
+  try {
+    const v = new URLSearchParams(window.location.search).get('story');
+    if (v == null) return null;
+    const name = v.trim();
+    return name.length > 0 ? name : null;
+  } catch {
+    return null;
   }
 }
 

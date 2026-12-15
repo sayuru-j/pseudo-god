@@ -221,6 +221,13 @@ export function stampRockFootprints(
   return blocked;
 }
 
+/** Hand-authored map (Story mode). Same tile types as procedural islands. */
+export interface CustomWorldMap {
+  size: number;
+  tiles: TileType[][];
+  start: GridPos;
+}
+
 export class World {
   readonly size: number;
   readonly tiles: TileType[][];
@@ -258,13 +265,21 @@ export class World {
   /** Freshwater springs created by god pings (`"x,y"`). */
   private readonly godSprings = new Set<string>();
 
-  constructor(seed = 42) {
-    const generated = generateIsland(seed);
-    this.seed = generated.seed;
-    this.size = generated.size;
-    this.tiles = generated.tiles;
-    this.height = generated.height;
-    this.spawn = generated.spawn;
+  constructor(seed = 42, custom?: CustomWorldMap) {
+    if (custom) {
+      this.seed = seed >>> 0;
+      this.size = custom.size;
+      this.tiles = custom.tiles.map((row) => row.slice());
+      this.height = heightFromCustomTiles(this.tiles, this.seed);
+      this.spawn = { x: custom.start.x, y: custom.start.y };
+    } else {
+      const generated = generateIsland(seed);
+      this.seed = generated.seed;
+      this.size = generated.size;
+      this.tiles = generated.tiles;
+      this.height = generated.height;
+      this.spawn = generated.spawn;
+    }
     this.rng = createRng(seed ^ 0x9e3779b9);
     this.known = Array.from({ length: this.size }, () =>
       Array.from({ length: this.size }, () => null as TileType | null),
@@ -1160,6 +1175,32 @@ export class World {
   findSpawn(): GridPos {
     return this.spawn;
   }
+}
+
+/** Synthetic height for story maps (sea low, land mid, freshwater slightly lower). */
+function heightFromCustomTiles(tiles: TileType[][], seed: number): number[][] {
+  const size = tiles.length;
+  const rng = createRng(seed ^ 0xc0ffee);
+  const height: number[][] = [];
+  for (let y = 0; y < size; y++) {
+    const row: number[] = [];
+    for (let x = 0; x < size; x++) {
+      const t = tiles[y]![x]!;
+      if (t === 'sea') {
+        row.push(0.02 + rng() * 0.04);
+      } else if (t === 'freshwater') {
+        row.push(0.12 + rng() * 0.04);
+      } else if (t === 'sand') {
+        row.push(0.22 + rng() * 0.05);
+      } else if (t === 'stone') {
+        row.push(0.55 + rng() * 0.1);
+      } else {
+        row.push(0.32 + rng() * 0.12);
+      }
+    }
+    height.push(row);
+  }
+  return height;
 }
 
 function cloneGrid<T>(grid: T[][]): T[][] {

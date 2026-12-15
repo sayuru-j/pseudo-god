@@ -25,12 +25,16 @@ import {
   stepSimMinute,
   type SimCore,
 } from '../simCore';
+import { loadStory } from '../story/loadStory';
+import { StoryDirector } from '../story/storyDirector';
+import { StoryLoadError, type LoadedStory } from '../story/types';
 import { GOD_MODE, Ui } from '../ui';
 import {
   readDebugGodFlag,
   readDebugPingFlag,
   readFastFlag,
   readRecFlag,
+  readStoryFlag,
   shouldSkipMainMenu,
   speedFromKey,
 } from '../urlFlags';
@@ -152,6 +156,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   const view = new Renderer3D(canvasHost, quality);
   await view.init();
 
+  const storyFlag = readStoryFlag();
   const skipMainMenu = shouldSkipMainMenu();
   /** `menu` = title screen + orbiting backdrop; `play` = normal run. */
   let appMode: 'menu' | 'play' = skipMainMenu ? 'play' : 'menu';
@@ -175,6 +180,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let cineCancel = false;
   /** Menu backdrop: slow zoom-in / zoom-out loop phase (seconds). */
   let menuZoomT = 0;
+  /** Active Story pack (null in Adventure). */
+  let activeStory: LoadedStory | null = null;
+  let storyDirector: StoryDirector | null = null;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
@@ -184,7 +192,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   let pendingContinue: GameState | null = null;
   // Autosave prompt only when skipping the menu (URL flags / direct test entry).
-  if (skipMainMenu) {
+  // Story runs always start fresh from the pack (no continue modal).
+  if (skipMainMenu && !storyFlag) {
     const autosave = readAutosave();
     if (autosave && !readRecFlag()) {
       const choice = await offerContinue(appRoot, autosave);
@@ -557,9 +566,32 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     cinePanel.setOpen(false);
     view.setManVisible(true);
     view.setOrbit(false);
+    clearStoryParam();
     load(seed >>> 0);
     paused = false;
     view.setPanningEnabled(!recording && !strikeMode && !pingMode);
+  };
+
+  const startStory = async (name: string): Promise<void> => {
+    try {
+      const story = await loadStory(name);
+      appMode = 'play';
+      appRoot.classList.remove('app-menu');
+      mainMenu.setOpen(false);
+      pauseMenu.setOpen(false);
+      cinePanel.setOpen(false);
+      view.setManVisible(true);
+      view.setOrbit(false);
+      loadFromStory(story);
+      paused = false;
+      view.setPanningEnabled(!recording && !strikeMode && !pingMode);
+    } catch (err) {
+      const message =
+        err instanceof StoryLoadError || err instanceof Error
+          ? err.message
+          : String(err);
+      showStoryBootError(appRoot, message);
+    }
   };
 
   const openPauseMenu = (): void => {
@@ -583,12 +615,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     photo.close();
     closePauseMenu(false);
     clearSeedParam();
+    clearStoryParam();
     load(DEFAULT_SEED, { persistUrl: false });
     enterMenuBackdrop();
   };
 
   mainMenu = new MainMenu(appRoot, {
     onAdventureStart: (seed) => startAdventure(seed),
+    onStoryStart: (name) => {
+      void startStory(name);
+    },
     onOpenRecorderSettings: () => {
       cinePanel.setOpen(true);
     },
@@ -599,7 +635,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onResume: () => closePauseMenu(true),
     onRestart: () => {
       closePauseMenu(false);
-      load(sim.seed);
+      if (activeStory) loadFromStory(activeStory);
+      else load(sim.seed);
       paused = false;
     },
     onMainMenu: () => returnToMainMenu(),
@@ -637,6 +674,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   };
 
   const load = (seed: number, opts?: { persistUrl?: boolean }): void => {
+    activeStory = null;
+    storyDirector = null;
     sim = createSimCore(seed >>> 0);
     diedLogged = false;
     hourAcc = 0;
@@ -655,8 +694,59 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
+  const loadFromStory = (story: LoadedStory): void => {
+    activeStory = story;
+    storyDirector = new StoryDirector(story.timeline);
+    try {
+      sim = createSimCore(story.seed, {
+        size: story.map.size,
+        tiles: story.map.tiles,
+        start: story.map.start,
+      });
+    } catch (err) {
+      activeStory = null;
+      storyDirector = null;
+      throw err instanceof Error
+        ? err
+        : new StoryLoadError(String(err));
+    }
+    diedLogged = false;
+    hourAcc = 0;
+    setStrikeMode(false);
+    applyTimeLock();
+    const events = revealStartCore(sim);
+    storyDirector.onStart(sim);
+    view.setWorld(sim.world);
+    view.setFollow(true);
+    prevPos = null;
+    ui.setSeed(sim.seed);
+    writeStoryParam(story.name);
+    ui.clearLog();
+    ui.logMessage(
+      clockLabel(sim),
+      `Story “${story.name}” · seed ${sim.seed}`,
+    );
+    for (const ev of events) noteEvent(ui, sim, ev, video);
+    pushHud(ui, sim);
+    lastAutosaveHour = Math.floor(sim.gameHours);
+  };
+
   if (pendingContinue) {
     applyLoadedState(pendingContinue);
+  } else if (storyFlag) {
+    try {
+      const story = await loadStory(storyFlag);
+      loadFromStory(story);
+    } catch (err) {
+      const message =
+        err instanceof StoryLoadError || err instanceof Error
+          ? err.message
+          : String(err);
+      showStoryBootError(appRoot, message);
+      appMode = 'menu';
+      load(DEFAULT_SEED, { persistUrl: false });
+      enterMenuBackdrop();
+    }
   } else if (skipMainMenu) {
     load(readSeed());
   } else {
@@ -967,6 +1057,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         hourAcc -= GAME_MINUTE_HOURS;
         steps += 1;
         const result = stepSimMinute(sim);
+        storyDirector?.afterSimMinute(sim);
         if (result.tilesDirty) tilesDirty = true;
         for (const ev of result.events) {
           noteEvent(ui, sim, ev, video);
@@ -1166,6 +1257,33 @@ function clearSeedParam(): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('seed');
   history.replaceState(null, '', url.toString());
+}
+
+function writeStoryParam(name: string): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('story', name);
+  url.searchParams.delete('seed');
+  url.searchParams.delete('r');
+  history.replaceState(null, '', url.toString());
+}
+
+function clearStoryParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('story');
+  history.replaceState(null, '', url.toString());
+}
+
+function showStoryBootError(parent: HTMLElement, message: string): void {
+  document.getElementById('story-boot-error')?.remove();
+  const el = document.createElement('div');
+  el.id = 'story-boot-error';
+  el.setAttribute('role', 'alert');
+  el.style.cssText =
+    'position:fixed;inset:auto 12px 12px 12px;z-index:10000;max-width:42rem;' +
+    'margin:0 auto;padding:12px 14px;background:#2a1515;color:#f5d6d6;' +
+    'border:1px solid #a55;border-radius:6px;font:14px/1.4 system-ui,sans-serif;';
+  el.textContent = `Story failed to load: ${message}`;
+  parent.appendChild(el);
 }
 
 function rollSeed(): number {

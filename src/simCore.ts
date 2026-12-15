@@ -15,7 +15,7 @@ import {
 import { Man } from './man';
 import { readDebugGodFlag, readDebugPingFlag } from './urlFlags';
 import { Weather } from './weather';
-import { World, type TileType } from './world';
+import { World, type CustomWorldMap, type TileType } from './world';
 
 /** Start mid-morning — full day lighting (progress 0.917 → past dawn→day at 0.9). */
 export const START_GAME_HOURS = 10;
@@ -44,8 +44,13 @@ export interface SimStepEvent {
   label?: string;
 }
 
-export function createSimCore(seed: number): SimCore {
-  const world = new World(seed >>> 0);
+export function createSimCore(seed: number, customMap?: CustomWorldMap): SimCore {
+  const world = new World(seed >>> 0, customMap);
+  if (customMap && !world.isWalkable(world.spawn.x, world.spawn.y)) {
+    throw new Error(
+      `Start tile (${world.spawn.x},${world.spawn.y}) is not walkable after map setup`,
+    );
+  }
   const man = new Man(world.findSpawn());
   const brain = new Brain(world.seed);
   const weather = new Weather(world.seed);

@@ -2,6 +2,8 @@
 
 export interface MainMenuCallbacks {
   onAdventureStart: (seed: number) => void;
+  /** Start a Story pack by name (e.g. `"example"`). */
+  onStoryStart: (name: string) => void;
   onOpenRecorderSettings: () => void;
   rollSeed: () => number;
 }
@@ -16,7 +18,7 @@ const ADVENTURE_DEFAULT_SEED = 69;
 
 /**
  * Title screen over the 3D backdrop. Adventure opens a seed sub-panel;
- * Story is disabled; Recorder settings opens the cine panel.
+ * Story loads the example pack; Recorder settings opens the cine panel.
  */
 export class MainMenu {
   readonly root: HTMLElement;
@@ -48,10 +50,7 @@ export class MainMenu {
           </h1>
           <nav class="menu-nav" aria-label="Main menu">
             <button type="button" class="menu-btn" data-menu-adventure>Adventure</button>
-            <button type="button" class="menu-btn" data-menu-story disabled>
-              Story
-              <span class="menu-soon">Coming soon</span>
-            </button>
+            <button type="button" class="menu-btn" data-menu-story>Story</button>
             <button type="button" class="menu-btn" data-menu-recorder>Recorder settings</button>
           </nav>
           <div class="menu-adventure" data-adventure-panel hidden>
@@ -75,6 +74,9 @@ export class MainMenu {
 
     this.root.querySelector('[data-menu-adventure]')!.addEventListener('click', () => {
       this.showAdventurePanel(true);
+    });
+    this.root.querySelector('[data-menu-story]')!.addEventListener('click', () => {
+      this.callbacks.onStoryStart('example');
     });
     this.root.querySelector('[data-menu-recorder]')!.addEventListener('click', () => {
       this.callbacks.onOpenRecorderSettings();

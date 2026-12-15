@@ -1,0 +1,14 @@
+[
+  {
+    "tick": 20,
+    "type": "ping",
+    "tile": [
+      8,
+      8
+    ]
+  },
+  {
+    "tick": 870,
+    "type": "empty"
+  }
+]

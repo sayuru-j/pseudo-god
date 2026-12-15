@@ -6,11 +6,10 @@ const FOV = 25
 const NEAR = 0.1
 /** Covers a 4× map water sheet in the isometric frustum. */
 const FAR = 2500
-/** Closest / farthest orbit radius (wheel zoom). */
+/** Closest orbit radius (wheel zoom-in). */
 const RADIUS_MIN = 6
-const RADIUS_MAX = 100
-/** Folio default framing — kept at baseRatio 0.6. */
-const RADIUS_DEFAULT = 21
+/** Folio mid framing radius at {@link DEFAULT_BASE_RATIO}. */
+const RADIUS_MID_DEFAULT = 21
 const DEFAULT_BASE_RATIO = 0.6
 const ZOOM_SENSITIVITY = 0.05
 const FOLLOW_LERP = 8
@@ -19,19 +18,13 @@ const ZOOM_SMOOTH = 6
 const PAN_DAMP = 7
 /** Max coast speed after release (world units / sec). */
 const PAN_INERTIA_MAX = 48
-
-/** Map zoom ratio (0 far .. 1 near) so 0.6 still lands on RADIUS_DEFAULT. */
-function ratioToRadius(ratio: number): number {
-  const r = Math.min(1, Math.max(0, ratio))
-  if (r >= DEFAULT_BASE_RATIO) {
-    return THREE.MathUtils.lerp(
-      RADIUS_DEFAULT,
-      RADIUS_MIN,
-      (r - DEFAULT_BASE_RATIO) / (1 - DEFAULT_BASE_RATIO),
-    )
-  }
-  return THREE.MathUtils.lerp(RADIUS_MAX, RADIUS_DEFAULT, r / DEFAULT_BASE_RATIO)
-}
+/**
+ * Orbit radius per map tile at max zoom-out: frames the whole map with a small
+ * margin, while staying inside the usual 4× ocean sheet (edge never visible).
+ */
+const FIT_RADIUS_PER_TILE = 1.05
+/** Absolute ceiling so huge Adventure maps do not push FAR. */
+const RADIUS_MAX_CAP = 180
 
 export interface Camera3DOptions {
   qualityHigh: boolean
@@ -81,6 +74,11 @@ export class Camera3D {
   private panLastMoveAt = 0
   private readonly cornerHit = new THREE.Vector3()
   private onFollowChange: ((following: boolean) => void) | null = null
+  /** Farthest orbit radius (baseRatio 0); derived from loaded map size. */
+  private radiusMax = 100
+  /** Radius at {@link DEFAULT_BASE_RATIO}. */
+  private radiusMid = RADIUS_MID_DEFAULT
+  private worldSize = 40
 
   constructor(options: Camera3DOptions) {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, NEAR, FAR)
@@ -98,9 +96,25 @@ export class Camera3D {
     this.spherical.phi = Math.PI * (high ? 0.27 : 0.31)
   }
 
+  /**
+   * Clamp max zoom-out from the loaded map size so the island fits with a
+   * small margin and the ocean sheet edge stays off-screen. Zoom-in unchanged.
+   */
   setWorldSize(size: number): void {
-    // Fit island diagonal with margin.
-    this.overviewRadius = Math.max(RADIUS_MAX + 10, size * 0.85)
+    this.worldSize = Math.max(1, size)
+    this.radiusMax = THREE.MathUtils.clamp(
+      this.worldSize * FIT_RADIUS_PER_TILE,
+      RADIUS_MIN + 8,
+      RADIUS_MAX_CAP,
+    )
+    this.radiusMid = Math.min(RADIUS_MID_DEFAULT, this.radiusMax * 0.9)
+    this.overviewRadius = this.radiusMax * 1.02
+    this.baseRatio = this.clampRatio(this.baseRatio)
+    this.smoothedRatio = this.clampRatio(this.smoothedRatio)
+    if (!this.overview) {
+      this.spherical.radius = this.ratioToRadius(this.smoothedRatio)
+      this.applySpherical()
+    }
   }
 
   setFollow(on: boolean): void {
@@ -124,7 +138,7 @@ export class Camera3D {
   }
 
   setBaseRatio(ratio: number): void {
-    this.baseRatio = Math.min(1, Math.max(0, ratio))
+    this.baseRatio = this.clampRatio(ratio)
   }
 
   setOrbit(on: boolean): void {
@@ -159,10 +173,10 @@ export class Camera3D {
       this.orbitAngle = opts.theta
     }
     if (opts.baseRatio !== undefined) {
-      this.baseRatio = Math.min(1, Math.max(0, opts.baseRatio))
+      this.baseRatio = this.clampRatio(opts.baseRatio)
       if (opts.immediate) {
         this.smoothedRatio = this.baseRatio
-        this.spherical.radius = ratioToRadius(this.baseRatio)
+        this.spherical.radius = this.ratioToRadius(this.baseRatio)
       }
     }
     this.applySpherical()
@@ -200,11 +214,11 @@ export class Camera3D {
     this.following = state.following
     this.orbit = state.orbit
     this.orbitAngle = state.theta
-    this.baseRatio = state.baseRatio
-    this.smoothedRatio = state.smoothedRatio
+    this.baseRatio = this.clampRatio(state.baseRatio)
+    this.smoothedRatio = this.clampRatio(state.smoothedRatio)
     this.spherical.phi = state.phi
     this.spherical.theta = state.theta
-    this.spherical.radius = ratioToRadius(state.smoothedRatio)
+    this.spherical.radius = this.ratioToRadius(this.smoothedRatio)
     this.dofStrength = state.dofStrength
     this.focus.set(state.focus.x, state.focus.y, state.focus.z)
     this.focused = true
@@ -231,8 +245,8 @@ export class Camera3D {
         },
       })
     } else {
-      const targetR = ratioToRadius(this.storedRatio)
-      this.baseRatio = this.storedRatio
+      const targetR = this.ratioToRadius(this.storedRatio)
+      this.baseRatio = this.clampRatio(this.storedRatio)
       this.overviewTween = gsap.to(state, {
         r: targetR,
         dof: 1.5,
@@ -262,7 +276,7 @@ export class Camera3D {
   onWheel(deltaY: number): void {
     if (this.overview) return
     this.baseRatio -= Math.sign(deltaY) * ZOOM_SENSITIVITY
-    this.baseRatio = Math.min(1, Math.max(0, this.baseRatio))
+    this.baseRatio = this.clampRatio(this.baseRatio)
   }
 
   attachPointer(host: HTMLElement): () => void {
@@ -363,7 +377,7 @@ export class Camera3D {
     if (!this.overview) {
       const k = 1 - Math.exp(-ZOOM_SMOOTH * safeDt)
       this.smoothedRatio += (this.baseRatio - this.smoothedRatio) * k
-      this.spherical.radius = ratioToRadius(this.smoothedRatio)
+      this.spherical.radius = this.ratioToRadius(this.smoothedRatio)
     }
 
     if (this.orbit && !this.overview) {
@@ -373,6 +387,24 @@ export class Camera3D {
 
     this.applySpherical()
     this.updateOptimalArea()
+  }
+
+  private clampRatio(ratio: number): number {
+    return Math.min(1, Math.max(0, ratio))
+  }
+
+  /** Map zoom ratio (0 far .. 1 near) using the current map's radius budget. */
+  private ratioToRadius(ratio: number): number {
+    const r = this.clampRatio(ratio)
+    if (r >= DEFAULT_BASE_RATIO) {
+      return THREE.MathUtils.lerp(
+        this.radiusMid,
+        RADIUS_MIN,
+        (r - DEFAULT_BASE_RATIO) / (1 - DEFAULT_BASE_RATIO),
+      )
+    }
+    const span = DEFAULT_BASE_RATIO > 1e-6 ? DEFAULT_BASE_RATIO : 1
+    return THREE.MathUtils.lerp(this.radiusMax, this.radiusMid, r / span)
   }
 
   private applySpherical(): void {
