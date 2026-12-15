@@ -26,7 +26,14 @@ export interface PauseMenuCallbacks {
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
+  /** Editor playtest: leave the test and return to the map editor. */
+  onBackToEditor?: () => void;
 }
+
+export type PauseMenuMode = {
+  showRestart: boolean;
+  showBackToEditor: boolean;
+};
 
 const ADVENTURE_DEFAULT_SEED = 69;
 
@@ -460,10 +467,12 @@ export class MainMenu {
   }
 }
 
-/** Esc pause overlay: Resume / Restart / Main menu. */
+/** Esc exit overlay: Resume / optional Restart / Go to main menu. */
 export class PauseMenu {
   readonly root: HTMLElement;
   private readonly callbacks: PauseMenuCallbacks;
+  private readonly restartBtn: HTMLButtonElement;
+  private readonly backToEditorBtn: HTMLButtonElement;
   private open = false;
 
   constructor(parent: HTMLElement, callbacks: PauseMenuCallbacks) {
@@ -475,25 +484,42 @@ export class PauseMenu {
     this.root.setAttribute('aria-modal', 'true');
     this.root.setAttribute('aria-labelledby', 'pause-menu-title');
     this.root.innerHTML = `
-      <div class="menu-card menu-card-pause">
-        <img class="menu-frame-art" src="/ui/menu_frame.png" alt="" draggable="false" />
-        <div class="menu-card-inner">
-          <h2 id="pause-menu-title">Paused</h2>
-          <nav class="menu-nav" aria-label="Pause menu">
-            <button type="button" class="menu-btn menu-primary" data-pause-resume>Resume</button>
-            <button type="button" class="menu-btn" data-pause-restart>Restart</button>
-            <button type="button" class="menu-btn" data-pause-main>Main menu</button>
-          </nav>
-        </div>
+      <div class="menu-shell">
+        <div class="menu-vignette" aria-hidden="true"></div>
+        <nav class="menu-options menu-exit" aria-label="Exit options">
+          <p id="pause-menu-title" class="menu-options-heading">Exit</p>
+          <button type="button" class="menu-link" data-pause-resume>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Resume</span>
+          </button>
+          <button type="button" class="menu-link" data-pause-restart hidden>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Restart</span>
+          </button>
+          <button type="button" class="menu-link" data-pause-editor hidden>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Back to editor</span>
+          </button>
+          <button type="button" class="menu-link" data-pause-main>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Go to main menu</span>
+          </button>
+        </nav>
       </div>
     `;
     parent.appendChild(this.root);
 
+    this.restartBtn = this.root.querySelector('[data-pause-restart]')!;
+    this.backToEditorBtn = this.root.querySelector('[data-pause-editor]')!;
+
     this.root.querySelector('[data-pause-resume]')!.addEventListener('click', () => {
       this.callbacks.onResume();
     });
-    this.root.querySelector('[data-pause-restart]')!.addEventListener('click', () => {
+    this.restartBtn.addEventListener('click', () => {
       this.callbacks.onRestart();
+    });
+    this.backToEditorBtn.addEventListener('click', () => {
+      this.callbacks.onBackToEditor?.();
     });
     this.root.querySelector('[data-pause-main]')!.addEventListener('click', () => {
       this.callbacks.onMainMenu();
@@ -502,6 +528,11 @@ export class PauseMenu {
 
   isOpen(): boolean {
     return this.open;
+  }
+
+  configure(mode: PauseMenuMode): void {
+    this.restartBtn.hidden = !mode.showRestart;
+    this.backToEditorBtn.hidden = !mode.showBackToEditor;
   }
 
   setOpen(on: boolean): void {

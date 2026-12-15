@@ -1007,7 +1007,32 @@ body {
   pointer-events: none !important;
 }
 
-body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-stats {
+/* Esc exit panel: hide all in-game HUD chrome. */
+#app.app-exit #hud,
+#app.app-exit #minimap,
+#app.app-exit #hover-label,
+#app.app-exit #thought-bubble,
+#app.app-exit #vid-toolbar,
+#app.app-exit #vid-rec-badge,
+#app.app-exit #map-editor,
+#app.app-exit #cine-panel,
+#app.app-exit #photo-overlay,
+#app.app-exit #photo-flash,
+#app.app-exit #play-clock,
+#app.app-exit #play-stats,
+#app.app-exit #play-corner,
+#app.app-exit #play-inventory,
+#app.app-exit #play-action-bar,
+#app.app-exit #play-default-actions,
+#app.app-exit #play-sick-icon,
+#app.app-exit #play-toast,
+#app.app-exit #play-death,
+#app.app-exit #play-dist-debug {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #pause-menu:not([hidden])) > #r3d-stats {
   display: none;
 }
 
@@ -1997,16 +2022,114 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   margin-top: 0.65rem;
 }
 
-/* —— Pause menu keeps framed card —— */
+/* —— Exit / pause overlay (left rail, matches Options) —— */
 #pause-menu {
   position: absolute;
   inset: 0;
   z-index: 35;
+  display: block;
+  background: transparent;
+  pointer-events: auto;
+}
+
+#pause-menu .menu-shell {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#pause-menu .menu-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      rgb(6 10 12 / 72%) 0%,
+      rgb(6 10 12 / 42%) 28%,
+      rgb(6 10 12 / 8%) 52%,
+      transparent 70%
+    ),
+    linear-gradient(180deg, rgb(6 10 12 / 28%) 0%, transparent 22%);
+  pointer-events: none;
+}
+
+#pause-menu .menu-exit {
+  position: absolute;
+  top: clamp(8.5rem, 22vh, 11.5rem);
+  left: clamp(1.6rem, 4.5vw, 3.2rem);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  width: min(22rem, calc(100vw - 3rem));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: auto;
+}
+
+#pause-menu .menu-options-heading {
+  margin: 0 0 0.55rem;
+  padding: 0 0.4rem;
+  color: rgb(197 212 164 / 75%);
+  font-family: var(--font-menu);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 6px rgb(0 0 0 / 55%);
+}
+
+#pause-menu .menu-link {
+  appearance: none;
   display: flex;
   align-items: center;
-  justify-content: center;
-  background: rgb(8 12 16 / 48%);
-  pointer-events: auto;
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0.55rem 0.4rem;
+  border: 0;
+  background: transparent;
+  color: #f2f5f0;
+  font-family: var(--font-menu);
+  font-size: clamp(1.35rem, 2.6vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: left;
+  text-shadow: 0 2px 12px rgb(0 0 0 / 65%);
+  cursor: pointer;
+  transition: color 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
+}
+
+#pause-menu .menu-link-mark {
+  width: 0.55rem;
+  height: 0.55rem;
+  flex: 0 0 auto;
+  border: 1px solid rgb(197 212 164 / 45%);
+  transform: rotate(45deg);
+  opacity: 0.55;
+  transition: opacity 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#pause-menu .menu-link:hover:not(:disabled),
+#pause-menu .menu-link:focus-visible {
+  color: #fff;
+  transform: translateX(4px);
+  outline: none;
+}
+
+#pause-menu .menu-link:hover:not(:disabled) .menu-link-mark,
+#pause-menu .menu-link:focus-visible .menu-link-mark {
+  opacity: 1;
+  border-color: #c5d4a4;
+  box-shadow: 0 0 10px rgb(197 212 164 / 45%);
+}
+
+#pause-menu .menu-link[hidden] {
+  display: none !important;
 }
 
 #main-menu[hidden],

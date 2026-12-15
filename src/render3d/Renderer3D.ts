@@ -368,6 +368,8 @@ export class Renderer3D {
   /** Distance / duration bout for the top-right debug overlay. */
   /** Absolute game hours for empty Play (drives clock + day cycle). */
   private emptyPlayGameHours = START_GAME_HOURS;
+  /** When true (Esc exit panel), freeze Empty Play clock / needs / movement. */
+  private emptyPlayTimePaused = false;
   private emptyPlayClockEl: HTMLDivElement | null = null;
   private emptyPlayClockFaceEl: HTMLDivElement | null = null;
   private emptyPlayClockSkipEl: HTMLButtonElement | null = null;
@@ -705,6 +707,7 @@ export class Renderer3D {
       this.cam.setPanningEnabled(false);
       this.updateViewRadius();
       this.emptyPlayGameHours = START_GAME_HOURS;
+      this.emptyPlayTimePaused = false;
       this.emptyPlayDistTiles = 0;
       this.emptyPlayDistMoveS = 0;
       this.emptyPlayDistIdleS = 0;
@@ -742,6 +745,7 @@ export class Renderer3D {
       // Logical FoW only (no visual veil) — reveal spawn neighbourhood.
       this.tickEmptyPlaySight(world);
     } else {
+      this.emptyPlayTimePaused = false;
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
@@ -1425,7 +1429,7 @@ export class Renderer3D {
 
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
   private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
-    if (realSeconds <= 0) return;
+    if (this.emptyPlayTimePaused || realSeconds <= 0) return;
     this.emptyPlayGameHours += realSeconds / REAL_SECONDS_PER_GAME_HOUR;
     const alive = this.emptyPlayMan?.alive !== false;
     const sleeping =
@@ -2297,6 +2301,11 @@ export class Renderer3D {
     return this.emptyPlay;
   }
 
+  /** Freeze Empty Play time while the Esc exit panel is open. */
+  setEmptyPlayTimePaused(on: boolean): void {
+    this.emptyPlayTimePaused = on;
+  }
+
   /**
    * Empty Play map hover text for a tile (e.g. `Blue berry (15)`), or null
    * when there is nothing labeled there.
@@ -2321,8 +2330,10 @@ export class Renderer3D {
     if (!world || !man) return;
 
     const safeDt = Math.max(0, dt);
-    // 1 real minute = 1 game hour (same as Adventure); clock runs while paused.
-    this.emptyPlayGameHours += safeDt / REAL_SECONDS_PER_GAME_HOUR;
+    // Gameplay time freezes while the Esc exit panel is open.
+    const gameplayDt = this.emptyPlayTimePaused ? 0 : safeDt;
+    // 1 real minute = 1 game hour (same as Adventure).
+    this.emptyPlayGameHours += gameplayDt / REAL_SECONDS_PER_GAME_HOUR;
     this.updateEmptyPlayClockUi();
     // Keep day-cycle live so View freeze / presets cannot pin the sun.
     this.bindEmptyPlayDayCycle();
@@ -2330,7 +2341,7 @@ export class Renderer3D {
     const dead = !man.alive;
     let busy = this.emptyPlayIsBusy();
     if (!dead && this.emptyPlayAnimRemainS > 0) {
-      this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - safeDt);
+      this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - gameplayDt);
       if (this.emptyPlayAnimRemainS <= 0) {
         const kind = this.emptyPlayAnimKind;
         this.emptyPlayAnimKind = null;
@@ -2387,7 +2398,7 @@ export class Renderer3D {
       sprinting || !sick
         ? animRate
         : WALK_TILES_PER_SEC * EMPTY_PLAY_SICK_WALK_FACTOR;
-    const step = rate * safeDt;
+    const step = rate * gameplayDt;
     if (wantMove) {
       const nextX = this.emptyPlayTileX + this.emptyPlayDir.x * step;
       const nextY = this.emptyPlayTileY + this.emptyPlayDir.z * step;
@@ -2422,12 +2433,12 @@ export class Renderer3D {
           : wantMove
             ? 'walk'
             : 'idle';
-      this.tickEmptyPlayEnergy(safeDt, energyMode);
+      this.tickEmptyPlayEnergy(gameplayDt, energyMode);
       // Thirst / hunger rise awake and asleep; activity burns more.
       const needMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
-      this.tickEmptyPlayThirst(safeDt, needMode);
-      this.tickEmptyPlayHunger(safeDt, needMode);
-      this.tickEmptyPlaySick(safeDt, energyMode === 'sleep');
+      this.tickEmptyPlayThirst(gameplayDt, needMode);
+      this.tickEmptyPlayHunger(gameplayDt, needMode);
+      this.tickEmptyPlaySick(gameplayDt, energyMode === 'sleep');
     }
     this.updateEmptyPlayStatsUi();
     this.updateEmptyPlaySickIconUi();
@@ -2440,10 +2451,10 @@ export class Renderer3D {
     this.emptyPlayDistTrackY = this.emptyPlayTileY;
     if (wantMove) {
       this.emptyPlayDistIdleS = 0;
-      this.emptyPlayDistMoveS += safeDt;
+      this.emptyPlayDistMoveS += gameplayDt;
       if (movedTiles > 1e-6) this.emptyPlayDistTiles += movedTiles;
     } else {
-      this.emptyPlayDistIdleS += safeDt;
+      this.emptyPlayDistIdleS += gameplayDt;
       if (this.emptyPlayDistIdleS >= EMPTY_PLAY_DIST_RESET_S) {
         this.pushEmptyPlayDistLogEntry();
         this.emptyPlayDistTiles = 0;
@@ -2484,23 +2495,23 @@ export class Renderer3D {
     const locoSpeed = wantMove ? animRate : 0;
     const manFeet = this.manCtrl.feetWorld;
     // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
-    this.applyManAnim(man, locoSpeed, sprinting, !wantMove, safeDt);
-    this.mixer?.update(safeDt);
-    this.manCtrl.endFrame(safeDt);
-    this.animateLowPoly(locoSpeed > 0.05, safeDt);
+    this.applyManAnim(man, locoSpeed, sprinting, !wantMove, gameplayDt);
+    this.mixer?.update(gameplayDt);
+    this.manCtrl.endFrame(gameplayDt);
+    this.animateLowPoly(locoSpeed > 0.05, gameplayDt);
 
-    if (this.hasPrevFeet && safeDt > 1e-4) {
+    if (this.hasPrevFeet && gameplayDt > 1e-4) {
       this.rawVel.set(
-        (manFeet.x - this.prevFeet.x) / safeDt,
+        (manFeet.x - this.prevFeet.x) / gameplayDt,
         0,
-        (manFeet.z - this.prevFeet.z) / safeDt,
+        (manFeet.z - this.prevFeet.z) / gameplayDt,
       );
     } else {
       this.rawVel.set(0, 0, 0);
     }
     const speed = this.rawVel.length();
     if (speed > MAX_MAN_SPEED) this.rawVel.multiplyScalar(MAX_MAN_SPEED / speed);
-    this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, safeDt)));
+    this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, gameplayDt)));
     this.prevFeet.copy(manFeet);
     this.hasPrevFeet = true;
 

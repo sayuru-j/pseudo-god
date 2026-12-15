@@ -586,6 +586,7 @@ export async function runRenderer3D(
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
+    appRoot.classList.remove('app-exit');
     clearPlayParam();
     pauseMenu.setOpen(false);
     editorPanel.setOpen(false);
@@ -886,16 +887,35 @@ export async function runRenderer3D(
   };
 
   const openPauseMenu = (): void => {
-    if (appMode !== 'play' || cineBusy || editorReturnDoc || emptyPlayActive) {
-      return;
+    if (cineBusy || appMode === 'menu') return;
+    // Adventure / Story: allow Restart. Empty Play + editor: exit-only (+ editor return).
+    pauseMenu.configure({
+      showRestart: appMode === 'play' && !emptyPlayActive && !editorReturnDoc,
+      showBackToEditor: !!editorReturnDoc,
+    });
+    if (appMode === 'play') paused = true;
+    if (emptyPlayActive) {
+      emptyPlayKeys.w = false;
+      emptyPlayKeys.a = false;
+      emptyPlayKeys.s = false;
+      emptyPlayKeys.d = false;
+      emptyPlayKeys.shift = false;
+      view.setEmptyPlayMoveInput(0, 0, false);
+      view.setEmptyPlayTimePaused(true);
     }
-    paused = true;
+    appRoot.classList.add('app-exit');
     pauseMenu.setOpen(true);
   };
 
   const closePauseMenu = (resume: boolean): void => {
     pauseMenu.setOpen(false);
-    if (resume) paused = false;
+    appRoot.classList.remove('app-exit');
+    if (resume && appMode === 'play' && !emptyPlayActive) paused = false;
+    // Empty Play stays "paused" for the Adventure sim; its own clock resumes.
+    if (emptyPlayActive) {
+      paused = true;
+      if (resume) view.setEmptyPlayTimePaused(false);
+    }
   };
 
   const returnToMainMenu = (): void => {
@@ -915,6 +935,7 @@ export async function runRenderer3D(
     emptyPlayKeys.shift = false;
     canvasHost.classList.remove('hover-map-item');
     view.setEmptyPlayMoveInput(0, 0, false);
+    view.setEmptyPlayTimePaused(false);
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
     clearPlayParam();
@@ -1078,6 +1099,10 @@ export async function runRenderer3D(
         load(sim.seed);
       }
       paused = false;
+    },
+    onBackToEditor: () => {
+      closePauseMenu(false);
+      returnToEditorFromTest();
     },
     onMainMenu: () => returnToMainMenu(),
   });
@@ -1457,20 +1482,12 @@ export async function runRenderer3D(
         }
         return;
       }
-      if (appMode === 'edit') {
-        // Stay in the editor (Back button returns to the menu).
+      if (pauseMenu.isOpen()) {
+        closePauseMenu(true);
         return;
       }
-      if (appMode === 'play' && editorReturnDoc) {
-        returnToEditorFromTest();
-        return;
-      }
-      if (appMode === 'play' && emptyPlayActive) {
-        returnToMainMenu();
-        return;
-      }
-      if (pauseMenu.isOpen()) closePauseMenu(true);
-      else openPauseMenu();
+      // Play (Manual / A.I / adventure) and Editor: Esc opens Exit options.
+      openPauseMenu();
       return;
     }
 
@@ -1522,6 +1539,8 @@ export async function runRenderer3D(
 
     if (appMode === 'edit') return;
 
+    if (pauseMenu.isOpen()) return;
+
     if (emptyPlayActive) {
       const code = e.code;
       if (
@@ -1541,8 +1560,6 @@ export async function runRenderer3D(
         return;
       }
     }
-
-    if (pauseMenu.isOpen()) return;
 
     const fromKey = speedFromKey(e.key);
     if (fromKey !== null) {
