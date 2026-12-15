@@ -361,6 +361,7 @@ export class Renderer3D {
   private emptyPlayThirstFill: HTMLDivElement | null = null;
   private emptyPlayHungerFill: HTMLDivElement | null = null;
   private emptyPlayDeathEl: HTMLDivElement | null = null;
+  private emptyPlayDeathMsgEl: HTMLParagraphElement | null = null;
   /** Berry kind being eaten (effects apply when the eat clip finishes). */
   private emptyPlayPendingEat: EmptyPlayInvEntry['id'] | null = null;
   private emptyPlayDistTiles = 0;
@@ -1142,21 +1143,42 @@ export class Renderer3D {
   }
 
   private ensureEmptyPlayDeathUi(message: string): void {
-    if (this.emptyPlayDeathEl) {
-      this.emptyPlayDeathEl.textContent = message;
+    if (this.emptyPlayDeathEl && this.emptyPlayDeathMsgEl) {
+      this.emptyPlayDeathMsgEl.textContent = message;
       return;
     }
     const parent = this.host.parentElement ?? this.host;
     const el = document.createElement('div');
     el.id = 'play-death';
-    el.textContent = message;
+    const msg = document.createElement('p');
+    msg.className = 'play-death-msg';
+    msg.textContent = message;
+    const respawn = document.createElement('button');
+    respawn.type = 'button';
+    respawn.className = 'play-death-respawn';
+    respawn.textContent = 'Respawn';
+    respawn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.respawnEmptyPlay();
+    });
+    el.append(msg, respawn);
     parent.appendChild(el);
     this.emptyPlayDeathEl = el;
+    this.emptyPlayDeathMsgEl = msg;
   }
 
   private removeEmptyPlayDeathUi(): void {
     this.emptyPlayDeathEl?.remove();
     this.emptyPlayDeathEl = null;
+    this.emptyPlayDeathMsgEl = null;
+  }
+
+  /** Full empty-Play restart (fresh meadow, needs, inventory, clock). */
+  private respawnEmptyPlay(): void {
+    if (!this.emptyPlay) return;
+    this.setEmptyPlay(false);
+    this.setEmptyPlay(true);
   }
 
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
