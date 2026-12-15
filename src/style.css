@@ -934,6 +934,60 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
 }
 
+/* Empty Play: bout distance (resets after 2s idle) + collapsible log. */
+#play-dist-debug {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 40;
+  min-width: 11.5rem;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #2e3a46;
+  border-radius: 6px;
+  background: rgb(12 16 20 / 78%);
+  color: #e6edf3;
+  font: 12px/1.35 var(--font-mono);
+  user-select: none;
+  pointer-events: auto;
+}
+
+#play-dist-debug .play-dist-live {
+  white-space: pre;
+  pointer-events: none;
+}
+
+#play-dist-debug .play-dist-log-toggle {
+  display: block;
+  width: 100%;
+  margin: 6px 0 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #8b9aab;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#play-dist-debug .play-dist-log-toggle:hover {
+  color: #e6edf3;
+}
+
+#play-dist-debug .play-dist-log {
+  margin-top: 4px;
+  max-height: 10.5rem;
+  overflow: auto;
+  white-space: pre;
+  color: #b7c4d2;
+  border-top: 1px solid #2e3a46;
+  padding-top: 4px;
+}
+
+#play-dist-debug .play-dist-log[hidden] {
+  display: none !important;
+}
+
 #main-menu,
 #pause-menu {
   position: absolute;

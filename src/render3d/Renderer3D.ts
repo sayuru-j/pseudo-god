@@ -4,12 +4,18 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TILE_METERS } from '../iso';
 import { Man } from '../man';
 import type { TileType } from '../world';
 import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS, World } from '../world';
 import { createRng } from '../worldgen';
 import { ManController } from './manController';
 import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
+
+/** Idle seconds before the empty-Play distance bout resets. */
+const EMPTY_PLAY_DIST_RESET_S = 2;
+/** Max completed bouts kept in the empty-Play distance log. */
+const EMPTY_PLAY_DIST_LOG_MAX = 24;
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
 function debugCollisionEnabled(): boolean {
@@ -255,6 +261,22 @@ export class Renderer3D {
   private readonly emptyPlayRight = new THREE.Vector3();
   private readonly emptyPlayUp = new THREE.Vector3(0, 1, 0);
   private readonly emptyPlayDir = new THREE.Vector3();
+  /** Distance / duration bout for the top-right debug overlay. */
+  private emptyPlayDistTiles = 0;
+  private emptyPlayDistMoveS = 0;
+  private emptyPlayDistIdleS = 0;
+  private emptyPlayDistTrackX = 0;
+  private emptyPlayDistTrackY = 0;
+  private emptyPlayDistEl: HTMLDivElement | null = null;
+  private emptyPlayDistLiveEl: HTMLDivElement | null = null;
+  private emptyPlayDistLogToggle: HTMLButtonElement | null = null;
+  private emptyPlayDistLogEl: HTMLDivElement | null = null;
+  private emptyPlayDistLogOpen = false;
+  private readonly emptyPlayDistLog: {
+    tiles: number;
+    meters: number;
+    secs: number;
+  }[] = [];
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -512,10 +534,18 @@ export class Renderer3D {
       });
       this.cam.setPanningEnabled(false);
       this.updateViewRadius();
+      this.emptyPlayDistTiles = 0;
+      this.emptyPlayDistMoveS = 0;
+      this.emptyPlayDistIdleS = 0;
+      this.emptyPlayDistTrackX = this.emptyPlayTileX;
+      this.emptyPlayDistTrackY = this.emptyPlayTileY;
+      this.ensureEmptyPlayDistOverlay();
+      this.updateEmptyPlayDistOverlay();
     } else {
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
+      this.removeEmptyPlayDistOverlay();
       for (const entry of this.emptyPlayHidden) {
         if (entry.obj.parent) entry.obj.visible = entry.visible;
       }
@@ -547,6 +577,104 @@ export class Renderer3D {
       start: { x: size >> 1, y: size >> 1 },
     });
     return this.emptyPlayWorld;
+  }
+
+  private ensureEmptyPlayDistOverlay(): void {
+    if (this.emptyPlayDistEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-dist-debug';
+
+    const live = document.createElement('div');
+    live.className = 'play-dist-live';
+    live.setAttribute('aria-live', 'polite');
+    el.appendChild(live);
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'play-dist-log-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.emptyPlayDistLogOpen = !this.emptyPlayDistLogOpen;
+      this.syncEmptyPlayDistLogUi();
+    });
+    el.appendChild(toggle);
+
+    const log = document.createElement('div');
+    log.className = 'play-dist-log';
+    log.hidden = true;
+    el.appendChild(log);
+
+    parent.appendChild(el);
+    this.emptyPlayDistEl = el;
+    this.emptyPlayDistLiveEl = live;
+    this.emptyPlayDistLogToggle = toggle;
+    this.emptyPlayDistLogEl = log;
+    this.emptyPlayDistLogOpen = false;
+    this.emptyPlayDistLog.length = 0;
+    this.syncEmptyPlayDistLogUi();
+  }
+
+  private removeEmptyPlayDistOverlay(): void {
+    this.emptyPlayDistEl?.remove();
+    this.emptyPlayDistEl = null;
+    this.emptyPlayDistLiveEl = null;
+    this.emptyPlayDistLogToggle = null;
+    this.emptyPlayDistLogEl = null;
+    this.emptyPlayDistLogOpen = false;
+    this.emptyPlayDistLog.length = 0;
+    this.emptyPlayDistTiles = 0;
+    this.emptyPlayDistMoveS = 0;
+    this.emptyPlayDistIdleS = 0;
+  }
+
+  private pushEmptyPlayDistLogEntry(): void {
+    if (this.emptyPlayDistTiles < 1e-3 && this.emptyPlayDistMoveS < 1e-3) return;
+    this.emptyPlayDistLog.unshift({
+      tiles: this.emptyPlayDistTiles,
+      meters: this.emptyPlayDistTiles * TILE_METERS,
+      secs: this.emptyPlayDistMoveS,
+    });
+    if (this.emptyPlayDistLog.length > EMPTY_PLAY_DIST_LOG_MAX) {
+      this.emptyPlayDistLog.length = EMPTY_PLAY_DIST_LOG_MAX;
+    }
+    this.syncEmptyPlayDistLogUi();
+  }
+
+  private syncEmptyPlayDistLogUi(): void {
+    const toggle = this.emptyPlayDistLogToggle;
+    const log = this.emptyPlayDistLogEl;
+    if (!toggle || !log) return;
+    const n = this.emptyPlayDistLog.length;
+    const open = this.emptyPlayDistLogOpen;
+    toggle.textContent = `${open ? '▾' : '▸'} Log (${n})`;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    log.hidden = !open;
+    if (!open) return;
+    if (n === 0) {
+      log.textContent = 'No bouts yet';
+      return;
+    }
+    log.textContent = this.emptyPlayDistLog
+      .map(
+        (e, i) =>
+          `${i + 1}. ${e.tiles.toFixed(2)} t · ${e.meters.toFixed(2)} m · ${e.secs.toFixed(2)} s`,
+      )
+      .join('\n');
+  }
+
+  private updateEmptyPlayDistOverlay(): void {
+    const live = this.emptyPlayDistLiveEl;
+    if (!live) return;
+    const tiles = this.emptyPlayDistTiles;
+    const meters = tiles * TILE_METERS;
+    const secs = this.emptyPlayDistMoveS;
+    live.textContent =
+      `Distance travelled\n` +
+      `${tiles.toFixed(2)} tiles · ${meters.toFixed(2)} m\n` +
+      `Duration ${secs.toFixed(2)} s`;
   }
 
   /** Scene objects that stay visible in empty Play. */
@@ -607,6 +735,27 @@ export class Renderer3D {
       this.emptyPlayTileY = Math.max(margin, Math.min(max, this.emptyPlayTileY));
       this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
     }
+
+    const movedTiles = Math.hypot(
+      this.emptyPlayTileX - this.emptyPlayDistTrackX,
+      this.emptyPlayTileY - this.emptyPlayDistTrackY,
+    );
+    this.emptyPlayDistTrackX = this.emptyPlayTileX;
+    this.emptyPlayDistTrackY = this.emptyPlayTileY;
+    if (moving) {
+      this.emptyPlayDistIdleS = 0;
+      this.emptyPlayDistMoveS += safeDt;
+      if (movedTiles > 1e-6) this.emptyPlayDistTiles += movedTiles;
+    } else {
+      this.emptyPlayDistIdleS += safeDt;
+      if (this.emptyPlayDistIdleS >= EMPTY_PLAY_DIST_RESET_S) {
+        this.pushEmptyPlayDistLogEntry();
+        this.emptyPlayDistTiles = 0;
+        this.emptyPlayDistMoveS = 0;
+        this.emptyPlayDistIdleS = 0;
+      }
+    }
+    this.updateEmptyPlayDistOverlay();
 
     man.x = Math.floor(this.emptyPlayTileX);
     man.y = Math.floor(this.emptyPlayTileY);
