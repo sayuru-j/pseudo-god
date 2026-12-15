@@ -25,6 +25,8 @@ const PAN_INERTIA_MAX = 48
 const FIT_RADIUS_PER_TILE = 1.05
 /** Absolute ceiling so huge Adventure maps do not push FAR. */
 const RADIUS_MAX_CAP = 180
+/** The island-centred ocean spans four map widths. */
+const OCEAN_HALF_EXTENT_PER_TILE = 2
 
 export interface Camera3DOptions {
   qualityHigh: boolean
@@ -408,10 +410,30 @@ export class Camera3D {
   }
 
   private applySpherical(): void {
-    this.offset.setFromSpherical(this.spherical)
+    const { radius, phi, theta } = this.spherical
+    this.offset.setFromSphericalCoords(Math.min(radius, this.oceanSafeRadius(phi)), phi, theta)
     this.camera.position.copy(this.focus).add(this.offset)
     this.camera.lookAt(this.focus)
     this.camera.updateMatrixWorld()
+  }
+
+  private oceanSafeRadius(phi: number): number {
+    const halfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.getEffectiveFOV() * 0.5))
+    const horizontalFov = halfFov * this.camera.aspect
+    const sin = Math.sin(phi)
+    const cos = Math.cos(phi)
+    const cornerDown = cos - halfFov * sin
+    if (cornerDown <= 0) return RADIUS_MIN
+
+    // The upper corners have the farthest ground reach. Use their radial
+    // reach so the same cap is safe at every azimuth, including during orbit.
+    const centre = this.worldSize * 0.5
+    const focusOffset = Math.max(Math.abs(this.focus.x - centre), Math.abs(this.focus.z - centre))
+    const clearance = this.worldSize * OCEAN_HALF_EXTENT_PER_TILE - focusOffset - 0.5
+    const reachFromHeight = Math.max(0, this.focus.y) *
+      Math.hypot(horizontalFov, sin + halfFov * cos)
+    const reachPerRadius = Math.hypot(horizontalFov * cos, halfFov)
+    return Math.max(RADIUS_MIN, (clearance * cornerDown - reachFromHeight) / reachPerRadius)
   }
 
   private updateOptimalArea(): void {
