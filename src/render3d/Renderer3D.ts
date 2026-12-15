@@ -274,6 +274,8 @@ const MOVEMENT_VOICE_TIMING = {
   run: { first: 0.18, repeat: 2.65 },
 };
 type MovementVoice = keyof typeof MOVEMENT_VOICE_TIMING;
+/** Temp: silence walk / run effort VO. Flip to true to restore. */
+const ENABLE_MAN_MOVEMENT_VOICE = false;
 
 /** Map stationary clips to their action sounds. */
 function manVoiceForAnim(key: ManAnimKey): ManVoiceKind | null {
@@ -4750,6 +4752,14 @@ export class Renderer3D {
   }
 
   private updateManMovementVoice(kind: MovementVoice | null, dt: number): void {
+    if (!ENABLE_MAN_MOVEMENT_VOICE) {
+      if (this.movementVoice) {
+        gameAudio.stopManMovementVoice();
+        this.movementVoice = null;
+        this.movementVoiceWait = 0;
+      }
+      return;
+    }
     if (this.movementVoice !== kind) {
       gameAudio.stopManMovementVoice();
       this.movementVoice = kind;

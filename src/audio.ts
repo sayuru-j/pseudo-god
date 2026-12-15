@@ -400,6 +400,8 @@ export class GameAudio {
    * Fire-and-forget; respects mute and does not interrupt dialogue.
    */
   playManVoice(kind: ManVoiceKind): boolean {
+    // Temp: walk/run effort VO off (see ENABLE_MAN_MOVEMENT_VOICE in Renderer3D).
+    if (kind === 'walk' || kind === 'run') return false;
     const files = MAN_VOICE_FILES[kind];
     const file = files[Math.floor(Math.random() * files.length)]!;
     return this.playManSfxUrl(manVoiceUrl(file), {
