@@ -19,8 +19,8 @@ import { createRng } from '../worldgen';
 import { ManController } from './manController';
 import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
 
-/** Keep spawn clear of berry bushes in empty Play. */
-const EMPTY_PLAY_BERRY_SPAWN_CLEAR = 2;
+/** Fixed seed for Play's island. */
+const PLAY_ISLAND_SEED = 0xec01a7;
 /** How close (tiles) the man must be to show Pick. */
 const EMPTY_PLAY_PICK_RANGE = 1.35;
 /** Real-time pick hold in empty Play (clip is paced to fit). */
@@ -342,17 +342,13 @@ export class Renderer3D {
   /** Numbered ping markers for the Story map editor timeline. */
   private readonly editorPingRoot = new THREE.Group();
   private readonly editorPingMeshes: THREE.Mesh[] = [];
-  /** Menu Play: sample meadow (terrain + grass only). */
+  /** Menu Play: direct control on a procedural island. */
   private emptyPlay = false;
-  private readonly emptyPlayHidden: { obj: THREE.Object3D; visible: boolean }[] =
-    [];
-  /** Cached all-grass world for empty Play. */
-  private emptyPlayWorld: World | null = null;
   /** World to restore when leaving empty Play. */
   private emptyPlayPrevWorld: World | null = null;
   /** Playable man for empty Play (not the Adventure sim man). */
   private emptyPlayMan: Man | null = null;
-  /** Continuous tile position on the meadow. */
+  /** Continuous position in tile-centred coordinates. */
   private emptyPlayTileX = 0;
   private emptyPlayTileY = 0;
   private emptyPlayYaw = Math.PI / 4;
@@ -659,33 +655,22 @@ export class Renderer3D {
     this.manOutline.setEnabled(on);
   }
 
-  /**
-   * Empty Play mode: swap in a small all-grass meadow (terrain + grass + man).
-   * WASD drives the man; camera follows.
-   */
+  /** Swap in the Play island and hand movement control to the player. */
   setEmptyPlay(on: boolean): void {
     if (this.emptyPlay === on) return;
     this.emptyPlay = on;
     if (on) {
       this.emptyPlayPrevWorld = this.world;
-      // Rebuild each enter so Play scatter (berries, etc.) always matches current code.
-      this.emptyPlayWorld = null;
-      const meadow = this.ensureEmptyPlayWorld();
-      this.world = meadow;
-      this.env.setWorld(meadow, meadow.seed);
-      this.clearProps();
+      const world = this.createPlayWorld();
+      this.setWorld(world);
 
-      const centre = meadow.size >> 1;
-      this.emptyPlayTileX = centre;
-      this.emptyPlayTileY = centre;
+      this.emptyPlayTileX = world.spawn.x;
+      this.emptyPlayTileY = world.spawn.y;
       this.emptyPlayYaw = Math.PI / 4;
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
       this.emptyPlaySprint = false;
-      this.emptyPlayMan = new Man({ x: centre, y: centre });
-      this.manCtrl.reset(meadow.seed);
-      this.hasPrevFeet = false;
-      this.displayReady = false;
+      this.emptyPlayMan = new Man(world.spawn);
       this.manCtrl.setPose(
         this.emptyPlayTileX,
         this.emptyPlayTileY,
@@ -695,24 +680,12 @@ export class Renderer3D {
       this.manGroup.visible = true;
       this.manOutline.setEnabled(true);
 
-      const keep = this.emptyPlayKeepObjects();
-      this.emptyPlayHidden.length = 0;
-      for (const child of this.scene.children) {
-        if (keep.has(child)) {
-          child.visible = true;
-          continue;
-        }
-        this.emptyPlayHidden.push({ obj: child, visible: child.visible });
-        child.visible = false;
-      }
-
-      this.cam.setFollow(true);
+      this.setOverview(false);
       this.cam.setOrbit(false);
-      this.cam.setWorldSize(meadow.size);
       this.cam.setFraming({
-        baseRatio: 0.45,
+        baseRatio: 0.54,
         phi: Math.PI * 0.32,
-        theta: Math.PI * 0.25,
+        theta: -Math.PI * 0.65,
         immediate: true,
       });
       this.cam.setPanningEnabled(false);
@@ -783,10 +756,6 @@ export class Renderer3D {
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
       this.removeEmptyPlayInventoryUi();
-      for (const entry of this.emptyPlayHidden) {
-        if (entry.obj.parent) entry.obj.visible = entry.visible;
-      }
-      this.emptyPlayHidden.length = 0;
       const prev = this.emptyPlayPrevWorld;
       this.emptyPlayPrevWorld = null;
       if (prev) this.setWorld(prev);
@@ -833,57 +802,18 @@ export class Renderer3D {
     this.emptyPlaySprint = sprint;
   }
 
-  /** 32×32 grass meadow used only by empty Play (berries + a freshwater pond). */
-  private ensureEmptyPlayWorld(): World {
-    if (this.emptyPlayWorld) return this.emptyPlayWorld;
-    const size = 32;
-    const start = { x: size >> 1, y: size >> 1 };
-    const tiles: TileType[][] = Array.from({ length: size }, () =>
-      Array.from({ length: size }, () => 'grass' as TileType),
-    );
-    // Small pond SE of spawn (not walkable — drink from the bank).
-    const pondCx = start.x + 6;
-    const pondCy = start.y + 5;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        if (Math.abs(dx) + Math.abs(dy) > 2) continue;
-        const x = pondCx + dx;
-        const y = pondCy + dy;
-        if (x < 1 || y < 1 || x >= size - 1 || y >= size - 1) continue;
-        tiles[y]![x] = 'freshwater';
-      }
-    }
+  private createPlayWorld(): World {
+    const world = new World(PLAY_ISLAND_SEED);
     this.emptyPlayBushStock.clear();
-    const rng = createRng(0xec01a7 ^ 0xb01d);
-    const target = 14 + Math.floor(rng() * 8);
-    let placed = 0;
-    let attempts = 0;
-    while (placed < target && attempts < target * 40) {
-      attempts += 1;
-      const x = Math.floor(rng() * size);
-      const y = Math.floor(rng() * size);
-      if (
-        Math.abs(x - start.x) <= EMPTY_PLAY_BERRY_SPAWN_CLEAR &&
-        Math.abs(y - start.y) <= EMPTY_PLAY_BERRY_SPAWN_CLEAR
-      ) {
-        continue;
+    const rng = createRng(world.seed ^ 0xb01d);
+    for (let y = 0; y < world.size; y++) {
+      for (let x = 0; x < world.size; x++) {
+        if (!isBerryTile(world.get(x, y))) continue;
+        const stock = EMPTY_PLAY_BUSH_STOCK[Math.floor(rng() * EMPTY_PLAY_BUSH_STOCK.length)]!;
+        this.emptyPlayBushStock.set(this.emptyPlayBushKey(x, y), stock);
       }
-      if (tiles[y]![x] !== 'grass') continue;
-      // `berry` = blue bush, `poisonBerry` = red bush (TILE_LABELS / env props).
-      tiles[y]![x] = rng() < 0.5 ? 'berry' : 'poisonBerry';
-      const stock =
-        EMPTY_PLAY_BUSH_STOCK[
-          Math.floor(rng() * EMPTY_PLAY_BUSH_STOCK.length)
-        ]!;
-      this.emptyPlayBushStock.set(this.emptyPlayBushKey(x, y), stock);
-      placed += 1;
     }
-    this.emptyPlayWorld = new World(0xec01a7, {
-      size,
-      tiles,
-      start,
-    });
-    return this.emptyPlayWorld;
+    return world;
   }
 
   private emptyPlayBushKey(x: number, y: number): string {
@@ -1232,7 +1162,7 @@ export class Renderer3D {
     this.emptyPlayDeathMsgEl = null;
   }
 
-  /** Full empty-Play restart (fresh meadow, needs, inventory, clock). */
+  /** Restart Play with a fresh island, needs, inventory, and clock. */
   private respawnEmptyPlay(): void {
     if (!this.emptyPlay) return;
     this.setEmptyPlay(false);
@@ -2136,9 +2066,6 @@ export class Renderer3D {
       this.emptyPlayBushStock.delete(key);
       world.pickBerries(bush.x, bush.y);
       this.env.refreshProps();
-      for (const child of this.scene.children) {
-        if (child.name === 'world-berry-bush') child.visible = true;
-      }
     }
 
     this.emptyPlayAddBerryYield(stowId, red ? 'red berry' : 'berry');
@@ -2196,42 +2123,6 @@ export class Renderer3D {
       }
     }
     return best;
-  }
-
-  /** Scene objects that stay visible in empty Play. */
-  private emptyPlayKeepObjects(): Set<THREE.Object3D> {
-    const keep = new Set<THREE.Object3D>();
-    keep.add(this.amb);
-    keep.add(this.manGroup);
-    const light = this.env.ctx.lighting.light;
-    keep.add(light);
-    keep.add(light.target);
-    const terrain = this.env.terrainMesh?.mesh;
-    if (terrain) keep.add(terrain);
-    const grass = this.env.grass?.mesh;
-    if (grass) {
-      grass.visible = true;
-      keep.add(grass);
-    }
-    // world_assets berry instances (red + blue).
-    for (const child of this.scene.children) {
-      if (child.name === 'world-berry-bush') {
-        child.visible = true;
-        keep.add(child);
-      }
-    }
-    // Folio foliage bushes fallback when berry GLBs are missing.
-    const bushMesh = this.env.bushes?.foliage.mesh;
-    if (bushMesh) {
-      bushMesh.visible = true;
-      keep.add(bushMesh);
-    }
-    const waterMesh = this.env.water?.surface.mesh;
-    if (waterMesh) {
-      waterMesh.visible = true;
-      keep.add(waterMesh);
-    }
-    return keep;
   }
 
   isEmptyPlay(): boolean {
@@ -2334,13 +2225,17 @@ export class Renderer3D {
       const max = world.size - 1.55;
       const clampedX = Math.max(margin, Math.min(max, nextX));
       const clampedY = Math.max(margin, Math.min(max, nextY));
-      // Stay on land banks — freshwater / sea are not walkable.
-      if (world.isWalkable(Math.floor(clampedX), Math.floor(clampedY))) {
+      // Positions are measured from tile centres, so boundaries sit at half tiles.
+      const tileX = Math.round(this.emptyPlayTileX);
+      const tileY = Math.round(this.emptyPlayTileY);
+      const nextTileX = Math.round(clampedX);
+      const nextTileY = Math.round(clampedY);
+      if (world.isWalkable(nextTileX, nextTileY)) {
         this.emptyPlayTileX = clampedX;
         this.emptyPlayTileY = clampedY;
-      } else if (world.isWalkable(Math.floor(clampedX), Math.floor(this.emptyPlayTileY))) {
+      } else if (world.isWalkable(nextTileX, tileY)) {
         this.emptyPlayTileX = clampedX;
-      } else if (world.isWalkable(Math.floor(this.emptyPlayTileX), Math.floor(clampedY))) {
+      } else if (world.isWalkable(tileX, nextTileY)) {
         this.emptyPlayTileY = clampedY;
       }
       this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
@@ -2397,8 +2292,8 @@ export class Renderer3D {
     }
     this.updateEmptyPlayActionUi();
 
-    man.x = Math.floor(this.emptyPlayTileX);
-    man.y = Math.floor(this.emptyPlayTileY);
+    man.x = Math.round(this.emptyPlayTileX);
+    man.y = Math.round(this.emptyPlayTileY);
     man.fromX = man.x;
     man.fromY = man.y;
     man.moveT = wantMove ? 0.5 : 1;
