@@ -174,8 +174,10 @@ export async function runRenderer3D(
   await view.init((p, label) => report(0.12 + p * 0.86, label));
   report(0.99, 'Starting…');
 
+  // presentDialogue(text=null) starts pose only before wait_until_dialogue_says.
   const dialogue = new DialoguePlayer(
-    (text) => view.presentDialogue(text),
+    (text, anim, animForMs, animLoop) =>
+      view.presentDialogue(text, anim, animForMs, animLoop),
     () => view.clearDialogue(),
   );
   /** Opening VO: man sleeps and sim is frozen until lines finish. */
@@ -186,12 +188,14 @@ export async function runRenderer3D(
     if (sim?.man?.alive) {
       sim.man.action = 'sleep';
     }
+    view.setForcedManAnim('sleep');
   };
 
   const endStoryIntroHold = (): void => {
     if (!storyIntroHold) return;
     storyIntroHold = false;
-    if (sim?.man?.alive && sim.man.action === 'sleep') {
+    view.setForcedManAnim(null);
+    if (sim?.man?.alive) {
       sim.man.action = 'idle';
     }
   };
@@ -1164,6 +1168,7 @@ export async function runRenderer3D(
         dialogue.syncAudioPrefs();
         void gameAudio.unlock();
         unlockDialogueSpeech();
+        void gameAudio.playAudioOnCue();
       }
     },
     onShowDevToolsChange: (on) => {
@@ -1230,6 +1235,7 @@ export async function runRenderer3D(
     if (!storyPlayActive) return;
     storyPlayActive = false;
     storyIntroHold = false;
+    view.setForcedManAnim(null);
     dialogue.cancel();
     view.setStoryPlay(null);
     ui.setPlayLog(null);
@@ -1326,7 +1332,15 @@ export async function runRenderer3D(
   const publishSimEvent = (ev: SimStepEvent): void => {
     noteEvent(ui, sim, ev, video);
     if (ev.kind === 'say' && ev.text) {
-      dialogue.enqueue({ text: ev.text, audio: ev.audio });
+      dialogue.enqueue({
+        text: ev.text,
+        audio: ev.audio,
+        anim: ev.anim,
+        animForMs: ev.animForMs,
+        animLoop: ev.animLoop,
+        waitUntilDialogueSaysMs: ev.waitUntilDialogueSaysMs,
+        pauseAfterMs: ev.pauseAfterMs,
+      });
       return;
     }
     if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
@@ -1788,6 +1802,7 @@ export async function runRenderer3D(
         dialogue.syncAudioPrefs();
         void gameAudio.unlock();
         unlockDialogueSpeech();
+        void gameAudio.playAudioOnCue();
       }
       return;
     }

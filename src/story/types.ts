@@ -39,6 +39,21 @@ export interface StoryTimelineEventJson {
   text?: string;
   /** Optional clip under `/public`, e.g. `dialogues/who am I.mp3`. */
   audio?: string;
+  /** Optional man mixer key while this line plays (`wakeLook`, `sleep`, …). */
+  anim?: string;
+  /** How long that anim runs (seconds). */
+  animFor?: number;
+  /** If true, repeat the clip for `animFor`; if false, play once and hold. */
+  loop?: boolean;
+  /**
+   * Seconds to wait after the anim starts before showing/speaking the line.
+   * Alias: `wait_until_dialogue_says`.
+   */
+  waitUntilDialogueSays?: number;
+  /** @see waitUntilDialogueSays */
+  wait_until_dialogue_says?: number;
+  /** Silence after this line before the next, in seconds (e.g. `2.2`). */
+  pauseAfter?: number;
 }
 
 export interface StoryMap {
@@ -60,6 +75,16 @@ export interface StoryTimelineEvent {
   text?: string;
   /** Public audio path for the line. */
   audio?: string;
+  /** Man animation key while this line plays. */
+  anim?: string;
+  /** How long that anim runs for this line (ms). */
+  animForMs?: number;
+  /** Repeat the clip for `animForMs` when true; once+hold when false. */
+  animLoop?: boolean;
+  /** Delay after anim starts before toast/audio (ms). */
+  waitUntilDialogueSaysMs?: number;
+  /** Rest after this line before the next (ms). */
+  pauseAfterMs?: number;
 }
 
 export interface LoadedStory {

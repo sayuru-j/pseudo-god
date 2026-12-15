@@ -223,7 +223,71 @@ export function parseStoryTimeline(
         typeof entry.audio === 'string' && entry.audio.trim()
           ? entry.audio.trim()
           : undefined;
-      events.push({ ...schedule, type, text, audio });
+      const anim =
+        typeof entry.anim === 'string' && entry.anim.trim()
+          ? entry.anim.trim()
+          : undefined;
+      let animForMs: number | undefined;
+      if (entry.animFor !== undefined) {
+        if (
+          typeof entry.animFor !== 'number' ||
+          !Number.isFinite(entry.animFor) ||
+          entry.animFor < 0
+        ) {
+          throw new StoryLoadError(
+            `${label}.animFor must be a non-negative number (seconds)`,
+          );
+        }
+        animForMs = Math.round(entry.animFor * 1000);
+      }
+      let animLoop: boolean | undefined;
+      if (entry.loop !== undefined) {
+        if (typeof entry.loop !== 'boolean') {
+          throw new StoryLoadError(`${label}.loop must be true or false`);
+        }
+        animLoop = entry.loop;
+      }
+      const waitUntilRaw =
+        entry.wait_until_dialogue_says !== undefined
+          ? entry.wait_until_dialogue_says
+          : entry.waitUntilDialogueSays;
+      let waitUntilDialogueSaysMs: number | undefined;
+      if (waitUntilRaw !== undefined) {
+        if (
+          typeof waitUntilRaw !== 'number' ||
+          !Number.isFinite(waitUntilRaw) ||
+          waitUntilRaw < 0
+        ) {
+          throw new StoryLoadError(
+            `${label}.wait_until_dialogue_says must be a non-negative number (seconds)`,
+          );
+        }
+        waitUntilDialogueSaysMs = Math.round(waitUntilRaw * 1000);
+      }
+      let pauseAfterMs: number | undefined;
+      if (entry.pauseAfter !== undefined) {
+        if (
+          typeof entry.pauseAfter !== 'number' ||
+          !Number.isFinite(entry.pauseAfter) ||
+          entry.pauseAfter < 0
+        ) {
+          throw new StoryLoadError(
+            `${label}.pauseAfter must be a non-negative number (seconds)`,
+          );
+        }
+        pauseAfterMs = Math.round(entry.pauseAfter * 1000);
+      }
+      events.push({
+        ...schedule,
+        type,
+        text,
+        audio,
+        anim,
+        animForMs,
+        animLoop,
+        waitUntilDialogueSaysMs,
+        pauseAfterMs,
+      });
       continue;
     }
     if (type !== 'empty') {

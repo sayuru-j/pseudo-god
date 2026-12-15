@@ -10,14 +10,33 @@ export interface DialogueLine {
   text: string;
   /** Public URL, e.g. `/dialogues/who%20am%20I.mp3`. */
   audio?: string;
+  /** Optional man mixer key for this line (`wakeLook`, `alertLook`, …). */
+  anim?: string;
+  /** How long the anim runs for this line (ms). Line waits for max(audio, anim). */
+  animForMs?: number;
+  /** Repeat the clip for `animForMs` when true; play once and hold when false. */
+  animLoop?: boolean;
+  /** Delay after anim starts before toast/audio (ms). */
+  waitUntilDialogueSaysMs?: number;
+  /**
+   * Silence after this line before the next (ms).
+   * Defaults to {@link DEFAULT_GAP_MS}; toast clears during the rest.
+   */
+  pauseAfterMs?: number;
 }
 
-export type DialoguePresent = (text: string) => void;
+export type DialoguePresent = (
+  text: string | null,
+  anim?: string,
+  animForMs?: number,
+  animLoop?: boolean,
+) => void;
 export type DialogueClear = () => void;
 /** Fired when the queue drains after the last line (not on cancel). */
 export type DialogueIdle = () => void;
 
-const GAP_MS = 450;
+/** Default rest between lines when `pauseAfterMs` is omitted. */
+const DEFAULT_GAP_MS = 1600;
 /** Pause before the first line of a new queue (story open). */
 const START_DELAY_MS = 2200;
 /** If audio never ends, advance after this (ms). */
@@ -43,13 +62,20 @@ function toPublicUrl(audio: string): string {
   );
 }
 
+function finiteMs(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+  return value;
+}
+
 export class DialoguePlayer {
   private readonly queue: DialogueLine[] = [];
   private playing = false;
   private generation = 0;
   /** Next pump should wait {@link START_DELAY_MS} before the first line. */
   private pendingStartDelay = true;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private present: DialoguePresent;
   private clear: DialogueClear;
   private onIdle: DialogueIdle | null = null;
@@ -73,6 +99,11 @@ export class DialoguePlayer {
     this.queue.push({
       text,
       audio: line.audio?.trim() ? toPublicUrl(line.audio) : undefined,
+      anim: line.anim?.trim() || undefined,
+      animForMs: finiteMs(line.animForMs),
+      animLoop: typeof line.animLoop === 'boolean' ? line.animLoop : undefined,
+      waitUntilDialogueSaysMs: finiteMs(line.waitUntilDialogueSaysMs),
+      pauseAfterMs: finiteMs(line.pauseAfterMs),
     });
     if (!this.playing) void this.pump();
   }
@@ -85,7 +116,7 @@ export class DialoguePlayer {
   cancel(): void {
     this.generation += 1;
     this.queue.length = 0;
-    this.clearTimer();
+    this.clearAllTimers();
     gameAudio.stopDialogueClip();
     this.playing = false;
     this.pendingStartDelay = true;
@@ -113,20 +144,42 @@ export class DialoguePlayer {
       if (gen !== this.generation) return;
     }
 
-    this.present(next.text);
     await gameAudio.unlock();
     if (gen !== this.generation) return;
 
+    const sayDelay = next.waitUntilDialogueSaysMs ?? 0;
+    const waits: Promise<void>[] = [];
+
+    // Anim clock starts now (before any dialogue delay).
+    if (next.animForMs !== undefined && next.animForMs > 0) {
+      waits.push(this.wait(next.animForMs));
+    }
+
+    if (next.anim) {
+      // text=null → start pose only; toast/audio come after the delay.
+      this.present(null, next.anim, next.animForMs, next.animLoop);
+    }
+
     try {
-      if (next.audio && !gameAudio.muted) {
-        await this.playAudio(next.audio, gen);
-      } else {
-        await this.wait(holdMsForText(next.text));
+      if (sayDelay > 0) {
+        await this.wait(sayDelay);
+        if (gen !== this.generation) return;
       }
+
+      this.present(next.text, undefined, undefined, undefined);
+
+      if (next.audio && !gameAudio.muted) {
+        waits.push(this.playAudio(next.audio, gen));
+      } else if (next.animForMs === undefined) {
+        waits.push(this.wait(holdMsForText(next.text)));
+      }
+      if (waits.length === 0) {
+        waits.push(this.wait(holdMsForText(next.text)));
+      }
+      await Promise.all(waits);
     } finally {
       if (gen === this.generation) {
         gameAudio.stopDialogueClip();
-        this.clearTimer();
         this.playing = false;
       }
     }
@@ -134,8 +187,14 @@ export class DialoguePlayer {
     if (gen !== this.generation) return;
 
     if (this.queue.length > 0) {
-      await this.wait(GAP_MS);
-      if (gen !== this.generation) return;
+      // Drop the toast for the rest so the silence reads as a beat, not a hold.
+      this.clear();
+      const gap =
+        next.pauseAfterMs !== undefined ? next.pauseAfterMs : DEFAULT_GAP_MS;
+      if (gap > 0) {
+        await this.wait(gap);
+        if (gen !== this.generation) return;
+      }
       void this.pump();
     } else {
       this.clear();
@@ -144,23 +203,10 @@ export class DialoguePlayer {
   }
 
   private async playAudio(url: string, gen: number): Promise<void> {
-    let finished = false;
-    const fallback = new Promise<void>((resolve) => {
-      this.clearTimer();
-      this.timer = setTimeout(() => {
-        finished = true;
-        resolve();
-      }, AUDIO_FALLBACK_MS);
-    });
-
     try {
       await Promise.race([
-        gameAudio.playDialogueUrl(url).then(() => {
-          if (!finished) {
-            this.clearTimer();
-          }
-        }),
-        fallback,
+        gameAudio.playDialogueUrl(url),
+        this.wait(AUDIO_FALLBACK_MS),
       ]);
     } catch (err) {
       console.warn('[dialogue]', url, err);
@@ -170,15 +216,16 @@ export class DialoguePlayer {
 
   private wait(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      this.clearTimer();
-      this.timer = setTimeout(resolve, ms);
+      const id = setTimeout(() => {
+        this.pendingTimers.delete(id);
+        resolve();
+      }, ms);
+      this.pendingTimers.add(id);
     });
   }
 
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+  private clearAllTimers(): void {
+    for (const id of this.pendingTimers) clearTimeout(id);
+    this.pendingTimers.clear();
   }
 }

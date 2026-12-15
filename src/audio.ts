@@ -142,6 +142,15 @@ export class GameAudio {
     }
   }
 
+  /** Narrator cue when the player turns audio back on in the UI. */
+  async playAudioOnCue(): Promise<void> {
+    try {
+      await this.playDialogueUrl('/sounds/narrator/narrator_audio_on.mp3');
+    } catch (err) {
+      console.warn('[audio] audio-on cue failed', err);
+    }
+  }
+
   /**
    * Play a public MP3 through the master bus (mute/volume + recorder).
    * Resolves when the clip ends or is stopped. No-ops when muted.

@@ -3,25 +3,41 @@
     "type": "say",
     "tick": 0,
     "text": "Wait... where am I?",
-    "audio": "dialogues/wait... where am I.mp3"
+    "audio": "dialogues/wait... where am I.mp3",
+    "anim": "wakeLook",
+    "animFor": 3.5,
+    "loop": false,
+    "pauseAfter": 2.4
   },
   {
     "type": "say",
     "tick": 0,
     "text": "Who... am I?",
-    "audio": "dialogues/who am I.mp3"
+    "audio": "dialogues/who am I.mp3",
+    "anim": "wakeStand",
+    "animFor": 5,
+    "loop": false,
+    "wait_until_dialogue_says": 1.5,
+    "pauseAfter": 2.0
   },
   {
     "type": "say",
     "tick": 0,
     "text": "It's so cold... and so dark.",
-    "audio": "dialogues/It's so cold... and so dark..mp3"
+    "audio": "dialogues/It's so cold... and so dark..mp3",
+    "anim": "feelCold",
+    "animFor": 4.5,
+    "loop": true,
+    "pauseAfter": 2.8
   },
   {
     "type": "say",
     "tick": 0,
     "text": "...Is anyone there?",
-    "audio": "dialogues/...Is anyone there.mp3"
+    "audio": "dialogues/...Is anyone there.mp3",
+    "anim": "alertLook",
+    "animFor": 4.0,
+    "loop": true
   },
   {
     "type": "ping",

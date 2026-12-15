@@ -49,6 +49,11 @@ export class StoryDirector {
           atHour,
           text: event.text,
           audio: event.audio,
+          anim: event.anim,
+          animForMs: event.animForMs,
+          animLoop: event.animLoop,
+          waitUntilDialogueSaysMs: event.waitUntilDialogueSaysMs,
+          pauseAfterMs: event.pauseAfterMs,
           message: event.text,
         });
         return false;

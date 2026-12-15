@@ -56,6 +56,16 @@ export interface SimStepEvent {
   text?: string;
   /** Optional `/dialogues/...` (or other public) audio URL. */
   audio?: string;
+  /** Optional man animation key for this line. */
+  anim?: string;
+  /** How long that anim runs for this line (ms). */
+  animForMs?: number;
+  /** Repeat the clip for `animForMs` when true; once+hold when false. */
+  animLoop?: boolean;
+  /** Delay after anim starts before toast/audio (ms). */
+  waitUntilDialogueSaysMs?: number;
+  /** Rest after this line before the next (ms). */
+  pauseAfterMs?: number;
 }
 
 export function createSimCore(

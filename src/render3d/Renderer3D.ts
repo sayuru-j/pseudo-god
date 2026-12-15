@@ -197,12 +197,35 @@ type ManAnimKey =
   | 'idle'
   | 'look'
   | 'walk'
+  | 'sickWalk'
   | 'run'
   | 'drink'
   | 'eat'
   | 'sleep'
+  | 'wakeLook'
+  | 'wakeStand'
+  | 'feelCold'
+  | 'alertLook'
   | 'pick'
   | 'die';
+
+/** Story / dialogue-authored clip names → mixer keys. */
+const STORY_ANIM_KEYS: ReadonlySet<string> = new Set([
+  'idle',
+  'look',
+  'sleep',
+  'wakeLook',
+  'wakeStand',
+  'feelCold',
+  'alertLook',
+  'walk',
+  'sickWalk',
+  'run',
+  'drink',
+  'eat',
+  'pick',
+  'die',
+]);
 
 const MAN_LEGACY_URL = '/models/man.glb';
 
@@ -210,15 +233,40 @@ const MAN_LEGACY_URL = '/models/man.glb';
 const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
   { key: 'idle', url: '/models/man/man_idle.glb', prefer: /idle/i },
   { key: 'walk', url: '/models/man/man_walking.glb', prefer: /walk/i },
+  {
+    key: 'sickWalk',
+    url: '/models/man/man_sick_walk.glb',
+    prefer: /sick|shaky|elderly|walk/i,
+  },
   { key: 'run', url: '/models/man/man_running.glb', prefer: /run/i },
   { key: 'drink', url: '/models/man/man_drinking.glb', prefer: /drink/i },
   { key: 'eat', url: '/models/man/man_eating.glb', prefer: /eat|drink/i },
   { key: 'sleep', url: '/models/man/man_sleeping.glb', prefer: /sleep/i },
+  {
+    key: 'wakeLook',
+    url: '/models/man/man_wake_up_and_look.glb',
+    prefer: /wake|look|get.?up/i,
+  },
+  {
+    key: 'wakeStand',
+    url: '/models/man/man_wake_up_and_stand.glb',
+    prefer: /wake|stand|get.?up/i,
+  },
+  {
+    key: 'feelCold',
+    url: '/models/man/man_feeling_cold.glb',
+    prefer: /cold|shiver|idle/i,
+  },
+  {
+    key: 'alertLook',
+    url: '/models/man/man_alert_look.glb',
+    prefer: /alert|look|search|scan/i,
+  },
   { key: 'pick', url: '/models/man/man_picking.glb', prefer: /collect|pick|gather/i },
   { key: 'die', url: '/models/man/man_dying.glb', prefer: /dead|die|dying/i },
 ];
 
-const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'run']);
+const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'sickWalk', 'run']);
 
 /**
  * Native stance-foot ground speed (world units / second) at mixer timeScale 1.
@@ -516,6 +564,8 @@ export class Renderer3D {
   private viewRadius = 30;
   private clipMode: 'none' | 'multi' = 'none';
   private animKey: ManAnimKey | null = null;
+  /** Story / dialogue override — wins over sim `man.action` while set. */
+  private forcedAnimKey: ManAnimKey | null = null;
   private limbs: LowPolyLimbs | null = null;
   private walkPhase = 0;
   private walkBlend = 0;
@@ -755,9 +805,27 @@ export class Renderer3D {
     this.showEmptyPlayToast('That berry was bad');
   }
 
-  /** Story / character line over the man (no TTS — clips play via DialoguePlayer). */
-  presentDialogue(text: string): void {
-    this.showEmptyPlayToast(text, { tts: false, holdMs: 0, follow: true });
+  /**
+   * Story / character line over the man (no TTS — clips via DialoguePlayer).
+   * Pass `text: null` to start the anim only (dialogue delayed by
+   * `wait_until_dialogue_says`).
+   */
+  presentDialogue(
+    text: string | null,
+    anim?: string,
+    animForMs?: number,
+    animLoop?: boolean,
+  ): void {
+    if (anim) {
+      const loop =
+        animLoop !== undefined
+          ? animLoop
+          : animForMs !== undefined && animForMs > 0;
+      this.setForcedManAnim(anim, { loop });
+    }
+    if (text != null && text.trim()) {
+      this.showEmptyPlayToast(text, { tts: false, holdMs: 0, follow: true });
+    }
   }
 
   clearDialogue(): void {
@@ -767,6 +835,48 @@ export class Renderer3D {
     }
     this.emptyPlayToastFollow = false;
     this.emptyPlayToastEl?.classList.remove('is-visible');
+  }
+
+  /**
+   * Force a mixer clip (story intro, etc.). Pass null to return to sim-driven anim.
+   * Unknown names are ignored. `loop: true` repeats for authored `animFor` beats.
+   */
+  setForcedManAnim(
+    key: string | null,
+    opts?: { loop?: boolean },
+  ): void {
+    if (key == null) {
+      this.forcedAnimKey = null;
+      return;
+    }
+    if (!STORY_ANIM_KEYS.has(key)) {
+      console.warn('[render3d] unknown forced anim', key);
+      return;
+    }
+    const anim = key as ManAnimKey;
+    const action = this.manActions.get(anim);
+    if (!action) {
+      console.warn('[render3d] forced anim not loaded', key);
+      return;
+    }
+    this.forcedAnimKey = anim;
+    if (opts?.loop === true) {
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.clampWhenFinished = false;
+    } else if (opts?.loop === false) {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    } else if (anim === 'wakeLook' || anim === 'wakeStand') {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    }
+    // Same key again (next line) — restart so the loop beat is fresh.
+    if (this.animKey === anim) {
+      action.reset().setEffectiveWeight(1).play();
+    } else {
+      // Force applyManAnim to crossfade on the next frame.
+      this.animKey = null;
+    }
   }
 
   private framePlayCamera(): void {
@@ -2146,7 +2256,7 @@ export class Renderer3D {
       gameAudio.setMuted(muteCheck.checked);
       this.updateEmptyPlayMuteUi();
       this.onMuteChange?.(muteCheck.checked);
-      if (!muteCheck.checked) speakDialogue('Audio on');
+      if (!muteCheck.checked) void gameAudio.playAudioOnCue();
     });
     devCheck.checked = this.emptyPlayShowDevTools;
     devCheck.addEventListener('change', () => {
@@ -2212,7 +2322,7 @@ export class Renderer3D {
       this.updateEmptyPlayMuteUi();
       this.syncEmptyPlaySettingsUi();
       this.onMuteChange?.(muted);
-      if (!muted) speakDialogue('Audio on');
+      if (!muted) void gameAudio.playAudioOnCue();
     });
 
     corner.append(settingsWrap, mute);
@@ -2854,6 +2964,8 @@ export class Renderer3D {
     man.fromX = man.x;
     man.fromY = man.y;
     man.moveT = wantMove ? 0.5 : 1;
+    // Drive `man.isSick` so resolveManAnimKey can pick sickWalk.
+    man.sickRemainingHours = this.emptyPlaySickRemainS > 0 ? 1 : 0;
     if (dead) {
       man.action = 'dead';
     } else if (!busy) {
@@ -4296,10 +4408,17 @@ export class Renderer3D {
       if (!src) continue;
       const clip = inplaceClip(src, locked, hipsBindXZ);
       const action = this.mixer.clipAction(clip);
-      if (key === 'die' || key === 'pick' || key === 'eat') {
+      if (
+        key === 'die' ||
+        key === 'pick' ||
+        key === 'eat' ||
+        key === 'wakeLook' ||
+        key === 'wakeStand'
+      ) {
         action.setLoop(THREE.LoopOnce, 1);
         action.clampWhenFinished = true;
       } else {
+        // alertLook / sleep / idle / loco — loop while the state holds.
         action.setLoop(THREE.LoopRepeat, Infinity);
       }
       action.setEffectiveWeight(0);
@@ -4547,7 +4666,11 @@ export class Renderer3D {
       const native = key === 'run' ? RUN_CLIP_NATIVE_SPEED : WALK_CLIP_NATIVE_SPEED;
       if (locoSpeed > 0.04) {
         const playback =
-          key === 'run' ? RUN_ANIM_PLAYBACK : key === 'walk' ? WALK_ANIM_PLAYBACK : 1;
+          key === 'run'
+            ? RUN_ANIM_PLAYBACK
+            : key === 'walk' || key === 'sickWalk'
+              ? WALK_ANIM_PLAYBACK
+              : 1;
         const paced = (locoSpeed / native) * playback;
         const target = THREE.MathUtils.clamp(
           paced,
@@ -4689,6 +4812,9 @@ export class Renderer3D {
     scared: boolean,
     arrived: boolean,
   ): ManAnimKey {
+    if (this.forcedAnimKey && this.manActions.has(this.forcedAnimKey)) {
+      return this.forcedAnimKey;
+    }
     if (!man.alive || man.action === 'dead') {
       return this.manActions.has('die') ? 'die' : 'idle';
     }
@@ -4718,6 +4844,7 @@ export class Renderer3D {
       (locoSpeed > (wasLoco ? 0.02 : 0.04) || man.moving || man.action === 'walk');
     if (wantLoco) {
       if (scared && this.manActions.has('run')) return 'run';
+      if (man.isSick && this.manActions.has('sickWalk')) return 'sickWalk';
       if (this.manActions.has('walk')) return 'walk';
       if (this.manActions.has('run')) return 'run';
       return 'idle';
