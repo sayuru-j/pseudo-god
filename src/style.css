@@ -1032,7 +1032,28 @@ body {
   pointer-events: none !important;
 }
 
-body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #pause-menu:not([hidden])) > #r3d-stats {
+/* In-game Settings open: hide Play HUD, keep settings corner visible. */
+#app.app-settings #hud,
+#app.app-settings #minimap,
+#app.app-settings #hover-label,
+#app.app-settings #thought-bubble,
+#app.app-settings #vid-toolbar,
+#app.app-settings #vid-rec-badge,
+#app.app-settings #play-clock,
+#app.app-settings #play-stats,
+#app.app-settings #play-inventory,
+#app.app-settings #play-action-bar,
+#app.app-settings #play-default-actions,
+#app.app-settings #play-sick-icon,
+#app.app-settings #play-toast,
+#app.app-settings #play-death,
+#app.app-settings #play-dist-debug,
+#app.app-settings #play-mute {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #pause-menu:not([hidden])) > #r3d-stats {
   display: none;
 }
 

@@ -2093,6 +2093,8 @@ export class Renderer3D {
       document.removeEventListener('pointerdown', this.emptyPlaySettingsDocClose);
       this.emptyPlaySettingsDocClose = null;
     }
+    const app = this.host.closest('#app') ?? this.host.parentElement;
+    app?.classList.remove('app-settings');
     this.emptyPlayCornerEl?.remove();
     this.emptyPlayCornerEl = null;
     this.emptyPlayMuteBtn = null;
@@ -2109,6 +2111,9 @@ export class Renderer3D {
     btn.classList.toggle('is-open', open);
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
     panel.hidden = !open;
+    // Hide the rest of the Play HUD while Settings is open (same idea as Esc).
+    const app = this.host.closest('#app') ?? this.host.parentElement;
+    app?.classList.toggle('app-settings', open);
     const muteCheck = panel.querySelector(
       '[data-play-settings-mute]',
     ) as HTMLInputElement | null;
