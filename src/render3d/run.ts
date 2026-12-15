@@ -25,10 +25,17 @@ import {
   stepSimMinute,
   type SimCore,
 } from '../simCore';
+import { createEditorSim, EDITOR_WORLD_SEED } from '../editor/createEditorSim';
+import { EditorDocument } from '../editor/editorDocument';
+import { MapEditorPanel } from '../editor/mapEditorPanel';
 import { loadStory } from '../story/loadStory';
 import { loadStoryIndex } from '../story/storyIndex';
 import { StoryDirector } from '../story/storyDirector';
-import { StoryLoadError, type LoadedStory } from '../story/types';
+import {
+  StoryLoadError,
+  type LoadedStory,
+  type StoryMap,
+} from '../story/types';
 import { GOD_MODE, Ui } from '../ui';
 import {
   readDebugGodFlag,
@@ -159,8 +166,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   const storyFlag = readStoryFlag();
   const skipMainMenu = shouldSkipMainMenu();
-  /** `menu` = title screen + orbiting backdrop; `play` = normal run. */
-  let appMode: 'menu' | 'play' = skipMainMenu ? 'play' : 'menu';
+  /** `menu` = title; `play` = Adventure/Story; `edit` = map editor. */
+  let appMode: 'menu' | 'play' | 'edit' = skipMainMenu ? 'play' : 'menu';
   let paused = false;
   let extrasOverride: EnvSyncExtras | null = null;
   let speed = readFastFlag() ? 10 : 1;
@@ -188,12 +195,20 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   /** Cached `/stories/index.json` titles by id (for HUD + URL boots). */
   let storyTitles = new Map<string, string>();
   let storyTitlesReady = false;
+  /** Live editor document (null outside edit / editor-test). */
+  let editorDoc: EditorDocument | null = null;
+  /** When set, Esc from play returns to the editor with this doc. */
+  let editorReturnDoc: EditorDocument | null = null;
+  let editorPainting = false;
+  let editorStrokeDirty = false;
+  let editorSpacePan = false;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
   let cinePanel!: CinematicPanel;
   let mainMenu!: MainMenu;
   let pauseMenu!: PauseMenu;
+  let editorPanel!: MapEditorPanel;
 
   let pendingContinue: GameState | null = null;
   // Autosave prompt only when skipping the menu (URL flags / direct test entry).
@@ -542,6 +557,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     appMode = 'menu';
     paused = true;
     pauseMenu.setOpen(false);
+    editorPanel.setOpen(false);
+    view.setEditorStartMarker(null);
     appRoot.classList.add('app-menu');
     setStrikeMode(false);
     setPingMode(false);
@@ -564,6 +581,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   };
 
   const startAdventure = (seed: number): void => {
+    editorDoc = null;
+    editorReturnDoc = null;
+    editorPanel.setOpen(false);
+    view.setEditorStartMarker(null);
     appMode = 'play';
     appRoot.classList.remove('app-menu');
     mainMenu.setOpen(false);
@@ -586,8 +607,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       mainMenu.setOpen(false);
       pauseMenu.setOpen(false);
       cinePanel.setOpen(false);
+      editorPanel.setOpen(false);
       view.setManVisible(true);
       view.setOrbit(false);
+      view.setEditorStartMarker(null);
       loadFromStory(story, storyTitles.get(name));
       paused = false;
       view.setPanningEnabled(!recording && !strikeMode && !pingMode);
@@ -600,8 +623,134 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
   };
 
+  const applyEditorWorld = (): void => {
+    if (!editorDoc) return;
+    sim = createEditorSim(editorDoc.toStoryMap());
+    diedLogged = false;
+    hourAcc = 0;
+    view.setWorld(sim.world);
+    view.setFollow(false);
+    view.setManVisible(false);
+    view.setEditorStartMarker(editorDoc.start);
+    ui.setStoryTitle('Map editor');
+    prevPos = null;
+  };
+
+  const enterEditorMode = (doc: EditorDocument): void => {
+    editorDoc = doc;
+    editorReturnDoc = null;
+    editorPainting = false;
+    editorStrokeDirty = false;
+    appMode = 'edit';
+    paused = true;
+    activeStory = null;
+    activeStoryTitle = null;
+    storyDirector = null;
+    appRoot.classList.remove('app-menu');
+    mainMenu.setOpen(false);
+    pauseMenu.setOpen(false);
+    cinePanel.setOpen(false);
+    editorPanel.setOpen(true);
+    clearSeedParam();
+    clearStoryParam();
+    applyEditorWorld();
+    view.setOrbit(false);
+    view.setPanningEnabled(false);
+    view.focusAt(doc.size * 0.5, doc.size * 0.5);
+    view.setCameraFraming({
+      baseRatio: 0.45,
+      phi: Math.PI * 0.32,
+      immediate: true,
+    });
+    editorPanel.setStatus(
+      `${doc.size}×${doc.size} · start (${doc.start.x},${doc.start.y})`,
+    );
+  };
+
+  const exitEditorToMenu = (): void => {
+    editorDoc = null;
+    editorReturnDoc = null;
+    editorPanel.setOpen(false);
+    view.setEditorStartMarker(null);
+    load(DEFAULT_SEED, { persistUrl: false });
+    enterMenuBackdrop();
+  };
+
+  const openEditorNew = (size: number): void => {
+    enterEditorMode(EditorDocument.createBlank(size));
+  };
+
+  const openEditorStory = async (id: string): Promise<void> => {
+    try {
+      const res = await fetch(`/stories/${id}/map.json`);
+      if (!res.ok) {
+        throw new StoryLoadError(
+          `Failed to load /stories/${id}/map.json (HTTP ${res.status})`,
+        );
+      }
+      const raw: unknown = await res.json();
+      enterEditorMode(EditorDocument.fromJson(raw, id));
+    } catch (err) {
+      const message =
+        err instanceof StoryLoadError || err instanceof Error
+          ? err.message
+          : String(err);
+      showStoryBootError(appRoot, message);
+    }
+  };
+
+  const refreshEditorAfterEdit = (): void => {
+    if (!editorDoc || appMode !== 'edit') return;
+    applyEditorWorld();
+    editorPanel.setStatus(
+      `${editorDoc.size}×${editorDoc.size} · start (${editorDoc.start.x},${editorDoc.start.y})`,
+    );
+  };
+
+  const runEditorTest = (): void => {
+    if (!editorDoc) return;
+    let map: StoryMap;
+    try {
+      map = editorDoc.validate();
+    } catch (err) {
+      const message =
+        err instanceof StoryLoadError || err instanceof Error
+          ? err.message
+          : String(err);
+      editorPanel.setStatus(message, 'error');
+      return;
+    }
+    editorReturnDoc = editorDoc;
+    editorPanel.setOpen(false);
+    view.setEditorStartMarker(null);
+    const story: LoadedStory = {
+      name: '__editor_test__',
+      seed: EDITOR_WORLD_SEED,
+      map,
+      timeline: [],
+    };
+    appMode = 'play';
+    appRoot.classList.remove('app-menu');
+    mainMenu.setOpen(false);
+    pauseMenu.setOpen(false);
+    view.setManVisible(true);
+    view.setOrbit(false);
+    loadFromStory(story, 'Editor test');
+    // Keep editorReturnDoc; loadFromStory clears activeStory paths but we set return doc above.
+    editorDoc = null;
+    paused = false;
+    view.setPanningEnabled(!recording && !strikeMode && !pingMode);
+  };
+
+  const returnToEditorFromTest = (): void => {
+    if (!editorReturnDoc) return;
+    const doc = editorReturnDoc;
+    editorReturnDoc = null;
+    enterEditorMode(doc);
+  };
+
   const openPauseMenu = (): void => {
-    if (appMode !== 'play' || cineBusy) return;
+    if (appMode !== 'play' || cineBusy || editorReturnDoc) return;
     paused = true;
     pauseMenu.setOpen(true);
   };
@@ -620,16 +769,79 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     cinePanel.setOpen(false);
     photo.close();
     closePauseMenu(false);
+    editorDoc = null;
+    editorReturnDoc = null;
     clearSeedParam();
     clearStoryParam();
     load(DEFAULT_SEED, { persistUrl: false });
     enterMenuBackdrop();
   };
 
+  editorPanel = new MapEditorPanel(appRoot, {
+    onToolChange: () => {
+      editorPanel.setStatus(`Tool: ${editorPanel.getTool()}`);
+    },
+    onTileTypeChange: () => {},
+    onBrushSizeChange: () => {},
+    onUndo: () => {
+      if (!editorDoc || appMode !== 'edit') return;
+      if (editorDoc.undo()) refreshEditorAfterEdit();
+    },
+    onRedo: () => {
+      if (!editorDoc || appMode !== 'edit') return;
+      if (editorDoc.redo()) refreshEditorAfterEdit();
+    },
+    onExport: () => {
+      if (!editorDoc) return;
+      try {
+        const json = editorDoc.validate();
+        const blob = new Blob(
+          [JSON.stringify(editorDoc.toJson(), null, 2) + '\n'],
+          { type: 'application/json' },
+        );
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'map.json';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        editorPanel.setStatus(
+          `Exported ${json.size}×${json.size} map.json`,
+        );
+      } catch (err) {
+        const message =
+          err instanceof StoryLoadError || err instanceof Error
+            ? err.message
+            : String(err);
+        editorPanel.setStatus(message, 'error');
+      }
+    },
+    onImportFile: (file) => {
+      void (async () => {
+        try {
+          const text = await file.text();
+          const raw: unknown = JSON.parse(text);
+          enterEditorMode(EditorDocument.fromJson(raw, file.name || 'import'));
+        } catch (err) {
+          const message =
+            err instanceof StoryLoadError || err instanceof Error
+              ? err.message
+              : String(err);
+          editorPanel.setStatus(message, 'error');
+        }
+      })();
+    },
+    onTest: () => runEditorTest(),
+    onBack: () => exitEditorToMenu(),
+  });
+
   mainMenu = new MainMenu(appRoot, {
     onAdventureStart: (seed) => startAdventure(seed),
     onStoryStart: (name) => {
       void startStory(name);
+    },
+    onEditorNew: (size) => openEditorNew(size),
+    onEditorOpen: (id) => {
+      void openEditorStory(id);
     },
     onOpenRecorderSettings: () => {
       cinePanel.setOpen(true);
@@ -791,6 +1003,62 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     enterMenuBackdrop();
   }
 
+  const applyEditorPaintAt = (tile: { x: number; y: number }): boolean => {
+    if (!editorDoc || appMode !== 'edit') return false;
+    const tool = editorPanel.getTool();
+    if (tool === 'start') {
+      return editorDoc.setStart(tile.x, tile.y);
+    }
+    if (tool === 'fill') {
+      return editorDoc.fillAt(tile.x, tile.y, editorPanel.getTileType());
+    }
+    const type =
+      tool === 'eraser' ? 'sea' : editorPanel.getTileType();
+    return editorDoc.paintAt(
+      tile.x,
+      tile.y,
+      type,
+      editorPanel.getBrushSize(),
+    );
+  };
+
+  canvasHost.addEventListener('pointerdown', (e) => {
+    if (appMode !== 'edit' || !editorDoc) return;
+    if (e.button !== 0 || editorSpacePan) return;
+    const tile = view.pickTile(e.clientX, e.clientY);
+    if (!tile) return;
+    e.preventDefault();
+    e.stopPropagation();
+    editorDoc.beginStroke();
+    editorPainting = true;
+    editorStrokeDirty = applyEditorPaintAt(tile);
+    canvasHost.setPointerCapture(e.pointerId);
+    const tool = editorPanel.getTool();
+    if (tool === 'fill' || tool === 'start') {
+      editorPainting = false;
+      if (editorStrokeDirty) refreshEditorAfterEdit();
+      else editorDoc.discardStroke();
+    }
+  });
+  canvasHost.addEventListener('pointermove', (e) => {
+    if (!editorPainting || appMode !== 'edit' || !editorDoc) return;
+    const tile = view.pickTile(e.clientX, e.clientY);
+    if (!tile) return;
+    if (applyEditorPaintAt(tile)) editorStrokeDirty = true;
+  });
+  const endEditorStroke = (e: PointerEvent): void => {
+    if (!editorPainting) return;
+    editorPainting = false;
+    if (canvasHost.hasPointerCapture(e.pointerId)) {
+      canvasHost.releasePointerCapture(e.pointerId);
+    }
+    if (editorStrokeDirty) refreshEditorAfterEdit();
+    else editorDoc?.discardStroke();
+    editorStrokeDirty = false;
+  };
+  canvasHost.addEventListener('pointerup', endEditorStroke);
+  canvasHost.addEventListener('pointercancel', endEditorStroke);
+
   // God strike / ping: targeting modes queue sim effects (ping applies next tick).
   if (GOD_MODE) {
     canvasHost.addEventListener(
@@ -871,6 +1139,20 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   // Tile hover label via terrain raycast (same role as 2D screenToGrid pick).
   canvasHost.addEventListener('pointermove', (e) => {
+    if (appMode === 'edit') {
+      const tile = view.pickTile(e.clientX, e.clientY);
+      if (!tile || !editorDoc) {
+        ui.setHoverLabel(null);
+        return;
+      }
+      const t = editorDoc.tiles[tile.y]![tile.x]!;
+      ui.setHoverLabel(
+        `${TILE_LABELS[t] ?? t} (${tile.x},${tile.y})`,
+        e.clientX,
+        e.clientY,
+      );
+      return;
+    }
     if (appMode !== 'play' || pauseMenu.isOpen() || recording || strikeMode || pingMode) {
       ui.setHoverLabel(null);
       return;
@@ -906,9 +1188,21 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         return;
       }
       if (appMode === 'menu') {
-        if (mainMenu.isAdventureOpen() || mainMenu.isStoryOpen()) {
+        if (
+          mainMenu.isAdventureOpen() ||
+          mainMenu.isStoryOpen() ||
+          mainMenu.isEditorOpen()
+        ) {
           mainMenu.closeAdventurePanel();
         }
+        return;
+      }
+      if (appMode === 'edit') {
+        // Stay in the editor (Back button returns to the menu).
+        return;
+      }
+      if (appMode === 'play' && editorReturnDoc) {
+        returnToEditorFromTest();
         return;
       }
       if (pauseMenu.isOpen()) closePauseMenu(true);
@@ -919,6 +1213,40 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     if (inField) return;
     void gameAudio.unlock();
 
+    if (e.code === 'Space') {
+      if (appMode === 'edit') {
+        e.preventDefault();
+        if (!editorSpacePan) {
+          editorSpacePan = true;
+          view.setPanningEnabled(true);
+        }
+        return;
+      }
+    }
+
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      appMode === 'edit' &&
+      editorDoc &&
+      !e.altKey
+    ) {
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (editorDoc.redo()) refreshEditorAfterEdit();
+        } else if (editorDoc.undo()) {
+          refreshEditorAfterEdit();
+        }
+        return;
+      }
+      if (key === 'y') {
+        e.preventDefault();
+        if (editorDoc.redo()) refreshEditorAfterEdit();
+        return;
+      }
+    }
+
     if (appMode === 'menu') {
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
@@ -926,6 +1254,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       }
       return;
     }
+
+    if (appMode === 'edit') return;
 
     if (pauseMenu.isOpen()) return;
 
@@ -1001,6 +1331,13 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       const next = !viewSettings.overview;
       applyViewPatch({ overview: next });
     }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (!editorSpacePan) return;
+    editorSpacePan = false;
+    if (appMode === 'edit') view.setPanningEnabled(false);
   });
 
   window.addEventListener('pointerdown', () => {

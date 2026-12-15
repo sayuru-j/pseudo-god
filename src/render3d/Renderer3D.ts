@@ -232,6 +232,9 @@ export class Renderer3D {
   private readonly propRoot = new THREE.Group();
   private readonly manGroup = new THREE.Group();
   private readonly manOutline: ManOutline;
+  /** Story map editor start-tile marker (hidden outside the editor). */
+  private readonly editorStartRoot = new THREE.Group();
+  private editorStartMesh: THREE.Mesh | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -363,12 +366,14 @@ export class Renderer3D {
     this.collisionDebugRoot.visible = false;
     this.sightDebugRoot.visible = false;
     this.pingDebugRoot.visible = false;
+    this.editorStartRoot.visible = false;
     this.scene.add(
       this.propRoot,
       this.manGroup,
       this.collisionDebugRoot,
       this.sightDebugRoot,
       this.pingDebugRoot,
+      this.editorStartRoot,
     );
     this.manGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -422,6 +427,34 @@ export class Renderer3D {
   setManVisible(on: boolean): void {
     this.manGroup.visible = on;
     this.manOutline.setEnabled(on);
+  }
+
+  /**
+   * Place or clear the Story editor start marker at tile centre.
+   * Pass `null` to hide. Does not affect sim or terrain.
+   */
+  setEditorStartMarker(tile: { x: number; y: number } | null): void {
+    if (!tile) {
+      this.editorStartRoot.visible = false;
+      return;
+    }
+    if (!this.editorStartMesh) {
+      const geo = new THREE.ConeGeometry(0.35, 1.1, 6);
+      geo.translate(0, 0.55, 0);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf0c440,
+        depthTest: true,
+      });
+      this.editorStartMesh = new THREE.Mesh(geo, mat);
+      this.editorStartMesh.castShadow = false;
+      this.editorStartMesh.receiveShadow = false;
+      this.editorStartRoot.add(this.editorStartMesh);
+    }
+    const wx = tile.x + 0.5;
+    const wz = tile.y + 0.5;
+    const wy = this.env.sampleSurfaceY(wx, wz);
+    this.editorStartRoot.position.set(wx, wy, wz);
+    this.editorStartRoot.visible = true;
   }
 
   /** Stop tracking the man (e.g. after a pan). */
