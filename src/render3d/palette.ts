@@ -66,6 +66,7 @@ export const Palette = {
   manShirt: '#ec3f1c',
   manSkin: '#eec3af',
   manHair: '#1e0603',
+  manGhost: '#afa9a3',
 
   // Lighting / atmosphere (folio day defaults)
   sun: '#ffd2c2',

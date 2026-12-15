@@ -359,7 +359,7 @@ export class Renderer3D {
     // Scale once at construction — ManController never rewrites it.
     this.manGroup.scale.setScalar(1.3);
     this.manCtrl = new ManController(this.manGroup);
-    this.manOutline = new ManOutline(this.manGroup);
+    this.manOutline = new ManOutline(this.manGroup, () => this.env.ctx.lighting.colorUniform.rgb);
     this.mountLowPolyPerson();
 
     this.collisionDebugRoot.visible = false;

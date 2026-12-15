@@ -4,43 +4,25 @@ import {
   cameraPosition,
   color,
   float,
+  mix,
   modelWorldMatrix,
   modelWorldMatrixInverse,
   normalLocal,
+  normalView,
   positionLocal,
-  time,
+  positionViewDirection,
   vec4,
 } from 'three/tsl'
 import { Palette } from './palette'
 
-/** Dim shadow body inside the line (cool purple-grey, `Palette.rockDark`). */
-const FILL_HEX = Palette.rockDark
-const FILL_ALPHA = 0.28
-/** Light line around the hidden silhouette. */
-const HULL_HEX = '#fff2e8'
-/** Hull thickness along the vertex normal (world metres). */
-const HULL_OFFSET_M = 0.018
-/** Hull alpha pulses between these on a `HULL_PULSE_S` sine. */
-const HULL_ALPHA_MIN = 0.75
-const HULL_ALPHA_MAX = 1
-const HULL_PULSE_S = 1.6
-/**
- * Fill and hull are pulled this far towards the camera (along the view ray,
- * so the silhouette does not move). An occluder has to be at least this far
- * in front of him to count: soles sunk in the ground and the hull skirt
- * under his feet do not.
- */
+const FILL_ALPHA = 0.35
+const DEBUG_HULL_OFFSET = 0.018
+// Pull the ghost a little closer so the ground against his soles does not occlude him.
 const GHOST_PULL_M = 0.15
 
-/**
- * Draw order. Fill and the real man are opaque-list (after every scenery
- * depth writer, which all sit at renderOrder ≤ 2); mask and hull are
- * transparent-list, so they follow the whole opaque list.
- */
+// Test scenery depth before the real man writes his depth.
 const ORDER_FILL = 1000
 const ORDER_MAN = 1000.5
-const ORDER_MASK = 1000.75
-const ORDER_HULL = 1001
 
 const DEBUG_FILL_HEX = '#ff00ff'
 const DEBUG_FILL_ALPHA = 0.6
@@ -57,28 +39,8 @@ function debugOutlineEnabled(): boolean {
 }
 
 /**
- * In-scene occlusion X-ray for the man: a light line around a dim shadow body
- * wherever a solid occluder hides him.
- *
- * Three ghost layers per source mesh, all sharing its skeleton (or local
- * transform), all GreaterDepth so they only pass behind closer depth
- * (foliage alphaTest 0.35, trunks, rocks, terrain). Grass and the
- * contact-shadow blob keep depthWrite false and never trigger this.
- *
- * The man must never count as his own occluder (an arm in front of the
- * chest, a hem over the shorts), so the order is:
- *
- * 1. fill (1000)    — FrontSide body, flat dim colour. Drawn BEFORE the real
- *    man, so the depth buffer holds scenery only: it passes behind a tree,
- *    never behind another part of him.
- * 2. real man (1000.5) — his meshes are moved to the end of the opaque list.
- * 3. mask (1000.75) — after the man has already been drawn. Writes the far
- *    plane over his whole silhouette and leaves the colour buffer alone, so
- *    his own body (an arm over the chest, a hem over the shorts) is no longer
- *    "something in front". Pixels outside the silhouette keep the tree's depth.
- * 4. hull (1001)    — BackSide body inflated along the normal. GreaterDepth
- *    now fails inside him and passes only on the ring, where a tree or rock
- *    is still the closer depth.
+ * A scene-tinted silhouette with the same pose as the man. GreaterDepth
+ * draws it only where opaque terrain, rocks or canopy already cover him.
  */
 export class ManOutline {
   enabled = true
@@ -86,20 +48,17 @@ export class ManOutline {
   private readonly root: THREE.Object3D
   private readonly debug = debugOutlineEnabled()
   private readonly fillMaterial: THREE.MeshBasicNodeMaterial
-  private readonly hullMaterial: THREE.MeshBasicNodeMaterial
-  /** Null in debug mode (nothing is depth tested there). */
-  private readonly maskMaterial: THREE.MeshBasicNodeMaterial | null
+  private readonly debugHullMaterial: THREE.MeshBasicNodeMaterial | null
   private readonly ghosts: THREE.Object3D[] = []
   /** Real man meshes moved behind the fill -> their original renderOrder. */
   private readonly sourceOrders = new Map<THREE.Object3D, number>()
   /** Source geometry -> clone with position-welded normals (crack-free hull). */
   private readonly hullGeometries = new Map<THREE.BufferGeometry, THREE.BufferGeometry>()
 
-  constructor(manRoot: THREE.Object3D) {
+  constructor(manRoot: THREE.Object3D, sceneLight: () => THREE.Node<'vec3'>) {
     this.root = manRoot
-    this.fillMaterial = createFillMaterial(this.debug)
-    this.hullMaterial = createHullMaterial(this.debug)
-    this.maskMaterial = this.debug ? null : createMaskMaterial()
+    this.fillMaterial = createFillMaterial(this.debug, sceneLight)
+    this.debugHullMaterial = this.debug ? createDebugHullMaterial() : null
     if (this.debug) {
       console.info(
         '[render3d] manOutline debug mode (?debugOutline=1): magenta body + yellow hull, depthTest off',
@@ -136,10 +95,9 @@ export class ManOutline {
         mesh.renderOrder = ORDER_MAN
       }
       this.addGhost(mesh, mesh.geometry, this.fillMaterial, ORDER_FILL, 'fill')
-      if (this.maskMaterial) {
-        this.addGhost(mesh, mesh.geometry, this.maskMaterial, ORDER_MASK, 'mask')
+      if (this.debugHullMaterial) {
+        this.addGhost(mesh, this.hullGeometryFor(mesh.geometry), this.debugHullMaterial, ORDER_MAN, 'hull')
       }
-      this.addGhost(mesh, this.hullGeometryFor(mesh.geometry), this.hullMaterial, ORDER_HULL, 'hull')
     }
     for (const [source, hull] of this.hullGeometries) {
       if (live.has(source)) continue
@@ -154,7 +112,7 @@ export class ManOutline {
     }
   }
 
-  /** "Show man when hidden": adds / removes fill, mask and hull together. */
+  /** "Show man when hidden": adds or removes the silhouette. */
   setEnabled(on: boolean): void {
     if (this.enabled === on) return
     this.enabled = on
@@ -166,8 +124,7 @@ export class ManOutline {
     this.disposeGhosts()
     this.disposeHullGeometries()
     this.fillMaterial.dispose()
-    this.hullMaterial.dispose()
-    this.maskMaterial?.dispose()
+    this.debugHullMaterial?.dispose()
   }
 
   /** One ghost layer locked to `source`: same skeleton, parent and local transform. */
@@ -309,7 +266,7 @@ function offsetPosition(normalOffset: number, rayOffset: number) {
  * Dim body. Opaque-list (so it can draw before the real man) with explicit
  * alpha blending; depth test unchanged from the working occlusion pass.
  */
-function createFillMaterial(debug: boolean): THREE.MeshBasicNodeMaterial {
+function createFillMaterial(debug: boolean, sceneLight: () => THREE.Node<'vec3'>): THREE.MeshBasicNodeMaterial {
   if (debug) {
     const mat = new THREE.MeshBasicNodeMaterial({
       transparent: true,
@@ -343,74 +300,22 @@ function createFillMaterial(debug: boolean): THREE.MeshBasicNodeMaterial {
   })
   mat.toneMapped = false
   mat.positionNode = offsetPosition(0, -GHOST_PULL_M)
-  // Flat #7c7691 @ 0.28, no rim. Values stay ≤ 1 (no bloom).
-  mat.outputNode = Fn(() => vec4(color(FILL_HEX), float(FILL_ALPHA)))()
+  const facing = normalView.dot(positionViewDirection).abs().smoothstep(0.08, 0.7)
+  const alpha = mix(float(0.14), float(FILL_ALPHA), facing)
+  mat.outputNode = Fn(() => vec4(mix(color(Palette.manGhost).rgb, sceneLight(), 0.36), alpha))()
   return mat
 }
 
-/**
- * After the man is drawn, stamp the far plane over every pixel of his
- * silhouette. Colour is left untouched (src 0 + dst 1). The hull then fails
- * GreaterDepth inside the body and can only survive outside it.
- *
- * A GreaterDepth mask can't do this: it sits on the same surface as the man,
- * so the test ties and nothing is written, and his back faces still pass.
- */
-function createMaskMaterial(): THREE.MeshBasicNodeMaterial {
+function createDebugHullMaterial(): THREE.MeshBasicNodeMaterial {
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
-    depthTest: true,
-    depthWrite: true,
-    depthFunc: THREE.AlwaysDepth,
-    side: THREE.DoubleSide,
-    fog: false,
-    blending: THREE.CustomBlending,
-    blendSrc: THREE.ZeroFactor,
-    blendDst: THREE.OneFactor,
-  })
-  mat.forceSinglePass = true
-  mat.toneMapped = false
-  // Window depth 1 = far plane (reversed depth is off). Farther than any hull fragment.
-  mat.depthNode = float(1)
-  mat.outputNode = Fn(() => vec4(float(0), float(0), float(0), float(0)))()
-  return mat
-}
-
-/** Inverted hull: the line. */
-function createHullMaterial(debug: boolean): THREE.MeshBasicNodeMaterial {
-  if (debug) {
-    const mat = new THREE.MeshBasicNodeMaterial({
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.BackSide,
-      fog: false,
-    })
-    mat.toneMapped = false
-    mat.positionNode = offsetPosition(HULL_OFFSET_M, 0)
-    mat.outputNode = Fn(() => vec4(color(DEBUG_HULL_HEX), float(DEBUG_HULL_ALPHA)))()
-    return mat
-  }
-
-  const mat = new THREE.MeshBasicNodeMaterial({
-    transparent: true,
-    depthTest: true,
+    depthTest: false,
     depthWrite: false,
-    depthFunc: THREE.GreaterDepth,
     side: THREE.BackSide,
     fog: false,
-    // Bias the ring closer so the ground under his soles does not count.
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
   })
   mat.toneMapped = false
-  mat.positionNode = offsetPosition(HULL_OFFSET_M, -GHOST_PULL_M)
-  // #fff2e8, alpha 0.75–1.0 on a 1.6 s sine. Values stay ≤ 1 (no bloom).
-  mat.outputNode = Fn(() => {
-    const wave = time.mul((Math.PI * 2) / HULL_PULSE_S).sin().mul(0.5).add(0.5)
-    const alpha = float(HULL_ALPHA_MIN).add(wave.mul(HULL_ALPHA_MAX - HULL_ALPHA_MIN))
-    return vec4(color(HULL_HEX), alpha)
-  })()
+  mat.positionNode = offsetPosition(DEBUG_HULL_OFFSET, 0)
+  mat.outputNode = Fn(() => vec4(color(DEBUG_HULL_HEX), float(DEBUG_HULL_ALPHA)))()
   return mat
 }
