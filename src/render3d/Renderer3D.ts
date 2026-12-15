@@ -5,9 +5,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { REAL_SECONDS_PER_GAME_HOUR, TILE_METERS } from '../iso';
-import { INVENTORY_SIZE, Man, type ManStats } from '../man';
+import { INVENTORY_SIZE, Man, RATES, type ManStats } from '../man';
 import { ITEM_LABELS, type ItemId } from '../recipes';
 import { START_GAME_HOURS } from '../simCore';
+import { setStatMeter, statMeterMarkup } from '../statMeter';
 import type { TileType } from '../world';
 import {
   isBerryTile,
@@ -80,7 +81,7 @@ const EMPTY_PLAY_BERRY_HUNGER_RELIEF = 30;
 const EMPTY_PLAY_POISON_ENERGY_DRAIN = 35;
 const EMPTY_PLAY_POISON_THIRST_HIT = 25;
 /** Poison sickness length (Adventure sickDurationHours → real seconds). */
-const EMPTY_PLAY_SICK_DURATION_S = 6 * REAL_SECONDS_PER_GAME_HOUR;
+const EMPTY_PLAY_SICK_DURATION_S = RATES.sickDurationHours * REAL_SECONDS_PER_GAME_HOUR;
 /** How long the sick icon stays above the man before docking to stats. */
 const EMPTY_PLAY_SICK_ICON_OVERHEAD_S = 5;
 /** Extra awake energy drain while sick: 20% of max per game hour. */
@@ -268,16 +269,17 @@ const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
 
 const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'sickWalk', 'run']);
 
-/** Continuous walk/sickWalk seconds before the end-of-walk `hfff` can fire. */
-const LONG_WALK_VOICE_SEC = 4;
+const MOVEMENT_VOICE_TIMING = {
+  walk: { first: 0.45, repeat: 4.5 },
+  run: { first: 0.18, repeat: 2.65 },
+};
+type MovementVoice = keyof typeof MOVEMENT_VOICE_TIMING;
 
-/** Map mixer keys → `public/sounds/the_man` effort clips (walk is end-of-bout only). */
+/** Map stationary clips to their action sounds. */
 function manVoiceForAnim(key: ManAnimKey): ManVoiceKind | null {
   switch (key) {
     case 'idle':
       return 'idle';
-    case 'run':
-      return 'run';
     case 'drink':
       return 'drink';
     case 'eat':
@@ -291,10 +293,6 @@ function manVoiceForAnim(key: ManAnimKey): ManVoiceKind | null {
     default:
       return null;
   }
-}
-
-function isWalkAnim(key: ManAnimKey | null): boolean {
-  return key === 'walk' || key === 'sickWalk';
 }
 
 /**
@@ -481,9 +479,7 @@ export class Renderer3D {
   /** Deficit: 0 full → {@link EMPTY_PLAY_HUNGER_MAX} starving. */
   private emptyPlayHunger = 0;
   private emptyPlayStatsEl: HTMLDivElement | null = null;
-  private emptyPlayEnergyFill: HTMLDivElement | null = null;
-  private emptyPlayThirstFill: HTMLDivElement | null = null;
-  private emptyPlayHungerFill: HTMLDivElement | null = null;
+  private playStatMeters: Record<'energy' | 'thirst' | 'hunger' | 'sickness', HTMLElement> | null = null;
   /** Sleep remain clock under the needs bars (hidden when awake). */
   private emptyPlaySleepRemainEl: HTMLDivElement | null = null;
   private emptyPlayDeathEl: HTMLDivElement | null = null;
@@ -611,10 +607,8 @@ export class Renderer3D {
   private displayReady = false;
   /** Accumulator for once-per-second anim diagnostics while moving. */
   private animLogAcc = 0;
-  /** Re-fire run effort SFX while sprint holds. */
-  private manVoiceAcc = 0;
-  /** Seconds spent in the current walk/sickWalk bout (for end `hfff`). */
-  private walkBoutSec = 0;
+  private movementVoice: MovementVoice | null = null;
+  private movementVoiceWait = 0;
   /** Smoothed locomotion mixer.timeScale (groundSpeed / clip native speed). */
   private locoTimeScale = 1;
   /** False until the first real step of a walk/run bout, so we snap instead of gliding in. */
@@ -828,7 +822,8 @@ export class Renderer3D {
   syncStoryPlayHud(man: Man, gameHours: number, deathMessage?: string): void {
     if (!this.storyPlay) return;
     this.updatePlayClockUi(gameHours);
-    this.updatePlayStatsUi(man, 0);
+    const sickness = man.alive ? man.sickRemainingHours / RATES.sickDurationHours : 0;
+    this.updatePlayStatsUi(man, 0, sickness);
     const inventoryKey = man.inventory.join(',');
     if (inventoryKey !== this.storyInventoryKey) {
       this.storyInventoryKey = inventoryKey;
@@ -1271,64 +1266,32 @@ export class Renderer3D {
     const parent = this.host.parentElement ?? this.host;
     const el = document.createElement('div');
     el.id = 'play-stats';
+    el.className = 'stat-panel';
+    el.setAttribute('role', 'group');
     el.setAttribute('aria-label', 'Needs');
+    el.innerHTML = `
+      ${statMeterMarkup('energy', 100)}
+      ${statMeterMarkup('thirst')}
+      ${statMeterMarkup('hunger')}
+      ${statMeterMarkup('sickness')}
+      <div class="play-sleep-remain" aria-live="polite" hidden></div>
+    `;
 
-    const energyRow = document.createElement('div');
-    energyRow.className = 'play-stat';
-    const energyLabel = document.createElement('label');
-    energyLabel.textContent = 'Energy';
-    const energyBar = document.createElement('div');
-    energyBar.className = 'play-stat-bar';
-    const energyFill = document.createElement('div');
-    energyFill.className = 'play-stat-fill energy';
-    energyFill.style.width = '100%';
-    energyBar.appendChild(energyFill);
-    energyRow.append(energyLabel, energyBar);
-
-    const thirstRow = document.createElement('div');
-    thirstRow.className = 'play-stat';
-    const thirstLabel = document.createElement('label');
-    thirstLabel.textContent = 'Thirst';
-    const thirstBar = document.createElement('div');
-    thirstBar.className = 'play-stat-bar';
-    const thirstFill = document.createElement('div');
-    thirstFill.className = 'play-stat-fill thirst';
-    thirstFill.style.width = '0%';
-    thirstBar.appendChild(thirstFill);
-    thirstRow.append(thirstLabel, thirstBar);
-
-    const hungerRow = document.createElement('div');
-    hungerRow.className = 'play-stat';
-    const hungerLabel = document.createElement('label');
-    hungerLabel.textContent = 'Hunger';
-    const hungerBar = document.createElement('div');
-    hungerBar.className = 'play-stat-bar';
-    const hungerFill = document.createElement('div');
-    hungerFill.className = 'play-stat-fill hunger';
-    hungerFill.style.width = '0%';
-    hungerBar.appendChild(hungerFill);
-    hungerRow.append(hungerLabel, hungerBar);
-
-    const sleepRemain = document.createElement('div');
-    sleepRemain.className = 'play-sleep-remain';
-    sleepRemain.hidden = true;
-    sleepRemain.setAttribute('aria-live', 'polite');
-
-    el.append(energyRow, thirstRow, hungerRow, sleepRemain);
     parent.appendChild(el);
     this.emptyPlayStatsEl = el;
-    this.emptyPlayEnergyFill = energyFill;
-    this.emptyPlayThirstFill = thirstFill;
-    this.emptyPlayHungerFill = hungerFill;
-    this.emptyPlaySleepRemainEl = sleepRemain;
+    this.playStatMeters = {
+      energy: el.querySelector('[data-stat-meter="energy"]')!,
+      thirst: el.querySelector('[data-stat-meter="thirst"]')!,
+      hunger: el.querySelector('[data-stat-meter="hunger"]')!,
+      sickness: el.querySelector('[data-stat-meter="sickness"]')!,
+    };
+    this.emptyPlaySleepRemainEl = el.querySelector('.play-sleep-remain');
   }
 
   private removeEmptyPlayStatsUi(): void {
     this.emptyPlayStatsEl?.remove();
     this.emptyPlayStatsEl = null;
-    this.emptyPlayEnergyFill = null;
-    this.emptyPlayThirstFill = null;
-    this.emptyPlayHungerFill = null;
+    this.playStatMeters = null;
     this.emptyPlaySleepRemainEl = null;
   }
 
@@ -1340,48 +1303,22 @@ export class Renderer3D {
         hunger: this.emptyPlayHunger,
       },
       this.emptyPlayAnimKind === 'sleep' ? this.emptyPlayAnimRemainS : 0,
+      this.emptyPlaySickRemainS / EMPTY_PLAY_SICK_DURATION_S,
     );
   }
 
   private updatePlayStatsUi(
     needs: Pick<ManStats, 'energy' | 'thirst' | 'hunger'>,
     sleepRemain: number,
+    sickness: number,
   ): void {
-    const energyFill = this.emptyPlayEnergyFill;
-    if (energyFill) {
-      const pct = Math.min(
-        100,
-        Math.max(0, (needs.energy / EMPTY_PLAY_ENERGY_MAX) * 100),
-      );
-      energyFill.style.width = `${pct}%`;
-      energyFill.parentElement?.parentElement?.setAttribute(
-        'title',
-        `Energy ${Math.round(needs.energy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
-      );
-    }
-    const thirstFill = this.emptyPlayThirstFill;
-    if (thirstFill) {
-      const pct = Math.min(
-        100,
-        Math.max(0, (needs.thirst / EMPTY_PLAY_THIRST_MAX) * 100),
-      );
-      thirstFill.style.width = `${pct}%`;
-      thirstFill.parentElement?.parentElement?.setAttribute(
-        'title',
-        `Thirst ${Math.round(needs.thirst)} / ${EMPTY_PLAY_THIRST_MAX}`,
-      );
-    }
-    const hungerFill = this.emptyPlayHungerFill;
-    if (hungerFill) {
-      const pct = Math.min(
-        100,
-        Math.max(0, (needs.hunger / EMPTY_PLAY_HUNGER_MAX) * 100),
-      );
-      hungerFill.style.width = `${pct}%`;
-      hungerFill.parentElement?.parentElement?.setAttribute(
-        'title',
-        `Hunger ${Math.round(needs.hunger)} / ${EMPTY_PLAY_HUNGER_MAX}`,
-      );
+    const meters = this.playStatMeters;
+    if (meters) {
+      setStatMeter(meters.energy, needs.energy, EMPTY_PLAY_ENERGY_MAX);
+      setStatMeter(meters.thirst, needs.thirst, EMPTY_PLAY_THIRST_MAX);
+      setStatMeter(meters.hunger, needs.hunger, EMPTY_PLAY_HUNGER_MAX);
+      setStatMeter(meters.sickness, sickness, 1);
+      meters.sickness.parentElement!.hidden = sickness <= 0;
     }
     const sleepEl = this.emptyPlaySleepRemainEl;
     if (sleepEl) {
@@ -3061,7 +2998,7 @@ export class Renderer3D {
     const locoSpeed = wantMove ? animRate : 0;
     const manFeet = this.manCtrl.feetWorld;
     // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
-    this.applyManAnim(man, locoSpeed, sprinting, !wantMove, gameplayDt);
+    this.applyManAnim(man, locoSpeed, sprinting, !wantMove, gameplayDt, movedTiles > 1e-6);
     this.mixer?.update(gameplayDt);
     this.manCtrl.endFrame(gameplayDt);
     this.animateLowPoly(locoSpeed > 0.05, gameplayDt);
@@ -3461,6 +3398,7 @@ export class Renderer3D {
   }
 
   setWorld(world: World): void {
+    this.updateManMovementVoice(null, 0);
     this.world = world;
     this.hasPrevFeet = false;
     this.displayReady = false;
@@ -4732,12 +4670,22 @@ export class Renderer3D {
     scared: boolean,
     arrived: boolean,
     dt: number,
+    moving = locoSpeed > 0.04,
   ): void {
     if (this.clipMode !== 'multi' || !this.mixer || !this.manActions.has('idle')) return;
 
     const key = this.resolveManAnimKey(man, locoSpeed, scared, arrived);
     const next = this.manActions.get(key) ?? this.manActions.get('idle');
     if (!next) return;
+
+    if (dt > 0) {
+      let movementVoice: MovementVoice | null = null;
+      if (moving && !this.suppressManVoice) {
+        if (key === 'run') movementVoice = 'run';
+        if (key === 'walk' || key === 'sickWalk') movementVoice = 'walk';
+      }
+      this.updateManMovementVoice(movementVoice, dt);
+    }
 
     if (LOCO_KEYS.has(key)) {
       // timeScale = real ground speed / this clip's native stance-foot speed.
@@ -4781,29 +4729,11 @@ export class Renderer3D {
         next.setEffectiveWeight(1);
         if (!next.isRunning()) next.play();
       }
-      if (isWalkAnim(key) && locoSpeed > 0.04) {
-        this.walkBoutSec += Math.max(0, dt);
-      }
-      // Periodic effort breaths while running only (walk `hfff` is end-of-bout).
-      if (key === 'run' && locoSpeed > 0.04) {
-        this.manVoiceAcc += Math.max(0, dt);
-        if (this.manVoiceAcc >= 1.55) {
-          this.manVoiceAcc = 0;
-          this.cueManVoice(key);
-        }
-      }
       return;
     }
     const prevKey = this.animKey;
     const prev = prevKey ? this.manActions.get(prevKey) : undefined;
-    // Long walk ending → single `hfff` sigh (not during the stride).
-    if (isWalkAnim(prevKey) && !isWalkAnim(key) && this.walkBoutSec >= LONG_WALK_VOICE_SEC) {
-      gameAudio.playManVoice('walk');
-    }
     this.animKey = key;
-    this.manVoiceAcc = 0;
-    if (!isWalkAnim(key)) this.walkBoutSec = 0;
-    else if (!isWalkAnim(prevKey)) this.walkBoutSec = 0;
     this.cueManVoice(key);
 
     next.enabled = true;
@@ -4817,6 +4747,19 @@ export class Renderer3D {
       }
       next.reset().setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
     }
+  }
+
+  private updateManMovementVoice(kind: MovementVoice | null, dt: number): void {
+    if (this.movementVoice !== kind) {
+      gameAudio.stopManMovementVoice();
+      this.movementVoice = kind;
+      this.movementVoiceWait = kind ? MOVEMENT_VOICE_TIMING[kind].first : 0;
+    }
+    if (!kind) return;
+    this.movementVoiceWait -= dt;
+    if (this.movementVoiceWait > 0) return;
+    // Retry soon if an action is still using the voice channel.
+    this.movementVoiceWait = gameAudio.playManVoice(kind) ? MOVEMENT_VOICE_TIMING[kind].repeat : 0.25;
   }
 
   /** Play matching `the_man` SFX for the active clip (gated inside gameAudio). */

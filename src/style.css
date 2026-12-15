@@ -410,30 +410,61 @@ body {
   color: var(--muted);
 }
 
-.bar {
-  height: 10px;
-  background: #0d1116;
-  border-radius: 3px;
-  overflow: hidden;
-  border: 1px solid var(--panel-border);
+.stat-panel {
+  display: grid;
+  gap: 6px;
+  padding: 11px 13px;
+  background: url("./assets/stats/stat_panel.webp") center / 100% 100% no-repeat;
+  color: #fff2d9;
+  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 45%));
 }
 
-.fill {
-  height: 100%;
-  width: 0%;
-  transition: width 80ms linear;
+.stat-meter {
+  display: grid;
+  grid-template-columns: 3.65rem minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
 }
 
-.fill.thirst {
-  background: var(--thirst);
+.stat-meter[hidden] {
+  display: none;
 }
 
-.fill.hunger {
-  background: var(--hunger);
+.stat-meter-label {
+  font: 700 0.875rem/1.1 var(--font-menu);
+  text-shadow: 0 1px 3px #22170f;
 }
 
-.fill.energy {
-  background: var(--energy);
+.stat-track {
+  position: relative;
+  height: 15px;
+  background: url("./assets/stats/bar_frame.webp") center / 100% 100% no-repeat;
+}
+
+.stat-track::after {
+  content: "";
+  position: absolute;
+  inset: 24% 3%;
+  background: var(--stat-fill) center / 100% 100% no-repeat;
+  /* Reveal the artwork without stretching it as the value changes. */
+  clip-path: inset(0 calc(100% - var(--stat-value)) 0 0);
+  transition: clip-path 80ms linear;
+}
+
+.stat-track[data-stat-meter="energy"] {
+  --stat-fill: url("./assets/stats/fill_energy.webp");
+}
+
+.stat-track[data-stat-meter="thirst"] {
+  --stat-fill: url("./assets/stats/fill_thirst.webp");
+}
+
+.stat-track[data-stat-meter="hunger"] {
+  --stat-fill: url("./assets/stats/fill_hunger.webp");
+}
+
+.stat-track[data-stat-meter="sickness"] {
+  --stat-fill: url("./assets/stats/fill_sickness.webp");
 }
 
 .action {
@@ -1568,70 +1599,16 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   top: max(10px, env(safe-area-inset-top, 0px));
   left: max(10px, env(safe-area-inset-left, 0px));
   z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 11rem;
-  max-width: min(14rem, calc(100vw - 8rem));
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid #2e3a46;
-  border-radius: 8px;
-  background: rgb(12 16 20 / 78%);
-  color: #e6edf3;
+  width: min(13.75rem, calc(100vw - 8rem));
   pointer-events: none;
   user-select: none;
-}
-
-#play-stats .play-stat {
-  display: grid;
-  grid-template-columns: 3.6rem 1fr;
-  align-items: center;
-  gap: 8px;
-  min-height: 1rem;
-}
-
-#play-stats .play-stat label {
-  margin: 0;
-  padding: 0;
-  font: 600 12px/1 var(--font-menu);
-  letter-spacing: 0.03em;
-  color: #8b9aab;
-  display: flex;
-  align-items: center;
-}
-
-#play-stats .play-stat-bar {
-  height: 10px;
-  overflow: hidden;
-  border: 1px solid #2e3a46;
-  border-radius: 3px;
-  background: #0d1116;
-}
-
-#play-stats .play-stat-fill {
-  height: 100%;
-  width: 0%;
-  transition: width 80ms linear;
-}
-
-#play-stats .play-stat-fill.energy {
-  background: var(--energy);
-}
-
-#play-stats .play-stat-fill.thirst {
-  background: var(--thirst);
-}
-
-#play-stats .play-stat-fill.hunger {
-  background: var(--hunger);
 }
 
 #play-stats .play-sleep-remain {
   margin-top: 2px;
   padding-top: 6px;
-  border-top: 1px solid rgb(46 58 70 / 70%);
-  color: #c5d4a4;
+  border-top: 1px solid rgb(240 211 165 / 30%);
+  color: #f1e1b8;
   font: 600 12px/1.25 var(--font-mono);
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
@@ -1835,7 +1812,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   color: #c5d4a4;
 }
 
-/* Empty Play: inventory (bottom-left; panel opens upward). */
+/* Play inventory (bottom-left; panel opens upward). */
 #play-inventory {
   position: absolute;
   bottom: max(10px, env(safe-area-inset-bottom, 0px));
@@ -1846,6 +1823,11 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   align-items: flex-start;
   gap: 8px;
   pointer-events: auto;
+}
+
+/* Raise the entire inventory above gameplay overlays while the panel is open. */
+#play-inventory:has(> .play-inv-panel:not([hidden])) {
+  z-index: 60;
 }
 
 #play-inventory .play-inv-toggle {
@@ -2056,28 +2038,22 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   #play-stats {
     top: max(8px, env(safe-area-inset-top, 0px));
     left: max(8px, env(safe-area-inset-left, 0px));
-    min-width: 0;
     width: min(8.75rem, 30vw);
-    max-width: 30vw;
-    gap: 6px;
-    padding: 8px 8px;
-    border-radius: 6px;
+    gap: 5px;
+    padding: 8px;
   }
 
-  #play-stats .play-stat {
-    grid-template-columns: 2.45rem minmax(0, 1fr);
-    gap: 6px;
-    align-items: center;
+  #play-stats .stat-meter {
+    grid-template-columns: 2.65rem minmax(0, 1fr);
+    gap: 4px;
   }
 
-  #play-stats .play-stat label {
-    font-size: 10px;
-    line-height: 1;
+  #play-stats .stat-meter-label {
+    font-size: 0.75rem;
   }
 
-  #play-stats .play-stat-bar {
-    height: 8px;
-    align-self: center;
+  #play-stats .stat-track {
+    height: 10px;
   }
 
   #play-stats .play-sleep-remain {
@@ -2253,6 +2229,13 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   #pause-menu .menu-link {
     font-size: clamp(1.15rem, 5.5vw, 1.55rem);
     padding: 0.7rem 0.35rem;
+  }
+}
+
+@media (max-width: 480px) {
+  #play-stats .stat-meter {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
 }
 

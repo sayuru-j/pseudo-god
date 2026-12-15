@@ -123,8 +123,7 @@ export type ManVoiceKind =
 
 const MAN_VOICE_FILES: Record<ManVoiceKind, readonly string[]> = {
   idle: ['man idle - mmm.mp3', 'man idle - mmm 2.mp3'],
-  /** Only the long-walk sigh — played when a sustained walk ends. */
-  walk: ['the man - walking - hfff.mp3'],
+  walk: ['the man - walking - hfff.mp3', 'the man - walking - hfff 2.mp3'],
   run: ['the man - running - hhh.mp3', 'the man - running - hhh2.mp3'],
   drink: [
     'the man - drinking - ahhh.mp3',
@@ -142,8 +141,8 @@ const MAN_VOICE_FILES: Record<ManVoiceKind, readonly string[]> = {
 /** Min gap between plays of the same kind (ms). */
 const MAN_VOICE_GAP_MS: Record<ManVoiceKind, number> = {
   idle: 9000,
-  walk: 1500,
-  run: 1500,
+  walk: 450,
+  run: 450,
   drink: 800,
   eat: 800,
   pick: 700,
@@ -153,6 +152,10 @@ const MAN_VOICE_GAP_MS: Record<ManVoiceKind, number> = {
 
 function manVoiceUrl(file: string): string {
   return `/sounds/the_man/${encodeURIComponent(file)}`;
+}
+
+interface ManVoiceRequest {
+  kind: 'idle' | 'movement' | 'action';
 }
 
 export type PingReactionPhase = 'notice' | 'observe';
@@ -226,6 +229,7 @@ export class GameAudio {
   private dialogueSrc: AudioBufferSourceNode | null = null;
   /** Separate from dialogue so man SFX don't cut VO (and vice versa). */
   private manVoiceSrc: AudioBufferSourceNode | null = null;
+  private manVoiceRequest: ManVoiceRequest | null = null;
   private readonly dialogueCache = new Map<string, AudioBuffer>();
   userVolume = 0.7;
   muted = false;
@@ -369,13 +373,13 @@ export class GameAudio {
     }
   }
 
-  /** Stop any in-flight man effort/reaction clip. */
+  /** Stop the current man cue and invalidate any pending load. */
   stopManVoice(): void {
+    this.manVoiceRequest = null;
     const src = this.manVoiceSrc;
     this.manVoiceSrc = null;
     if (!src) return;
     try {
-      src.onended = null;
       src.stop();
     } catch {
       /* already stopped */
@@ -387,17 +391,22 @@ export class GameAudio {
     }
   }
 
+  stopManMovementVoice(): void {
+    if (this.manVoiceRequest?.kind === 'movement') this.stopManVoice();
+  }
+
   /**
    * Play a random variant for a man action/locomotion cue.
    * Fire-and-forget; respects mute and does not interrupt dialogue.
    */
-  playManVoice(kind: ManVoiceKind): void {
+  playManVoice(kind: ManVoiceKind): boolean {
     const files = MAN_VOICE_FILES[kind];
     const file = files[Math.floor(Math.random() * files.length)]!;
-    void this.playManSfxUrl(manVoiceUrl(file), {
+    return this.playManSfxUrl(manVoiceUrl(file), {
       gateId: `manVoice:${kind}`,
       gapMs: MAN_VOICE_GAP_MS[kind],
       gain: kind === 'die' ? 1.05 : 0.85,
+      kind: kind === 'walk' || kind === 'run' ? 'movement' : kind === 'idle' ? 'idle' : 'action',
     });
   }
 
@@ -408,32 +417,43 @@ export class GameAudio {
   playPingReaction(phase: PingReactionPhase): void {
     const files = PING_REACTION_FILES[phase];
     const file = files[Math.floor(Math.random() * files.length)]!;
-    void this.playManSfxUrl(manPingReactionUrl(file), {
+    this.playManSfxUrl(manPingReactionUrl(file), {
       gateId: `pingReact:${phase}`,
       gapMs: phase === 'notice' ? 5000 : 4000,
       gain: 1.05,
+      kind: 'action',
     });
   }
 
-  private async playManSfxUrl(
+  private playManSfxUrl(
     url: string,
-    opts: { gateId: string; gapMs: number; gain: number },
-  ): Promise<void> {
-    if (!this.gated(opts.gateId, opts.gapMs)) return;
-
-    await this.unlock();
-    if (this.muted || !this.ctx || !this.master) return;
-    if (this.ctx.state !== 'running') {
-      await this.waitUntilRunning(6000);
-      await this.unlock();
+    opts: { gateId: string; gapMs: number; gain: number; kind: ManVoiceRequest['kind'] },
+  ): boolean {
+    if (this.muted || this.pauseSuspendDepth > 0) return false;
+    const current = this.manVoiceRequest;
+    // An action or reaction takes priority over incidental vocal sounds.
+    if (current && (opts.kind === 'idle' || (opts.kind === 'movement' && current.kind !== 'idle'))) {
+      return false;
     }
-    const ctxReady = this.ctx;
-    const masterReady = this.master;
-    if (this.muted || !ctxReady || !masterReady || ctxReady.state !== 'running') {
-      return;
-    }
+    if (!this.gated(opts.gateId, opts.gapMs)) return false;
+    this.stopManVoice();
+    const request: ManVoiceRequest = { kind: opts.kind };
+    this.manVoiceRequest = request;
+    void this.startManSfx(url, opts.gain, request);
+    return true;
+  }
 
+  private async startManSfx(url: string, volume: number, request: ManVoiceRequest): Promise<void> {
     try {
+      await this.unlock();
+      if (this.manVoiceRequest !== request || !this.ctx || !this.master) return;
+      if (this.ctx.state !== 'running' && request.kind === 'action') {
+        await this.waitUntilRunning(6000);
+      }
+      const ctx = this.ctx;
+      const master = this.master;
+      if (this.manVoiceRequest !== request || ctx.state !== 'running') return;
+
       let buffer = this.dialogueCache.get(url);
       if (!buffer) {
         const res = await fetch(url);
@@ -442,24 +462,31 @@ export class GameAudio {
           return;
         }
         const raw = await res.arrayBuffer();
-        buffer = await ctxReady.decodeAudioData(raw.slice(0));
+        buffer = await ctx.decodeAudioData(raw);
         this.dialogueCache.set(url, buffer);
       }
 
-      this.stopManVoice();
-      const src = ctxReady.createBufferSource();
+      if (this.manVoiceRequest !== request || this.pauseSuspendDepth > 0 || ctx.state !== 'running') return;
+      const src = ctx.createBufferSource();
       src.buffer = buffer;
-      const gain = ctxReady.createGain();
-      gain.gain.value = opts.gain;
+      const gain = ctx.createGain();
+      gain.gain.value = volume;
       src.connect(gain);
-      gain.connect(masterReady);
-      this.manVoiceSrc = src;
+      gain.connect(master);
       src.onended = () => {
-        if (this.manVoiceSrc === src) this.manVoiceSrc = null;
+        src.disconnect();
+        gain.disconnect();
+        if (this.manVoiceRequest === request) {
+          this.manVoiceSrc = null;
+          this.manVoiceRequest = null;
+        }
       };
       src.start(0);
+      this.manVoiceSrc = src;
     } catch (err) {
       console.warn('[audio] man sfx failed', url, err);
+    } finally {
+      if (this.manVoiceRequest === request && !this.manVoiceSrc) this.manVoiceRequest = null;
     }
   }
 

@@ -1,5 +1,6 @@
 import type { ManStats } from './man';
 import { INVENTORY_SIZE } from './man';
+import { setStatMeter, statMeterMarkup } from './statMeter';
 import { ITEM_LABELS, TOTAL_RECIPES, type ItemId } from './recipes';
 import type { LogEntry, LogKind } from './save';
 import type { TileType } from './world';
@@ -66,9 +67,9 @@ export const GOD_MODE = isGodMode();
 
 export class Ui {
   readonly root: HTMLElement;
-  private thirstFill: HTMLElement;
-  private hungerFill: HTMLElement;
-  private energyFill: HTMLElement;
+  private thirstMeter: HTMLElement;
+  private hungerMeter: HTMLElement;
+  private energyMeter: HTMLElement;
   private intelEl: HTMLElement;
   private recipesEl: HTMLElement;
   private inventoryEl: HTMLElement;
@@ -141,17 +142,10 @@ export class Ui {
         <p class="clock" data-clock>Day 1 00:00</p>
       </header>
       <section class="stats" aria-label="Needs">
-        <div class="stat">
-          <label>Thirst</label>
-          <div class="bar"><div class="fill thirst" data-thirst></div></div>
-        </div>
-        <div class="stat">
-          <label>Hunger</label>
-          <div class="bar"><div class="fill hunger" data-hunger></div></div>
-        </div>
-        <div class="stat">
-          <label>Energy</label>
-          <div class="bar"><div class="fill energy" data-energy></div></div>
+        <div class="stat-panel">
+          ${statMeterMarkup('thirst')}
+          ${statMeterMarkup('hunger')}
+          ${statMeterMarkup('energy', 100)}
         </div>
         <div class="stat intel">
           <label>Intelligence</label>
@@ -273,9 +267,9 @@ export class Ui {
 
     parent.appendChild(this.root);
 
-    this.thirstFill = this.root.querySelector('[data-thirst]')!;
-    this.hungerFill = this.root.querySelector('[data-hunger]')!;
-    this.energyFill = this.root.querySelector('[data-energy]')!;
+    this.thirstMeter = this.root.querySelector('[data-stat-meter="thirst"]')!;
+    this.hungerMeter = this.root.querySelector('[data-stat-meter="hunger"]')!;
+    this.energyMeter = this.root.querySelector('[data-stat-meter="energy"]')!;
     this.intelEl = this.root.querySelector('[data-intel]')!;
     this.recipesEl = this.root.querySelector('[data-recipes]')!;
     this.inventoryEl = this.root.querySelector('[data-inventory]')!;
@@ -662,9 +656,9 @@ export class Ui {
     inventory: readonly ItemId[] = [],
     recipesFound = 0,
   ): void {
-    this.thirstFill.style.width = `${stats.thirst}%`;
-    this.hungerFill.style.width = `${stats.hunger}%`;
-    this.energyFill.style.width = `${stats.energy}%`;
+    setStatMeter(this.thirstMeter, stats.thirst);
+    setStatMeter(this.hungerMeter, stats.hunger);
+    setStatMeter(this.energyMeter, stats.energy);
     this.intelEl.textContent = String(stats.intelligence);
     this.recipesEl.textContent = `${recipesFound} / ${TOTAL_RECIPES}`;
     this.renderInventorySlots(inventory);
