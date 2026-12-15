@@ -4,11 +4,12 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { Man } from '../man';
+import { Man } from '../man';
 import type { TileType } from '../world';
 import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS, World } from '../world';
 import { createRng } from '../worldgen';
 import { ManController } from './manController';
+import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
 
 /** `?debugCollision=1` — red ground squares on blocked (tree/rock) tiles. */
 function debugCollisionEnabled(): boolean {
@@ -238,8 +239,20 @@ export class Renderer3D {
   private emptyPlayWorld: World | null = null;
   /** World to restore when leaving empty Play. */
   private emptyPlayPrevWorld: World | null = null;
-  private readonly emptyPlayManPos = new THREE.Vector3();
-  private readonly emptyPlayManVel = new THREE.Vector3();
+  /** Playable man for empty Play (not the Adventure sim man). */
+  private emptyPlayMan: Man | null = null;
+  /** Continuous tile position on the meadow. */
+  private emptyPlayTileX = 0;
+  private emptyPlayTileY = 0;
+  private emptyPlayYaw = Math.PI / 4;
+  /** WASD stick in camera space: x = strafe (−A / +D), z = forward (+W / −S). */
+  private emptyPlayInputX = 0;
+  private emptyPlayInputZ = 0;
+  private emptyPlaySprint = false;
+  private readonly emptyPlayFwd = new THREE.Vector3();
+  private readonly emptyPlayRight = new THREE.Vector3();
+  private readonly emptyPlayUp = new THREE.Vector3(0, 1, 0);
+  private readonly emptyPlayDir = new THREE.Vector3();
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -442,8 +455,8 @@ export class Renderer3D {
   }
 
   /**
-   * Empty Play mode: swap in a small all-grass meadow and keep only terrain +
-   * grass blades (+ lights). No trees, water, props, or man.
+   * Empty Play mode: swap in a small all-grass meadow (terrain + grass + man).
+   * WASD drives the man; camera follows.
    */
   setEmptyPlay(on: boolean): void {
     if (this.emptyPlay === on) return;
@@ -454,8 +467,26 @@ export class Renderer3D {
       this.world = meadow;
       this.env.setWorld(meadow, meadow.seed);
       this.clearProps();
-      this.manOutline.setEnabled(false);
-      this.manGroup.visible = false;
+
+      const centre = meadow.size >> 1;
+      this.emptyPlayTileX = centre;
+      this.emptyPlayTileY = centre;
+      this.emptyPlayYaw = Math.PI / 4;
+      this.emptyPlayInputX = 0;
+      this.emptyPlayInputZ = 0;
+      this.emptyPlaySprint = false;
+      this.emptyPlayMan = new Man({ x: centre, y: centre });
+      this.manCtrl.reset(meadow.seed);
+      this.hasPrevFeet = false;
+      this.displayReady = false;
+      this.manCtrl.setPose(
+        this.emptyPlayTileX,
+        this.emptyPlayTileY,
+        this.emptyPlayYaw,
+        (x, z) => this.env.sampleSurfaceY(x, z),
+      );
+      this.manGroup.visible = true;
+      this.manOutline.setEnabled(true);
 
       const keep = this.emptyPlayKeepObjects();
       this.emptyPlayHidden.length = 0;
@@ -468,21 +499,21 @@ export class Renderer3D {
         child.visible = false;
       }
 
-      const centre = meadow.size * 0.5;
-      this.emptyPlayManPos.set(centre, this.env.sampleSurfaceY(centre, centre), centre);
-      this.cam.setFollow(false);
+      this.cam.setFollow(true);
       this.cam.setOrbit(false);
-      this.cam.focus.set(centre, 0, centre);
       this.cam.setWorldSize(meadow.size);
       this.cam.setFraming({
-        baseRatio: 0.35,
+        baseRatio: 0.45,
         phi: Math.PI * 0.32,
         theta: Math.PI * 0.25,
         immediate: true,
       });
-      this.cam.setPanningEnabled(true);
+      this.cam.setPanningEnabled(false);
       this.updateViewRadius();
     } else {
+      this.emptyPlayMan = null;
+      this.emptyPlayInputX = 0;
+      this.emptyPlayInputZ = 0;
       for (const entry of this.emptyPlayHidden) {
         if (entry.obj.parent) entry.obj.visible = entry.visible;
       }
@@ -492,6 +523,13 @@ export class Renderer3D {
       if (prev) this.setWorld(prev);
       this.renderer.setClearColor(PaletteHex.fog, 1);
     }
+  }
+
+  /** Camera-space stick for empty Play: x = strafe (−1..1), z = forward (−1..1). */
+  setEmptyPlayMoveInput(x: number, z: number, sprint = false): void {
+    this.emptyPlayInputX = Math.max(-1, Math.min(1, x));
+    this.emptyPlayInputZ = Math.max(-1, Math.min(1, z));
+    this.emptyPlaySprint = sprint;
   }
 
   /** 32×32 grass meadow used only by empty Play. */
@@ -513,6 +551,7 @@ export class Renderer3D {
   private emptyPlayKeepObjects(): Set<THREE.Object3D> {
     const keep = new Set<THREE.Object3D>();
     keep.add(this.amb);
+    keep.add(this.manGroup);
     const light = this.env.ctx.lighting.light;
     keep.add(light);
     keep.add(light.target);
@@ -528,6 +567,98 @@ export class Renderer3D {
 
   isEmptyPlay(): boolean {
     return this.emptyPlay;
+  }
+
+  /** WASD free-move + follow camera on the meadow (no Adventure sim). */
+  private syncEmptyPlay(dt: number, extras?: EnvSyncExtras): void {
+    const world = this.world;
+    const man = this.emptyPlayMan;
+    if (!world || !man) return;
+
+    const safeDt = Math.max(0, dt);
+    this.cam.camera.getWorldDirection(this.emptyPlayFwd);
+    this.emptyPlayFwd.y = 0;
+    if (this.emptyPlayFwd.lengthSq() < 1e-8) {
+      this.emptyPlayFwd.set(0, 0, -1);
+    } else {
+      this.emptyPlayFwd.normalize();
+    }
+    this.emptyPlayRight.crossVectors(this.emptyPlayFwd, this.emptyPlayUp).normalize();
+
+    this.emptyPlayDir.set(0, 0, 0);
+    this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
+    this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
+    const moving = this.emptyPlayDir.lengthSq() > 1e-6;
+    if (moving) this.emptyPlayDir.normalize();
+
+    const rate = this.emptyPlaySprint ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC;
+    const step = rate * safeDt;
+    if (moving) {
+      this.emptyPlayTileX += this.emptyPlayDir.x * step;
+      this.emptyPlayTileY += this.emptyPlayDir.z * step;
+      const margin = 0.55;
+      const max = world.size - 1.55;
+      this.emptyPlayTileX = Math.max(margin, Math.min(max, this.emptyPlayTileX));
+      this.emptyPlayTileY = Math.max(margin, Math.min(max, this.emptyPlayTileY));
+      this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
+    }
+
+    man.x = Math.floor(this.emptyPlayTileX);
+    man.y = Math.floor(this.emptyPlayTileY);
+    man.fromX = man.x;
+    man.fromY = man.y;
+    man.moveT = moving ? 0.5 : 1;
+    man.action = moving ? 'walk' : 'idle';
+
+    this.manCtrl.setPose(
+      this.emptyPlayTileX,
+      this.emptyPlayTileY,
+      this.emptyPlayYaw,
+      (x, z) => this.env.sampleSurfaceY(x, z),
+    );
+    this.displayReady = true;
+    const locoSpeed = moving ? rate : 0;
+    const manFeet = this.manCtrl.feetWorld;
+
+    this.applyManAnim(man, locoSpeed, false, !moving, safeDt);
+    this.mixer?.update(safeDt);
+    this.manCtrl.endFrame(safeDt);
+    this.animateLowPoly(locoSpeed > 0.05, safeDt);
+
+    if (this.hasPrevFeet && safeDt > 1e-4) {
+      this.rawVel.set(
+        (manFeet.x - this.prevFeet.x) / safeDt,
+        0,
+        (manFeet.z - this.prevFeet.z) / safeDt,
+      );
+    } else {
+      this.rawVel.set(0, 0, 0);
+    }
+    const speed = this.rawVel.length();
+    if (speed > MAX_MAN_SPEED) this.rawVel.multiplyScalar(MAX_MAN_SPEED / speed);
+    this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, safeDt)));
+    this.prevFeet.copy(manFeet);
+    this.hasPrevFeet = true;
+
+    this.manFocus.set(manFeet.x, manFeet.y + 0.7, manFeet.z);
+    this.cam.update(this.manFocus, safeDt);
+    this.updateViewRadius();
+    this.env.setDofStrength(this.cam.dofStrength);
+    this._dofFocus.copy(this.cam.focus);
+    this._dofFocus.project(this.cam.camera);
+    this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
+    this.env.sync(manFeet, this.manVel, this.cam.focus, safeDt, false, extras);
+
+    const cycles = this.env.ctx.dayCycles;
+    if (cycles) this.amb.color.copy(cycles.lightColor);
+
+    this.winTime += safeDt;
+    this.winFrames += 1;
+    if (this.winTime >= 0.5) {
+      this.fps = this.winFrames / this.winTime;
+      this.winTime = 0;
+      this.winFrames = 0;
+    }
   }
 
   /**
@@ -871,20 +1002,7 @@ export class Renderer3D {
     void velHint;
 
     if (this.emptyPlay) {
-      this.cam.update(this.cam.focus, dt);
-      this.updateViewRadius();
-      this.env.setDofStrength(this.cam.dofStrength);
-      this._dofFocus.copy(this.cam.focus);
-      this._dofFocus.project(this.cam.camera);
-      this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
-      this.env.sync(
-        this.emptyPlayManPos,
-        this.emptyPlayManVel,
-        this.cam.focus,
-        dt,
-        false,
-        extras,
-      );
+      this.syncEmptyPlay(dt, extras);
       return;
     }
 

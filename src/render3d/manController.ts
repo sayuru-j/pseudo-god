@@ -64,6 +64,25 @@ export class ManController {
   }
 
   /**
+   * Free-move pose for empty Play (WASD). Writes the root transform once;
+   * call instead of `beginFrame` when there is no sim tile path.
+   */
+  setPose(
+    tileX: number,
+    tileY: number,
+    yaw: number,
+    sampleSurfaceY: (x: number, z: number) => number,
+  ): void {
+    const wx = tileX + 0.5
+    const wz = tileY + 0.5
+    this.terrainY = sampleSurfaceY(wx, wz)
+    this.feet.set(wx, this.terrainY, wz)
+    this.yaw = yaw
+    this.group.position.copy(this.feet)
+    this.group.rotation.set(0, this.yaw, 0)
+  }
+
+  /**
    * Advance loco and write the root transform once.
    * Must be the only code that sets `group.position` / `group.rotation`.
    */

@@ -211,6 +211,14 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     | null = null;
   /** Menu Play: empty Three.js environment (no sim). */
   let emptyPlayActive = false;
+  /** WASD held keys for empty Play free-move. */
+  const emptyPlayKeys = {
+    w: false,
+    a: false,
+    s: false,
+    d: false,
+    shift: false,
+  };
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
@@ -644,10 +652,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     clearSeedParam();
     clearStoryParam();
     writePlayParam();
+    emptyPlayKeys.w = false;
+    emptyPlayKeys.a = false;
+    emptyPlayKeys.s = false;
+    emptyPlayKeys.d = false;
+    emptyPlayKeys.shift = false;
     view.setEmptyPlay(true);
-    view.setPanningEnabled(true);
     view.setOrbit(false);
-    view.setFollow(false);
+    view.setFollow(true);
+    view.setPanningEnabled(false);
+    ui.setFollowing(true);
     ui.setThought(null);
     ui.setHoverLabel(null);
   };
@@ -883,6 +897,12 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     photo.close();
     closePauseMenu(false);
     emptyPlayActive = false;
+    emptyPlayKeys.w = false;
+    emptyPlayKeys.a = false;
+    emptyPlayKeys.s = false;
+    emptyPlayKeys.d = false;
+    emptyPlayKeys.shift = false;
+    view.setEmptyPlayMoveInput(0, 0, false);
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
     clearPlayParam();
@@ -1460,6 +1480,26 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
     if (appMode === 'edit') return;
 
+    if (emptyPlayActive) {
+      const code = e.code;
+      if (
+        code === 'KeyW' ||
+        code === 'KeyA' ||
+        code === 'KeyS' ||
+        code === 'KeyD' ||
+        code === 'ShiftLeft' ||
+        code === 'ShiftRight'
+      ) {
+        e.preventDefault();
+        if (code === 'KeyW') emptyPlayKeys.w = true;
+        else if (code === 'KeyA') emptyPlayKeys.a = true;
+        else if (code === 'KeyS') emptyPlayKeys.s = true;
+        else if (code === 'KeyD') emptyPlayKeys.d = true;
+        else emptyPlayKeys.shift = true;
+        return;
+      }
+    }
+
     if (pauseMenu.isOpen()) return;
 
     const fromKey = speedFromKey(e.key);
@@ -1537,10 +1577,28 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   });
 
   window.addEventListener('keyup', (e) => {
+    if (emptyPlayActive) {
+      const code = e.code;
+      if (code === 'KeyW') emptyPlayKeys.w = false;
+      else if (code === 'KeyA') emptyPlayKeys.a = false;
+      else if (code === 'KeyS') emptyPlayKeys.s = false;
+      else if (code === 'KeyD') emptyPlayKeys.d = false;
+      else if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        emptyPlayKeys.shift = false;
+      }
+    }
     if (e.code !== 'Space') return;
     if (!editorSpacePan) return;
     editorSpacePan = false;
     if (appMode === 'edit') view.setPanningEnabled(false);
+  });
+
+  window.addEventListener('blur', () => {
+    emptyPlayKeys.w = false;
+    emptyPlayKeys.a = false;
+    emptyPlayKeys.s = false;
+    emptyPlayKeys.d = false;
+    emptyPlayKeys.shift = false;
   });
 
   window.addEventListener('pointerdown', () => {
@@ -1663,6 +1721,21 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       weather === 'auto'
         ? simStorm
         : weather === 'rain' || weather === 'storm';
+    if (emptyPlayActive) {
+      let ix = 0;
+      let iz = 0;
+      if (emptyPlayKeys.w) iz += 1;
+      if (emptyPlayKeys.s) iz -= 1;
+      if (emptyPlayKeys.d) ix += 1;
+      if (emptyPlayKeys.a) ix -= 1;
+      if (ix !== 0 || iz !== 0) {
+        const len = Math.hypot(ix, iz);
+        ix /= len;
+        iz /= len;
+      }
+      view.setEmptyPlayMoveInput(ix, iz, emptyPlayKeys.shift);
+    }
+
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
     view.sync(
       sim.man,
