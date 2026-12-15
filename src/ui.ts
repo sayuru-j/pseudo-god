@@ -161,10 +161,10 @@ export class Ui {
           <label>Recipes</label>
           <span data-recipes>0 / ${TOTAL_RECIPES}</span>
         </div>
-        <div class="inventory" aria-label="Inventory">
-          <label>Inventory</label>
-          <ul data-inventory class="inv-slots"></ul>
-        </div>
+        <section class="inventory inventory-frame" aria-labelledby="hud-inventory-heading">
+          <h2 id="hud-inventory-heading" class="inventory-heading">Inventory</h2>
+          <ul data-inventory class="inv-slots" role="list"></ul>
+        </section>
         <p class="action" data-action>idle</p>
       </section>
       <section class="controls" aria-label="Simulation controls">
@@ -679,21 +679,11 @@ export class Ui {
       const li = document.createElement('li');
       const item = inventory[i];
       if (item) {
-        li.className = 'filled';
+        li.dataset.item = item;
         li.title = ITEM_LABELS[item];
-        const icon = inventoryIconEl(item);
-        if (icon) {
-          li.appendChild(icon);
-          const label = document.createElement('span');
-          label.className = 'inv-label';
-          label.textContent = ITEM_LABELS[item];
-          li.appendChild(label);
-        } else {
-          li.textContent = ITEM_LABELS[item];
-        }
+        li.textContent = ITEM_LABELS[item];
       } else {
-        li.className = 'empty';
-        li.textContent = '·';
+        li.setAttribute('aria-label', 'Empty slot');
       }
       this.inventoryEl.appendChild(li);
     }
@@ -997,9 +987,4 @@ function parseClockValue(raw: string): number | null {
   const min = Number(m[2]);
   if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
   return h + min / 60;
-}
-
-/** Inventory icons used the retired 2D sprite sheet — labels only now. */
-function inventoryIconEl(_item: ItemId): HTMLElement | null {
-  return null;
 }

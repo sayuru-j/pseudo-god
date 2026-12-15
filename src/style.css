@@ -350,63 +350,60 @@ body {
   grid-template-columns: 72px auto;
 }
 
+.inventory-frame {
+  border: 16px solid transparent;
+  /* Use the frame edges and leave the painted slots out of the live grid. */
+  border-image: url("./assets/inventory/inventory_panel.webp") 20% 18% stretch;
+  background: linear-gradient(#49382b, #32251d) padding-box;
+  color: #f8e8c9;
+}
+
+.inventory-heading {
+  margin: 0;
+  font: 700 1rem/1 var(--font-menu);
+  text-shadow: 0 1px 2px #22170f;
+}
+
 .inventory {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  border-width: 12px;
+  padding: 0 2px 2px;
   margin-top: 2px;
 }
 
-.inventory > label {
-  font-size: 0.8rem;
-  color: var(--muted);
+.inventory .inventory-heading {
+  margin-bottom: 5px;
 }
 
-.inv-slots {
+.inv-slots,
+.play-inv-slots {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
 }
 
-.inv-slots li {
-  min-height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 4px 6px;
-  border: 1px solid var(--panel-border);
-  border-radius: 4px;
-  background: #0d1116;
-  font-size: 0.68rem;
-  font-family: var(--font-mono);
-  color: var(--muted);
+.inv-slots > li,
+.play-inv-slots > li {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 16%;
+  background: url("./assets/inventory/inventory_slot.webp") center / 100% 100% no-repeat;
+  color: #fff4de;
+  font: 700 0.8rem/1 var(--font-menu);
   text-align: center;
-  line-height: 1.2;
+  text-shadow: 0 1px 2px #1b130c;
+  overflow-wrap: anywhere;
 }
 
-.inv-icon {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  background-repeat: no-repeat;
-  image-rendering: pixelated;
-}
-
-.inv-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inv-slots li.filled {
-  color: var(--text);
-  border-color: #3d4f5f;
-  background: #141a20;
+.inv-slots > li {
+  justify-self: center;
+  width: min(100%, 3.25rem);
+  padding: 5px;
+  font-size: 0.75rem;
 }
 
 .stat label {
@@ -1899,138 +1896,158 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
 }
 
 #play-inventory .play-inv-panel {
-  min-width: 16.5rem;
-  padding: 12px 14px;
-  border: 1px solid #2e3a46;
-  border-radius: 10px;
-  background: rgb(12 16 20 / 88%);
-  color: #e6edf3;
-  font: 13px/1.35 var(--font-mono);
+  width: min(26rem, calc(100vw - max(10px, env(safe-area-inset-left)) - max(10px, env(safe-area-inset-right))));
+  border-width: clamp(18px, 4vw, 28px);
+  padding: 0 6px 6px;
+  filter: drop-shadow(0 6px 10px rgb(0 0 0 / 50%));
 }
 
-#play-inventory .play-inv-panel[hidden] {
-  display: none !important;
+#app.app-story-play #play-inventory .play-inv-panel {
+  width: min(20rem, calc(100vw - max(10px, env(safe-area-inset-left)) - max(10px, env(safe-area-inset-right))));
 }
 
-#play-inventory .play-inv-heading {
-  margin-bottom: 8px;
-  color: #8b9aab;
-  font: 600 13px/1.2 var(--font-menu);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-#play-inventory .play-inv-slots {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-}
-
-#app.app-story-play #play-inventory .play-inv-slots {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-#play-inventory .play-inv-slots li {
-  position: relative;
-  min-height: 56px;
-  min-width: 2.6rem;
+.play-inv-header {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 10px 6px 6px;
-  border: 1px solid #2e3a46;
-  border-radius: 6px;
-  background: #0d1116;
-  color: #8b9aab;
-  font-size: 0.72rem;
-  text-align: center;
-  line-height: 1.15;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
 }
 
-#play-inventory .play-inv-slots li.filled {
-  color: #e6edf3;
-  border-color: #3d4f5f;
-  background: #141a20;
+.play-inv-heading {
+  margin: 0;
+  padding-inline: 4px;
+  font: 700 1.25rem/1 var(--font-menu);
+  text-shadow: 0 1px 2px #22170f;
 }
 
-#play-inventory .play-inv-slots li[data-item="red-berry"].filled {
-  border-color: #8a3d3d;
-  color: #f0c4c4;
-}
-
-#play-inventory .play-inv-slots li[data-item="berry"].filled {
-  border-color: #3d5a8a;
-  color: #c4d4f0;
-}
-
-#play-inventory .play-inv-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 2px;
-}
-
-#play-inventory .play-inv-qty {
-  position: absolute;
-  top: 3px;
-  right: 4px;
-  min-width: 1rem;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: rgb(8 12 16 / 82%);
-  color: #e6edf3;
-  font: 700 11px/1.3 var(--font-mono);
-  pointer-events: none;
-}
-
-#play-inventory .play-inv-actions {
-  display: none;
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
+.play-inv-close {
+  position: relative;
   z-index: 2;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 5.25rem;
-  padding: 6px;
-  border: 1px solid #2e3a46;
-  border-radius: 8px;
-  background: rgb(12 16 20 / 96%);
-  transform: translateX(-50%);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 35%);
-}
-
-#play-inventory .play-inv-slots li.filled:hover .play-inv-actions,
-#play-inventory .play-inv-slots li.filled:focus-within .play-inv-actions {
-  display: flex;
-}
-
-#play-inventory .play-inv-actions button {
-  padding: 6px 8px;
-  border: 1px solid #3d4d5c;
-  border-radius: 5px;
-  background: #141a20;
-  color: #e6edf3;
-  font: 600 12px/1.2 var(--font-menu);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: url("./assets/inventory/close_button.webp") center / contain no-repeat;
   cursor: pointer;
 }
 
-#play-inventory .play-inv-actions button:hover {
-  border-color: #6a8f4a;
-  background: #1c281c;
+.play-inv-close:hover,
+.play-inv-close:focus-visible {
+  filter: brightness(1.2);
 }
 
-/* Touch: keep inventory slot actions reachable without hover. */
-@media (hover: none) {
-  #play-inventory .play-inv-slots li.filled:focus-within .play-inv-actions {
-    display: flex;
-  }
+.play-inv-slots {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+#app.app-story-play .play-inv-slots {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.play-inv-slots > li {
+  position: relative;
+  padding-inline: 8%;
+  font-size: clamp(0.72rem, 2.8vw, 0.9rem);
+}
+
+.play-inv-slots > li[data-item] {
+  cursor: pointer;
+}
+
+.play-inv-slots > li:focus-within,
+.play-inv-slots:not(:focus-within) > li[data-item]:hover {
+  z-index: 1;
+  background-image: url("./assets/inventory/slot_selected.webp");
+}
+
+.play-inv-name {
+  max-width: 100%;
+}
+
+.play-inv-qty {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 1em;
+  padding: 1px 2px;
+  transform: translateY(-15%);
+  border-radius: 3px;
+  background: #2d211a;
+  color: #fff4de;
+  font: 700 0.62rem/1.2 var(--font-mono);
+  pointer-events: none;
+}
+
+.play-inv-tooltip {
+  --tooltip-offset: 42px;
+  display: none;
+  position: absolute;
+  bottom: calc(100% + var(--tooltip-offset));
+  left: 50%;
+  transform: translateX(-50%);
+  width: 9rem;
+  padding: 20px 12px 12px;
+  background: url("./assets/inventory/item_tooltip.webp") center / 100% 100% no-repeat;
+  color: #352411;
+  font: 700 0.9rem/1.15 var(--font-menu);
+  text-shadow: none;
+  cursor: default;
+}
+
+.play-inv-tooltip::after {
+  /* Keep the tooltip open while the pointer moves up to its buttons. */
+  content: "";
+  position: absolute;
+  top: 100%;
+  inset-inline: 0;
+  height: var(--tooltip-offset);
+}
+
+#app.app-story-play .play-inv-slots > li:nth-child(n + 4) .play-inv-tooltip {
+  --tooltip-offset: 0px;
+}
+
+.play-inv-slots > li:first-child .play-inv-tooltip,
+#app.app-story-play .play-inv-slots > li:nth-child(4) .play-inv-tooltip {
+  left: 0;
+  transform: none;
+}
+
+.play-inv-slots > li:last-child .play-inv-tooltip,
+#app.app-story-play .play-inv-slots > li:nth-child(3) .play-inv-tooltip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.play-inv-slots > li:focus-within .play-inv-tooltip,
+.play-inv-slots:not(:focus-within) > li:hover .play-inv-tooltip {
+  display: block;
+}
+
+.play-inv-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.play-inv-actions button {
+  flex: 1;
+  min-height: 32px;
+  padding: 3px;
+  border: 1px solid #8a6e4d;
+  border-radius: 4px;
+  background: #503a28;
+  color: #fff4de;
+  font: inherit;
+  cursor: pointer;
+}
+
+.play-inv-actions button:hover {
+  background: #6b4b31;
 }
 
 /* —— Empty Play + menu: phone / tablet layout —— */
@@ -2194,34 +2211,6 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
     width: 40px;
     height: 40px;
     margin: 4px auto;
-  }
-
-  #play-inventory .play-inv-panel {
-    min-width: 0;
-    width: min(18.5rem, calc(100vw - 1.25rem));
-    max-width: calc(100vw - 1.25rem);
-    padding: 10px 10px;
-  }
-
-  #play-inventory .play-inv-slots {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 5px;
-  }
-
-  #play-inventory .play-inv-slots li {
-    min-height: 48px;
-    min-width: 0;
-    padding: 8px 4px 5px;
-    font-size: 0.65rem;
-  }
-
-  #play-inventory .play-inv-actions {
-    min-width: 4.75rem;
-  }
-
-  #play-inventory .play-inv-actions button {
-    min-height: 2rem;
-    padding: 8px 8px;
   }
 
   #play-death {

@@ -544,7 +544,7 @@ export class Renderer3D {
   private emptyPlayInvRoot: HTMLDivElement | null = null;
   private emptyPlayInvToggle: HTMLButtonElement | null = null;
   private emptyPlayInvCount: HTMLSpanElement | null = null;
-  private emptyPlayInvPanel: HTMLDivElement | null = null;
+  private emptyPlayInvPanel: HTMLElement | null = null;
   private emptyPlayInvSlots: HTMLUListElement | null = null;
   private emptyPlayCornerEl: HTMLDivElement | null = null;
   private emptyPlayMuteBtn: HTMLButtonElement | null = null;
@@ -2185,16 +2185,33 @@ export class Renderer3D {
       this.syncPlayInventoryVisibility();
     });
 
-    const panel = document.createElement('div');
+    const panel = document.createElement('section');
     panel.id = 'play-inv-panel';
-    panel.className = 'play-inv-panel';
+    panel.className = 'play-inv-panel inventory-frame';
+    panel.setAttribute('aria-labelledby', 'play-inv-heading');
     panel.hidden = true;
-    const heading = document.createElement('div');
+
+    const header = document.createElement('div');
+    header.className = 'play-inv-header';
+    const heading = document.createElement('h2');
+    heading.id = 'play-inv-heading';
     heading.className = 'play-inv-heading';
     heading.textContent = 'Inventory';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'play-inv-close';
+    close.setAttribute('aria-label', 'Close inventory');
+    close.addEventListener('click', () => {
+      this.emptyPlayInvOpen = false;
+      this.syncPlayInventoryVisibility();
+      toggle.focus();
+    });
+    header.append(heading, close);
+
     const slots = document.createElement('ul');
     slots.className = 'play-inv-slots';
-    panel.append(heading, slots);
+    slots.setAttribute('role', 'list');
+    panel.append(header, slots);
 
     root.append(toggle, panel);
     parent.appendChild(root);
@@ -2506,31 +2523,46 @@ export class Renderer3D {
     const n = storyInventory?.length ?? this.emptyPlayInventory.length;
     countEl.textContent = String(n);
     countEl.hidden = n === 0;
+    this.syncPlayInventoryVisibility();
 
+    const focusedSlot = slots.querySelector<HTMLLIElement>('li:focus-within');
+    const focusedIndex = focusedSlot ? Array.from(slots.children).indexOf(focusedSlot) : -1;
     slots.replaceChildren();
     const capacity = storyInventory ? INVENTORY_SIZE : EMPTY_PLAY_INVENTORY_SIZE;
     for (let i = 0; i < capacity; i++) {
       const li = document.createElement('li');
-      const item = storyInventory?.[i];
-      const entry = this.emptyPlayInventory[i];
-      if (item) {
-        li.className = 'filled';
-        li.dataset.item = item;
-        li.textContent = ITEM_LABELS[item];
-      } else if (entry) {
-        li.className = 'filled';
-        li.dataset.item = entry.id;
-        li.dataset.index = String(i);
-        li.title = `${entry.label} ×${entry.count}`;
+      const entry = storyInventory ? undefined : this.emptyPlayInventory[i];
+      const storyItem = storyInventory?.[i];
+      const item = storyItem ? { id: storyItem, label: ITEM_LABELS[storyItem] } : entry;
+      slots.appendChild(li);
+      if (!item) {
+        li.setAttribute('aria-label', 'Empty slot');
+        continue;
+      }
 
-        const name = document.createElement('span');
-        name.className = 'play-inv-name';
-        name.textContent = entry.label;
-
+      li.dataset.item = item.id;
+      li.tabIndex = 0;
+      li.addEventListener('click', (e) => {
+        if (!(e.target instanceof HTMLButtonElement)) li.focus();
+      });
+      const name = document.createElement('span');
+      name.className = 'play-inv-name';
+      name.textContent = item.label;
+      li.appendChild(name);
+      if (entry) {
         const qty = document.createElement('span');
         qty.className = 'play-inv-qty';
         qty.textContent = String(entry.count);
+        li.appendChild(qty);
+      }
 
+      const tooltip = document.createElement('div');
+      tooltip.className = 'play-inv-tooltip';
+      const details = document.createElement('span');
+      details.setAttribute('aria-hidden', 'true');
+      details.textContent = entry ? `${item.label} ×${entry.count}` : item.label;
+      tooltip.appendChild(details);
+      if (entry) {
         const actions = document.createElement('div');
         actions.className = 'play-inv-actions';
         const eat = document.createElement('button');
@@ -2550,12 +2582,18 @@ export class Renderer3D {
           this.emptyPlayDropAt(i);
         });
         actions.append(eat, drop);
-        li.append(name, qty, actions);
-      } else {
-        li.className = 'empty';
-        li.textContent = '·';
+        tooltip.appendChild(actions);
       }
-      slots.appendChild(li);
+      li.appendChild(tooltip);
+    }
+
+    if (focusedSlot && this.emptyPlayInvOpen) {
+      const replacement = slots.querySelector<HTMLLIElement>(`li:nth-child(${focusedIndex + 1})`);
+      if (replacement && replacement.dataset.item === focusedSlot.dataset.item) {
+        replacement.focus();
+      } else {
+        this.emptyPlayInvPanel?.querySelector<HTMLButtonElement>('.play-inv-close')?.focus();
+      }
     }
   }
 
