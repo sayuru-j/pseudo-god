@@ -10,6 +10,7 @@ export function shouldSkipMainMenu(): boolean {
     if (p.has('seed')) return true;
     if (p.has('time')) return true;
     if (readStoryFlag()) return true;
+    if (readPlayFlag()) return true;
     for (const key of [
       'debugCollision',
       'debugSight',
@@ -35,6 +36,16 @@ export function readStoryFlag(): string | null {
     return name.length > 0 ? name : null;
   } catch {
     return null;
+  }
+}
+
+/** `?play=1` — empty Play page (survives Vite HMR / refresh). */
+export function readPlayFlag(): boolean {
+  try {
+    const v = new URLSearchParams(window.location.search).get('play');
+    return v === '1' || v === 'true';
+  } catch {
+    return false;
   }
 }
 

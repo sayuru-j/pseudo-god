@@ -42,6 +42,7 @@ import {
   readDebugGodFlag,
   readDebugPingFlag,
   readFastFlag,
+  readPlayFlag,
   readRecFlag,
   readStoryFlag,
   shouldSkipMainMenu,
@@ -166,8 +167,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   await view.init();
 
   const storyFlag = readStoryFlag();
+  const playFlag = readPlayFlag();
   const skipMainMenu = shouldSkipMainMenu();
-  /** `menu` = title; `play` = Adventure/Story; `edit` = map editor. */
+  /** `menu` = title; `play` = Adventure/Story/empty Play; `edit` = map editor. */
   let appMode: 'menu' | 'play' | 'edit' = skipMainMenu ? 'play' : 'menu';
   let paused = false;
   let extrasOverride: EnvSyncExtras | null = null;
@@ -219,8 +221,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   let pendingContinue: GameState | null = null;
   // Autosave prompt only when skipping the menu (URL flags / direct test entry).
-  // Story runs always start fresh from the pack (no continue modal).
-  if (skipMainMenu && !storyFlag) {
+  // Story / empty Play always start fresh (no continue modal).
+  if (skipMainMenu && !storyFlag && !playFlag) {
     const autosave = readAutosave();
     if (autosave && !readRecFlag()) {
       const choice = await offerContinue(appRoot, autosave);
@@ -566,6 +568,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
+    clearPlayParam();
     pauseMenu.setOpen(false);
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
@@ -610,6 +613,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setManVisible(true);
     view.setOrbit(false);
     clearStoryParam();
+    clearPlayParam();
     load(seed >>> 0);
     paused = false;
     view.setPanningEnabled(!recording && !strikeMode && !pingMode);
@@ -639,6 +643,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
     clearSeedParam();
     clearStoryParam();
+    writePlayParam();
     view.setEmptyPlay(true);
     view.setPanningEnabled(true);
     view.setOrbit(false);
@@ -654,6 +659,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       emptyPlayActive = false;
       view.setEmptyPlay(false);
       appRoot.classList.remove('app-empty-play');
+      clearPlayParam();
       appMode = 'play';
       appRoot.classList.remove('app-menu');
       mainMenu.setOpen(false);
@@ -704,6 +710,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
+    clearPlayParam();
     editorDoc = doc;
     editorReturnDoc = null;
     editorPainting = false;
@@ -878,6 +885,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
+    clearPlayParam();
     editorDoc = null;
     editorReturnDoc = null;
     clearSeedParam();
@@ -1139,6 +1147,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   if (pendingContinue) {
     applyLoadedState(pendingContinue);
+  } else if (playFlag) {
+    load(DEFAULT_SEED, { persistUrl: false });
   } else if (storyFlag) {
     try {
       await ensureStoryTitles();
@@ -1173,7 +1183,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onNewWorld: () => {},
   });
 
-  if (!skipMainMenu) {
+  if (playFlag) {
+    startEmptyPlay();
+  } else if (!skipMainMenu) {
     enterMenuBackdrop();
   }
 
@@ -1805,6 +1817,7 @@ function writeSeed(seed: number): void {
   const url = new URL(window.location.href);
   url.searchParams.set('seed', String(seed >>> 0));
   url.searchParams.delete('r');
+  url.searchParams.delete('play');
   history.replaceState(null, '', url.toString());
 }
 
@@ -1820,12 +1833,29 @@ function writeStoryParam(name: string): void {
   url.searchParams.set('story', name);
   url.searchParams.delete('seed');
   url.searchParams.delete('r');
+  url.searchParams.delete('play');
   history.replaceState(null, '', url.toString());
 }
 
 function clearStoryParam(): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('story');
+  history.replaceState(null, '', url.toString());
+}
+
+/** `?play=1` — empty Play page (HMR / refresh stay here). */
+function writePlayParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('play', '1');
+  url.searchParams.delete('seed');
+  url.searchParams.delete('story');
+  url.searchParams.delete('r');
+  history.replaceState(null, '', url.toString());
+}
+
+function clearPlayParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('play');
   history.replaceState(null, '', url.toString());
 }
 

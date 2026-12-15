@@ -234,6 +234,8 @@ export class Renderer3D {
   private emptyPlay = false;
   private readonly emptyPlayHidden: { obj: THREE.Object3D; visible: boolean }[] =
     [];
+  /** Bare sample ground used only in empty Play (no foliage/props). */
+  private emptyPlayRoot: THREE.Group | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -436,8 +438,8 @@ export class Renderer3D {
   }
 
   /**
-   * Empty Play mode: hide all scene content except the ambient light so the
-   * canvas is a blank Three.js environment. Restores prior visibility on exit.
+   * Empty Play mode: hide world content and show a bare sample terrain plane
+   * (no trees, grass, water, or props). Restores prior visibility on exit.
    */
   setEmptyPlay(on: boolean): void {
     if (this.emptyPlay === on) return;
@@ -450,23 +452,73 @@ export class Renderer3D {
         child.visible = false;
       }
       this.manOutline.setEnabled(false);
-      this.renderer.setClearColor(0x1a2332, 1);
+      this.ensureEmptyPlayTerrain();
+      if (this.emptyPlayRoot) {
+        this.emptyPlayRoot.visible = true;
+        this.scene.add(this.emptyPlayRoot);
+      }
+      this.renderer.setClearColor(0x87a0b8, 1);
       this.cam.setFollow(false);
       this.cam.setOrbit(false);
       this.cam.focus.set(0, 0, 0);
+      this.cam.setWorldSize(32);
       this.cam.setFraming({
-        baseRatio: 0.55,
-        phi: Math.PI * 0.3,
+        baseRatio: 0.35,
+        phi: Math.PI * 0.32,
         theta: Math.PI * 0.25,
         immediate: true,
       });
+      this.cam.setPanningEnabled(true);
     } else {
+      if (this.emptyPlayRoot) {
+        this.emptyPlayRoot.visible = false;
+        this.emptyPlayRoot.removeFromParent();
+      }
       for (const entry of this.emptyPlayHidden) {
         entry.obj.visible = entry.visible;
       }
       this.emptyPlayHidden.length = 0;
       this.renderer.setClearColor(PaletteHex.fog, 1);
     }
+  }
+
+  /** Sample ground for Play — terrain mesh only (no trees, grass, water, props). */
+  private ensureEmptyPlayTerrain(): void {
+    if (this.emptyPlayRoot) return;
+    const root = new THREE.Group();
+    root.name = 'empty-play-root';
+
+    const size = 48;
+    const segments = 48;
+    const geo = new THREE.PlaneGeometry(size, size, segments, segments);
+    geo.rotateX(-Math.PI * 0.5);
+    const pos = geo.attributes['position'] as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const h =
+        Math.sin(x * 0.22) * Math.cos(z * 0.18) * 0.55 +
+        Math.sin(x * 0.08 + z * 0.11) * 0.35;
+      pos.setY(i, h);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshLambertMaterial({
+      color: PaletteHex.grassMain,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'empty-play-terrain';
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
+    root.add(mesh);
+
+    const sun = new THREE.DirectionalLight(0xfff2d6, 1.15);
+    sun.position.set(18, 28, 12);
+    root.add(sun);
+    root.add(new THREE.AmbientLight(0xffffff, 0.35));
+
+    this.emptyPlayRoot = root;
   }
 
   isEmptyPlay(): boolean {
