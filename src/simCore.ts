@@ -1,10 +1,15 @@
 import { Brain } from './brain';
 import {
+  applyDueGodPings,
+  type PendingGodPing,
+} from './godPing';
+import {
   formatGameClock,
   GAME_MINUTE_HOURS,
   WALK_PER_GAME_MINUTE,
 } from './iso';
 import { Man } from './man';
+import { readDebugPingFlag } from './urlFlags';
 import { Weather } from './weather';
 import { World, type TileType } from './world';
 
@@ -20,10 +25,12 @@ export interface SimCore {
   gameHours: number;
   diedLogged: boolean;
   seenTypes: Set<TileType>;
+  /** God pings waiting for the next sim minute (deterministic with seed). */
+  pendingGodPings: PendingGodPing[];
 }
 
 export interface SimStepEvent {
-  kind: 'lightning' | 'log' | 'discovery' | 'ash';
+  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing';
   message?: string;
   type?: TileType;
   x?: number;
@@ -45,6 +52,7 @@ export function createSimCore(seed: number): SimCore {
     gameHours: START_GAME_HOURS,
     diedLogged: false,
     seenTypes: new Set(),
+    pendingGodPings: [],
   };
   world.advanceTime(sim.gameHours, false);
   weather.tick(sim.gameHours, world);
@@ -83,6 +91,26 @@ export function stepSimMinute(sim: SimCore): SimStepResult {
         x: strike.pos.x,
         y: strike.pos.y,
       });
+    }
+  }
+
+  // God pings queued last frame apply on this tick (seed + queue → replay).
+  for (const ping of applyDueGodPings(
+    sim.pendingGodPings,
+    sim.world,
+    sim.man,
+    sim.gameHours,
+  )) {
+    tilesDirty = true;
+    events.push({
+      kind: 'godPing',
+      x: ping.x,
+      y: ping.y,
+    });
+    if (readDebugPingFlag()) {
+      console.info(
+        `[godPing] applied tick=${sim.gameHours.toFixed(4)} tile=(${ping.x},${ping.y})`,
+      );
     }
   }
 
@@ -222,5 +250,8 @@ function applyDiscoveries(
 function flushLogs(sim: SimCore, events: SimStepEvent[]): void {
   for (const msg of sim.brain.takePendingLogs()) {
     events.push({ kind: 'log', message: msg });
+  }
+  for (const msg of sim.brain.takePendingGodSpringLogs()) {
+    events.push({ kind: 'godPing', message: msg });
   }
 }

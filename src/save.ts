@@ -1,4 +1,10 @@
 import type { BrainSave } from './brain';
+import {
+  captureGodPingSave,
+  emptyGodPingSave,
+  restoreGodPingSave,
+  type GodPingSave,
+} from './godPing';
 import { formatGameClock } from './iso';
 import type { ManSave } from './man';
 import {
@@ -33,6 +39,7 @@ export interface GameState {
   man: ManSave;
   brain: BrainSave;
   weather: WeatherSave;
+  godPing: GodPingSave;
   log: LogEntry[];
 }
 
@@ -70,6 +77,7 @@ export function migrate(raw: unknown): GameState {
     man: migrateMan(man),
     brain: migrateBrain(brain, num(s.seed, 'seed')),
     weather: migrateWeather(weather, num(s.seed, 'seed')),
+    godPing: migrateGodPing(s.godPing),
     log: Array.isArray(s.log) ? (s.log as LogEntry[]) : [],
   };
 
@@ -93,6 +101,7 @@ export function captureGameState(
     man: sim.man.captureSave(),
     brain: sim.brain.captureSave(),
     weather: sim.weather.captureSave(),
+    godPing: captureGodPingSave(sim.pendingGodPings),
     log: log.slice(0, 200),
   };
 }
@@ -108,6 +117,7 @@ export function applyGameState(state: GameState): SimCore {
   sim.gameHours = migrated.gameHours;
   sim.diedLogged = migrated.diedLogged;
   sim.seenTypes = new Set(migrated.seenTypes);
+  sim.pendingGodPings = restoreGodPingSave(migrated.godPing);
   return sim;
 }
 
@@ -127,6 +137,7 @@ export function hashGameState(state: GameState): string {
       pendingFloats: state.brain.pendingFloats,
     },
     weather: state.weather,
+    godPing: state.godPing,
   };
   return fnv1aHex(stableStringify(simOnly));
 }
@@ -251,6 +262,9 @@ function migrateWorld(w: Record<string, unknown>, seed: number): WorldSave {
       w.rngState ?? (seed ^ 0x9e3779b9),
       'world.rngState',
     ),
+    godSprings: Array.isArray(w.godSprings)
+      ? (w.godSprings as string[])
+      : [],
   };
 }
 
@@ -316,6 +330,12 @@ function migrateBrain(b: Record<string, unknown>, seed: number): BrainSave {
     explorePauseLeft: num(b.explorePauseLeft ?? 0, 'brain.explorePauseLeft'),
     exploreGoal: (b.exploreGoal as BrainSave['exploreGoal']) ?? null,
     exploreLastStep: (b.exploreLastStep as BrainSave['exploreLastStep']) ?? null,
+    wonderSpring: (b.wonderSpring as BrainSave['wonderSpring']) ?? null,
+    wonderPhase: (b.wonderPhase as BrainSave['wonderPhase']) ?? null,
+    wonderObserveLeft: num(b.wonderObserveLeft ?? 0, 'brain.wonderObserveLeft'),
+    wonderedSprings: Array.isArray(b.wonderedSprings)
+      ? (b.wonderedSprings as string[])
+      : [],
     pendingLogs: Array.isArray(b.pendingLogs) ? (b.pendingLogs as string[]) : [],
     pendingFloats: Array.isArray(b.pendingFloats)
       ? (b.pendingFloats as BrainSave['pendingFloats'])
@@ -328,6 +348,22 @@ function migrateBrain(b: Record<string, unknown>, seed: number): BrainSave {
       b.rngState ?? defaultBrainRngState(seed),
       'brain.rngState',
     ),
+  };
+}
+
+function migrateGodPing(raw: unknown): GodPingSave {
+  if (!raw || typeof raw !== 'object') return emptyGodPingSave();
+  const g = raw as Record<string, unknown>;
+  if (!Array.isArray(g.pending)) return emptyGodPingSave();
+  return {
+    pending: g.pending.map((p) => {
+      const row = p as Record<string, unknown>;
+      return {
+        x: num(row.x, 'godPing.x'),
+        y: num(row.y, 'godPing.y'),
+        queuedAtHour: num(row.queuedAtHour, 'godPing.queuedAtHour'),
+      };
+    }),
   };
 }
 

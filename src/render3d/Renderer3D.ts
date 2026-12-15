@@ -35,6 +35,15 @@ function debugLocoEnabled(): boolean {
     return false;
   }
 }
+
+/** `?debugPing=1` — cyan markers on god-pinged spring tiles. */
+function debugPingEnabled(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('debugPing') === '1';
+  } catch {
+    return false;
+  }
+}
 import { Camera3D } from './camera3d';
 import { Environment, type EnvQuality, type EnvSyncExtras } from './env';
 import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
@@ -274,6 +283,9 @@ export class Renderer3D {
   private readonly sightDebugRoot = new THREE.Group();
   private readonly debugSight = debugSightEnabled();
   private sightDebugKey = '';
+  private readonly pingDebugRoot = new THREE.Group();
+  private readonly debugPing = debugPingEnabled();
+  private pingDebugKey = '';
 
   private readonly _dofFocus = new THREE.Vector3();
   private readonly prevFeet = new THREE.Vector3();
@@ -349,11 +361,13 @@ export class Renderer3D {
 
     this.collisionDebugRoot.visible = false;
     this.sightDebugRoot.visible = false;
+    this.pingDebugRoot.visible = false;
     this.scene.add(
       this.propRoot,
       this.manGroup,
       this.collisionDebugRoot,
       this.sightDebugRoot,
+      this.pingDebugRoot,
     );
     this.manGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -704,6 +718,9 @@ export class Renderer3D {
     }
     if (this.debugSight) {
       this.updateSightDebug(world, man.x, man.y);
+    }
+    if (this.debugPing) {
+      this.updatePingDebug(world);
     }
 
     this.winTime += dt;
@@ -1432,6 +1449,49 @@ export class Renderer3D {
     console.info(
       `[render3d] sight debug (?debugSight=1): visible=${visibleN} explored=${exploredN} radius=${SIGHT_RADIUS}`,
     );
+  }
+
+  private clearPingDebug(): void {
+    const mats = new Set<THREE.Material>();
+    let geo: THREE.BufferGeometry | undefined;
+    for (const child of this.pingDebugRoot.children) {
+      const mesh = child as THREE.Mesh;
+      if (mesh.geometry) geo = mesh.geometry;
+      if (Array.isArray(mesh.material)) for (const m of mesh.material) mats.add(m);
+      else if (mesh.material) mats.add(mesh.material);
+    }
+    this.pingDebugRoot.clear();
+    geo?.dispose();
+    for (const m of mats) m.dispose();
+    this.pingDebugRoot.visible = false;
+  }
+
+  /** Cyan tile markers on god-created springs (`?debugPing=1`). */
+  private updatePingDebug(world: World): void {
+    const springs = world.listGodSprings();
+    const key = springs.map((p) => `${p.x},${p.y}`).join('|');
+    if (key === this.pingDebugKey) return;
+    this.pingDebugKey = key;
+
+    this.clearPingDebug();
+    if (springs.length === 0) return;
+    this.pingDebugRoot.visible = true;
+
+    const geo = new THREE.PlaneGeometry(0.85, 0.85);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x3dd6f5,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      depthTest: false,
+    });
+    for (const p of springs) {
+      const mesh = new THREE.Mesh(geo, mat);
+      const fy = this.env.sampleSurfaceY(p.x + 0.5, p.y + 0.5) + 0.06;
+      mesh.position.set(p.x + 0.5, fy, p.y + 0.5);
+      this.pingDebugRoot.add(mesh);
+    }
   }
 
   /** Lightning nearby or burning trees close by → brief run. */

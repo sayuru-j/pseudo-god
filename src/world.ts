@@ -20,6 +20,8 @@ export interface WorldSave {
   gameHours: number;
   fireHourCursor: number;
   rngState: number;
+  /** God-created freshwater springs (`"x,y"`), for one-shot wonder reactions. */
+  godSprings?: string[];
 }
 
 export type TileType =
@@ -253,6 +255,8 @@ export class World {
   private readonly rng: Rng;
   private gameHours = 0;
   private fireHourCursor = 0;
+  /** Freshwater springs created by god pings (`"x,y"`). */
+  private readonly godSprings = new Set<string>();
 
   constructor(seed = 42) {
     const generated = generateIsland(seed);
@@ -454,6 +458,59 @@ export class World {
     this.fireDuration[y]![x] = CAMPFIRE_BURN_HOURS;
     this.fireRainHours[y]![x] = 0;
     if (this.known[y]![x] !== null) this.known[y]![x] = 'campfire';
+    return true;
+  }
+
+  /** True if this tile is a god-created freshwater spring. */
+  isGodSpring(x: number, y: number): boolean {
+    return this.godSprings.has(`${x},${y}`);
+  }
+
+  /** All god spring tile centres (for debug / brain scan). */
+  listGodSprings(): GridPos[] {
+    const out: GridPos[] = [];
+    for (const key of this.godSprings) {
+      const i = key.indexOf(',');
+      if (i < 0) continue;
+      const x = Number(key.slice(0, i));
+      const y = Number(key.slice(i + 1));
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      out.push({ x, y });
+    }
+    out.sort((a, b) => a.y - b.y || a.x - b.x);
+    return out;
+  }
+
+  /**
+   * Turn a walkable tile into drinkable freshwater (god ping).
+   * Not walkable afterward — man drinks from an adjacent bank.
+   * When `revealIfVisible`, updates `known` so he can react immediately.
+   */
+  placeGodSpring(
+    x: number,
+    y: number,
+    opts: { revealIfVisible?: boolean } = {},
+  ): boolean {
+    if (!this.inBounds(x, y)) return false;
+    if (!this.isWalkable(x, y)) return false;
+    this.tiles[y]![x] = 'freshwater';
+    this.hasBerries[y]![x] = false;
+    this.regrowAt[y]![x] = -1;
+    this.clearFireMeta(x, y);
+    this.godSprings.add(`${x},${y}`);
+    // Only reveal when currently in sight; fogged/explored tiles stay stale
+    // until he sees the spring (revealGodSpringIfSeen).
+    if (opts.revealIfVisible) this.known[y]![x] = 'freshwater';
+    return true;
+  }
+
+  /** Sync known type when a god spring enters sight (explored grass → water). */
+  revealGodSpringIfSeen(x: number, y: number): boolean {
+    if (!this.isGodSpring(x, y)) return false;
+    if (this.get(x, y) !== 'freshwater') return false;
+    if (!this.isVisible(x, y)) return false;
+    if (this.known[y]![x] === 'freshwater') return false;
+    this.known[y]![x] = 'freshwater';
     return true;
   }
 
@@ -1078,6 +1135,7 @@ export class World {
       gameHours: this.gameHours,
       fireHourCursor: this.fireHourCursor,
       rngState: this.rng.getState(),
+      godSprings: [...this.godSprings].sort(),
     };
   }
 
@@ -1095,6 +1153,8 @@ export class World {
     this.gameHours = data.gameHours;
     this.fireHourCursor = data.fireHourCursor;
     this.rng.setState(data.rngState);
+    this.godSprings.clear();
+    for (const key of data.godSprings ?? []) this.godSprings.add(key);
   }
 
   findSpawn(): GridPos {

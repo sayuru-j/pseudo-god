@@ -1,4 +1,6 @@
 import type { GridPos } from './iso';
+import { springKey } from './godPing';
+import { readDebugPingFlag } from './urlFlags';
 import { createRng, type Rng } from './worldgen';
 import { Man, MAX_STACK, NEED, RATES } from './man';
 import {
@@ -16,6 +18,9 @@ import {
   type TileType,
   type World,
 } from './world';
+
+/** Stand and stare at a new god spring (in-game minutes). */
+const GOD_SPRING_OBSERVE_MINUTES = 5;
 
 /** Idle explore: short legs, short targets. */
 const EXPLORE_LEG_MIN = 3;
@@ -100,6 +105,11 @@ export interface BrainSave {
   explorePauseLeft: number;
   exploreGoal: GridPos | null;
   exploreLastStep: GridPos | null;
+  /** God-spring wonder: approach then observe once per spring. */
+  wonderSpring: GridPos | null;
+  wonderPhase: 'approach' | 'observe' | null;
+  wonderObserveLeft: number;
+  wonderedSprings: string[];
   pendingLogs: string[];
   pendingFloats: FloatingText[];
   lastDecision: BrainDecision;
@@ -150,8 +160,16 @@ export class Brain {
   private exploreGoal: GridPos | null = null;
   /** Last step direction (for anti-backtrack weights). */
   private exploreLastStep: GridPos | null = null;
+  /** Active god-spring reaction (null when idle). */
+  private wonderSpring: GridPos | null = null;
+  private wonderPhase: 'approach' | 'observe' | null = null;
+  private wonderObserveLeft = 0;
+  /** Springs that already got their one-shot observe reaction. */
+  private readonly wonderedSprings = new Set<string>();
   private readonly rng: Rng;
   pendingLogs: string[] = [];
+  /** Chronicle lines for god-spring wonder (flushed as gold events). */
+  private pendingGodSpringLogs: string[] = [];
   pendingFloats: FloatingText[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
 
@@ -189,6 +207,12 @@ export class Brain {
       exploreLastStep: this.exploreLastStep
         ? { x: this.exploreLastStep.x, y: this.exploreLastStep.y }
         : null,
+      wonderSpring: this.wonderSpring
+        ? { x: this.wonderSpring.x, y: this.wonderSpring.y }
+        : null,
+      wonderPhase: this.wonderPhase,
+      wonderObserveLeft: this.wonderObserveLeft,
+      wonderedSprings: [...this.wonderedSprings].sort(),
       pendingLogs: this.pendingLogs.slice(),
       pendingFloats: this.pendingFloats.map((f) => ({
         text: f.text,
@@ -232,6 +256,13 @@ export class Brain {
     this.exploreLastStep = data.exploreLastStep
       ? { x: data.exploreLastStep.x, y: data.exploreLastStep.y }
       : null;
+    this.wonderSpring = data.wonderSpring
+      ? { x: data.wonderSpring.x, y: data.wonderSpring.y }
+      : null;
+    this.wonderPhase = data.wonderPhase ?? null;
+    this.wonderObserveLeft = data.wonderObserveLeft ?? 0;
+    this.wonderedSprings.clear();
+    for (const k of data.wonderedSprings ?? []) this.wonderedSprings.add(k);
     this.pendingLogs = data.pendingLogs.slice();
     this.pendingFloats = data.pendingFloats.map((f) => ({
       text: f.text,
@@ -330,9 +361,11 @@ export class Brain {
     }
 
     if (thirstCrit) {
+      this.abortWonder();
       return this.surviveDrink(man, world);
     }
     if (hungerCrit) {
+      this.abortWonder();
       return this.surviveFood(man, world);
     }
 
@@ -342,6 +375,7 @@ export class Brain {
       man.thirstSat >= SLEEP_MIN_THIRST_SAT &&
       !this.moveLocked
     ) {
+      this.abortWonder();
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'tired — sleeping' };
@@ -353,11 +387,16 @@ export class Brain {
       man.thirstSat >= SLEEP_MIN_THIRST_SAT &&
       !this.moveLocked
     ) {
+      this.abortWonder();
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'collapsing to rest' };
       return this.lastDecision;
     }
+
+    // ——— God ping: unnatural spring — drop low-priority work once per spring ———
+    const wonder = this.reactToGodSpring(man, world);
+    if (wonder) return wonder;
 
     // ——— Fire: first look / fear / post-fear torch chain ———
     if (
@@ -444,6 +483,12 @@ export class Brain {
   takePendingLogs(): string[] {
     const logs = this.pendingLogs;
     this.pendingLogs = [];
+    return logs;
+  }
+
+  takePendingGodSpringLogs(): string[] {
+    const logs = this.pendingGodSpringLogs;
+    this.pendingGodSpringLogs = [];
     return logs;
   }
 
@@ -784,6 +829,213 @@ export class Brain {
       if (isFireTile(world.get(x, y))) return { x, y };
     }
     return null;
+  }
+
+  /**
+   * One-shot reaction to a god-created spring in sight: walk to a bank,
+   * observe ~5 game minutes, then drink if thirst is in the drink band.
+   */
+  private reactToGodSpring(man: Man, world: World): BrainDecision | null {
+    this.syncVisibleGodSprings(world);
+
+    if (!this.wonderPhase || !this.wonderSpring) {
+      const next = this.findUnwonderedVisibleSpring(world);
+      if (!next) return null;
+      this.beginWonder(next);
+    }
+
+    const spring = this.wonderSpring!;
+    if (this.wonderPhase === 'approach') {
+      return this.wonderApproach(man, world, spring);
+    }
+    if (this.wonderPhase === 'observe') {
+      return this.wonderObserve(man, world, spring);
+    }
+    return null;
+  }
+
+  /** Update known when a fogged spring enters LOS. */
+  private syncVisibleGodSprings(world: World): void {
+    for (const p of world.listGodSprings()) {
+      world.revealGodSpringIfSeen(p.x, p.y);
+    }
+  }
+
+  private findUnwonderedVisibleSpring(world: World): GridPos | null {
+    for (const p of world.listGodSprings()) {
+      const key = springKey(p.x, p.y);
+      if (this.wonderedSprings.has(key)) continue;
+      if (!world.isVisible(p.x, p.y)) continue;
+      if (world.get(p.x, p.y) !== 'freshwater') continue;
+      if (world.known[p.y]![p.x] !== 'freshwater') continue;
+      return p;
+    }
+    return null;
+  }
+
+  private beginWonder(spring: GridPos): void {
+    this.wonderSpring = { x: spring.x, y: spring.y };
+    this.wonderPhase = 'approach';
+    this.wonderObserveLeft = GOD_SPRING_OBSERVE_MINUTES;
+    // Drop explore / craft linger.
+    this.exploreGoal = null;
+    this.exploreLegLeft = 0;
+    this.explorePauseLeft = 0;
+    this.craftAccHours = 0;
+    this.sleeping = false;
+    if (readDebugPingFlag()) {
+      console.info(
+        `[godPing] observe-start spring=(${spring.x},${spring.y})`,
+      );
+    }
+  }
+
+  private abortWonder(): void {
+    this.wonderSpring = null;
+    this.wonderPhase = null;
+    this.wonderObserveLeft = 0;
+  }
+
+  private wonderApproach(
+    man: Man,
+    world: World,
+    spring: GridPos,
+  ): BrainDecision {
+    if (this.isBesideSpring(man, spring)) {
+      return this.enterWonderObserve(man, spring);
+    }
+
+    const stand = this.springApproachTile(man, world, spring);
+    if (!stand) {
+      // No bank — treat as observed so we don't soft-lock.
+      this.finishWonder(man, world, spring, false);
+      return this.lastDecision;
+    }
+
+    if (stand.x === man.x && stand.y === man.y) {
+      return this.enterWonderObserve(man, spring);
+    }
+
+    const step = world.stepToward(man.pos, stand);
+    if (step && this.tryBeginMove(man, step)) {
+      this.lastDecision = {
+        urgency: 'explore',
+        detail: `approaching spring (${spring.x},${spring.y})`,
+      };
+      return this.lastDecision;
+    }
+
+    man.action = 'idle';
+    this.lastDecision = {
+      urgency: 'explore',
+      detail: 'blocked from spring',
+    };
+    return this.lastDecision;
+  }
+
+  private wonderObserve(
+    man: Man,
+    world: World,
+    spring: GridPos,
+  ): BrainDecision {
+    this.faceToward(man, spring);
+    if (this.moveLocked) {
+      man.action = 'idle';
+      this.lastDecision = { urgency: 'explore', detail: 'observing spring' };
+      return this.lastDecision;
+    }
+
+    if (this.wonderObserveLeft > 0) {
+      this.wonderObserveLeft -= 1;
+      man.action = 'idle';
+      this.lastDecision = { urgency: 'explore', detail: 'observing spring' };
+      return this.lastDecision;
+    }
+
+    // Drink when thirst is at/above the proactive drink threshold (sat ≤ idle).
+    const thirsty = man.thirstSat <= NEED.idle;
+    let drank = false;
+    if (thirsty && this.isBesideSpring(man, spring)) {
+      man.drink();
+      drank = true;
+      this.lastDecision = { urgency: 'thirst', detail: 'drank god spring' };
+      if (readDebugPingFlag()) {
+        console.info(`[godPing] drink spring=(${spring.x},${spring.y})`);
+      }
+    } else {
+      man.action = 'idle';
+      this.lastDecision = {
+        urgency: 'explore',
+        detail: 'finished observing spring',
+      };
+    }
+    this.finishWonder(man, world, spring, drank);
+    return this.lastDecision;
+  }
+
+  private enterWonderObserve(man: Man, spring: GridPos): BrainDecision {
+    this.faceToward(man, spring);
+    this.wonderPhase = 'observe';
+    this.wonderObserveLeft = GOD_SPRING_OBSERVE_MINUTES;
+    man.action = 'idle';
+    if (readDebugPingFlag()) {
+      console.info(`[godPing] observe spring=(${spring.x},${spring.y})`);
+    }
+    this.lastDecision = { urgency: 'explore', detail: 'observing spring' };
+    return this.lastDecision;
+  }
+
+  private finishWonder(
+    _man: Man,
+    _world: World,
+    spring: GridPos,
+    drank: boolean,
+  ): void {
+    const key = springKey(spring.x, spring.y);
+    this.wonderedSprings.add(key);
+    this.wonderSpring = null;
+    this.wonderPhase = null;
+    this.wonderObserveLeft = 0;
+    const line = drank
+      ? 'water rose from dry earth. He stared at it, then drank.'
+      : 'water rose from dry earth. He stared at it.';
+    this.pendingGodSpringLogs.push(line);
+  }
+
+  private faceToward(man: Man, target: GridPos): void {
+    const dx = target.x - man.x;
+    const dy = target.y - man.y;
+    if (dx === 0 && dy === 0) return;
+    this.exploreHeading = Math.atan2(dy, dx);
+  }
+
+  private isBesideSpring(man: Man, spring: GridPos): boolean {
+    return Math.abs(man.x - spring.x) + Math.abs(man.y - spring.y) === 1;
+  }
+
+  private springApproachTile(
+    man: Man,
+    world: World,
+    spring: GridPos,
+  ): GridPos | null {
+    let best: GridPos | null = null;
+    let bestDist = Infinity;
+    for (const d of [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ]) {
+      const x = spring.x + d.x;
+      const y = spring.y + d.y;
+      if (!world.isWalkable(x, y)) continue;
+      const dist = Math.abs(man.x - x) + Math.abs(man.y - y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { x, y };
+      }
+    }
+    return best;
   }
 
   private surviveDrink(man: Man, world: World): BrainDecision {

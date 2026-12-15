@@ -11,6 +11,7 @@ import {
   writeAutosave,
   type GameState,
 } from '../save';
+import { queueGodPing } from '../godPing';
 import type { SimStepEvent } from '../simCore';
 import {
   clockLabel,
@@ -20,7 +21,12 @@ import {
   type SimCore,
 } from '../simCore';
 import { GOD_MODE, Ui } from '../ui';
-import { readFastFlag, readRecFlag, speedFromKey } from '../urlFlags';
+import {
+  readDebugPingFlag,
+  readFastFlag,
+  readRecFlag,
+  speedFromKey,
+} from '../urlFlags';
 import { VideoCapture } from '../videoCapture';
 import { DEFAULT_SEED, TILE_LABELS, type TileType } from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
@@ -100,6 +106,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let hourAcc = 0;
   let diedLogged = false;
   let strikeMode = false;
+  let pingMode = false;
+  const debugPing = readDebugPingFlag();
   let pendingTilesDirty = false;
   let recording = readRecFlag();
   let lastAutosaveHour = -1;
@@ -119,9 +127,23 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   const setStrikeMode = (on: boolean): void => {
     strikeMode = on;
+    if (on) {
+      pingMode = false;
+      ui.setPingMode(false);
+    }
     ui.setStrikeMode(on);
-    // Targeting clicks must not start a pan while recording or striking.
-    view.setPanningEnabled(!on && !recording);
+    // Targeting clicks must not start a pan while recording or striking/pinging.
+    view.setPanningEnabled(!on && !pingMode && !recording);
+  };
+
+  const setPingMode = (on: boolean): void => {
+    pingMode = on;
+    if (on) {
+      strikeMode = false;
+      ui.setStrikeMode(false);
+    }
+    ui.setPingMode(on);
+    view.setPanningEnabled(!on && !strikeMode && !recording);
   };
 
   const applyRecordingMode = (on: boolean): void => {
@@ -134,7 +156,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       view.setPanningEnabled(false);
       ui.setHoverLabel(null);
     } else {
-      view.setPanningEnabled(!strikeMode);
+      view.setPanningEnabled(!strikeMode && !pingMode);
     }
   };
 
@@ -240,6 +262,11 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       onStrikeToggle: GOD_MODE
         ? () => {
             setStrikeMode(!strikeMode);
+          }
+        : undefined,
+      onPingToggle: GOD_MODE
+        ? () => {
+            setPingMode(!pingMode);
           }
         : undefined,
       onSave: () => exportSave(),
@@ -393,22 +420,48 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onNewWorld: () => {},
   });
 
-  // God strike: click a tree while targeting to ignite + visual bolt.
+  // God strike / ping: targeting modes queue sim effects (ping applies next tick).
   if (GOD_MODE) {
     canvasHost.addEventListener(
       'pointerdown',
       (e) => {
-        if (!strikeMode || e.button !== 0) return;
+        if (e.button !== 0) return;
+        if (strikeMode) {
+          const tile = view.pickTile(e.clientX, e.clientY);
+          if (!tile) return;
+          if (sim.world.get(tile.x, tile.y) !== 'tree') return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!sim.world.igniteTree(tile.x, tile.y, sim.gameHours)) return;
+          view.strikeLightning(tile.x + 0.5, tile.y + 0.5);
+          pendingTilesDirty = true;
+          ui.logEvent(clockLabel(sim), 'The god struck a tree.');
+          setStrikeMode(false);
+          return;
+        }
+        if (!pingMode) return;
         const tile = view.pickTile(e.clientX, e.clientY);
         if (!tile) return;
-        if (sim.world.get(tile.x, tile.y) !== 'tree') return;
         e.preventDefault();
         e.stopPropagation();
-        if (!sim.world.igniteTree(tile.x, tile.y, sim.gameHours)) return;
-        view.strikeLightning(tile.x + 0.5, tile.y + 0.5);
-        pendingTilesDirty = true;
-        ui.logEvent(clockLabel(sim), 'The god struck a tree.');
-        setStrikeMode(false);
+        if (
+          !queueGodPing(
+            sim.pendingGodPings,
+            sim.world,
+            sim.man,
+            tile.x,
+            tile.y,
+            sim.gameHours,
+          )
+        ) {
+          return;
+        }
+        if (debugPing) {
+          console.info(
+            `[godPing] queued tick=${sim.gameHours.toFixed(4)} tile=(${tile.x},${tile.y})`,
+          );
+        }
+        setPingMode(false);
       },
       true,
     );
@@ -429,7 +482,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   // Tile hover label via terrain raycast (same role as 2D screenToGrid pick).
   canvasHost.addEventListener('pointermove', (e) => {
-    if (recording || strikeMode) {
+    if (recording || strikeMode || pingMode) {
       ui.setHoverLabel(null);
       return;
     }
@@ -694,6 +747,14 @@ function noteEvent(
   if (ev.kind === 'lightning') {
     ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
     video?.noteEvent('lightning', clock, true);
+    return;
+  }
+  if (ev.kind === 'godPing') {
+    // Wonder chronicle (message) vs apply-only (x/y, debug already logged).
+    if (ev.message) {
+      ui.logEvent(clock, ev.message);
+      video?.noteEvent('godPing', clock, true);
+    }
     return;
   }
   if (ev.kind === 'discovery') {

@@ -32,6 +32,8 @@ export interface UiCallbacks {
   onNewWorld: (seedFromInput: number | null) => void;
   /** Toggle god lightning-strike targeting mode. */
   onStrikeToggle?: () => void;
+  /** Toggle god freshwater-spring ping targeting mode. */
+  onPingToggle?: () => void;
   onSave?: () => void;
   onLoadFile?: (file: File) => void;
   /** Toggle clean Recording Mode (R). */
@@ -78,6 +80,7 @@ export class Ui {
   private speedInput: HTMLInputElement | null = null;
   private seedInput: HTMLInputElement | null = null;
   private strikeBtn: HTMLButtonElement | null = null;
+  private pingBtn: HTMLButtonElement | null = null;
   readonly tooltipEl: HTMLElement;
   private toggleBtn: HTMLButtonElement;
   private paused = false;
@@ -85,6 +88,7 @@ export class Ui {
   private speed = 1;
   private panelOpen = true;
   private strikeMode = false;
+  private pingMode = false;
   private logEntries: LogEntry[] = [];
   private fileInput: HTMLInputElement | null = null;
   private recModeBtn: HTMLButtonElement;
@@ -188,6 +192,7 @@ export class Ui {
                 </label>
                 <button type="button" data-reset-seed title="Load default seed ${DEFAULT_SEED}">Reset to ${DEFAULT_SEED}</button>
                 <button type="button" data-god-strike title="Click a tree to strike it with lightning">⚡ Strike</button>
+                <button type="button" data-god-ping title="Click walkable ground to raise a freshwater spring">💧 Ping</button>
                 <label class="god-speed">
                   <span>Speed</span>
                   <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
@@ -273,6 +278,7 @@ export class Ui {
     this.speedInput = this.root.querySelector('[data-god-speed]');
     this.seedInput = this.root.querySelector('[data-god-seed]');
     this.strikeBtn = this.root.querySelector('[data-god-strike]');
+    this.pingBtn = this.root.querySelector('[data-god-ping]');
 
     this.renderInventorySlots([]);
     this.setSeed(seed);
@@ -321,6 +327,12 @@ export class Ui {
     if (this.strikeBtn && callbacks.onStrikeToggle) {
       this.strikeBtn.addEventListener('click', () => {
         callbacks.onStrikeToggle!();
+      });
+    }
+
+    if (this.pingBtn && callbacks.onPingToggle) {
+      this.pingBtn.addEventListener('click', () => {
+        callbacks.onPingToggle!();
       });
     }
 
@@ -690,6 +702,18 @@ export class Ui {
 
   isStrikeMode(): boolean {
     return this.strikeMode;
+  }
+
+  setPingMode(on: boolean): void {
+    this.pingMode = on;
+    if (this.pingBtn) {
+      this.pingBtn.classList.toggle('active', on);
+      this.pingBtn.textContent = on ? '💧 Click ground…' : '💧 Ping';
+    }
+  }
+
+  isPingMode(): boolean {
+    return this.pingMode;
   }
 
   /** Hide full HUD chrome for recording mode (minimap/hover handled outside). */

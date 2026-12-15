@@ -36,6 +36,16 @@ export function readFastFlag(): boolean {
   }
 }
 
+/** `?debugPing=1` — markers on god springs + console ping/observe/drink logs. */
+export function readDebugPingFlag(): boolean {
+  try {
+    const v = new URLSearchParams(window.location.search).get('debugPing');
+    return v === '1' || v === 'true';
+  } catch {
+    return false;
+  }
+}
+
 const SPEED_KEYS: Record<string, number> = {
   '1': 1,
   '2': 2,
