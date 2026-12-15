@@ -74,6 +74,23 @@ const EMPTY_PLAY_BERRY_HUNGER_RELIEF = 30;
 /** Red berry Eat hits (Adventure poisonEnergyDrain / poisonThirstHit). */
 const EMPTY_PLAY_POISON_ENERGY_DRAIN = 35;
 const EMPTY_PLAY_POISON_THIRST_HIT = 25;
+/** Poison sickness length (Adventure sickDurationHours → real seconds). */
+const EMPTY_PLAY_SICK_DURATION_S = 6 * REAL_SECONDS_PER_GAME_HOUR;
+/** Extra awake energy drain while sick: 20% of max per game hour. */
+const EMPTY_PLAY_SICK_ENERGY_DRAIN_PER_S =
+  (EMPTY_PLAY_ENERGY_MAX * 0.2) / REAL_SECONDS_PER_GAME_HOUR;
+/** Walk speed factor while sick (Adventure sickWalkFactor). */
+const EMPTY_PLAY_SICK_WALK_FACTOR = 0.45;
+/** Pale yellowish multiply tint while sick. */
+const EMPTY_PLAY_SICK_SKIN = 0xc5d4a0;
+/** Random dialogue toasts when a red berry is eaten. */
+const EMPTY_PLAY_POISON_TOASTS = [
+  'That berry was bad',
+  'My stomach turns',
+  'Bitter… wrong',
+  "I shouldn't have eaten that",
+  'Ugh — poison',
+] as const;
 /** How close (tiles) to freshwater to show Drink. */
 const EMPTY_PLAY_DRINK_RANGE = 1.35;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
@@ -364,6 +381,14 @@ export class Renderer3D {
   private emptyPlayDeathMsgEl: HTMLParagraphElement | null = null;
   /** Berry kind being eaten (effects apply when the eat clip finishes). */
   private emptyPlayPendingEat: EmptyPlayInvEntry['id'] | null = null;
+  /** Remaining real seconds of poison sickness (0 = healthy). */
+  private emptyPlaySickRemainS = 0;
+  private emptyPlaySickIconEl: HTMLDivElement | null = null;
+  private emptyPlayToastEl: HTMLDivElement | null = null;
+  private emptyPlayToastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Man materials whose `.color` we tint while sick. */
+  private readonly manTintMats: { mat: { color: THREE.Color }; base: THREE.Color }[] =
+    [];
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -688,11 +713,15 @@ export class Renderer3D {
       this.emptyPlayThirst = 0;
       this.emptyPlayHunger = 0;
       this.emptyPlayPendingEat = null;
+      this.emptyPlaySickRemainS = 0;
+      this.setManSickTint(false);
       this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
       this.updateEmptyPlayClockUi();
       this.ensureEmptyPlayStatsUi();
       this.updateEmptyPlayStatsUi();
+      this.ensureEmptyPlaySickIconUi();
+      this.updateEmptyPlaySickIconUi();
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
       this.ensureEmptyPlayActionUi();
@@ -712,6 +741,8 @@ export class Renderer3D {
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
       this.emptyPlaySleepTotalS = 0;
+      this.emptyPlaySickRemainS = 0;
+      this.setManSickTint(false);
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
@@ -721,6 +752,8 @@ export class Renderer3D {
       this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
       this.removeEmptyPlayStatsUi();
+      this.removeEmptyPlaySickIconUi();
+      this.removeEmptyPlayToastUi();
       this.removeEmptyPlayDeathUi();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
@@ -1116,6 +1149,7 @@ export class Renderer3D {
     this.emptyPlaySleepTotalS = 0;
     this.emptyPlayPendingEmpty = null;
     this.emptyPlayPendingEat = null;
+    this.clearEmptyPlaySick();
     if (cause === 'thirst') this.emptyPlayThirst = EMPTY_PLAY_THIRST_MAX;
     if (cause === 'hunger') this.emptyPlayHunger = EMPTY_PLAY_HUNGER_MAX;
     man.alive = false;
@@ -1181,6 +1215,159 @@ export class Renderer3D {
     this.setEmptyPlay(true);
   }
 
+  private emptyPlayIsSick(): boolean {
+    return this.emptyPlaySickRemainS > 0;
+  }
+
+  /** Begin / refresh poison sickness after eating a red berry. */
+  private startEmptyPlaySick(): void {
+    this.emptyPlaySickRemainS = EMPTY_PLAY_SICK_DURATION_S;
+    this.setManSickTint(true);
+    this.showEmptyPlayToast(
+      EMPTY_PLAY_POISON_TOASTS[
+        Math.floor(Math.random() * EMPTY_PLAY_POISON_TOASTS.length)
+      ]!,
+    );
+    this.updateEmptyPlaySickIconUi();
+  }
+
+  private clearEmptyPlaySick(): void {
+    if (this.emptyPlaySickRemainS <= 0) return;
+    this.emptyPlaySickRemainS = 0;
+    this.setManSickTint(false);
+    this.updateEmptyPlaySickIconUi();
+  }
+
+  /**
+   * Tick sickness: timer always; extra energy drain while awake (not sleeping).
+   */
+  private tickEmptyPlaySick(dt: number, sleeping: boolean): void {
+    if (!this.emptyPlayMan?.alive || this.emptyPlaySickRemainS <= 0 || dt <= 0) {
+      return;
+    }
+    this.emptyPlaySickRemainS = Math.max(0, this.emptyPlaySickRemainS - dt);
+    if (!sleeping) {
+      this.emptyPlayEnergy = Math.max(
+        0,
+        this.emptyPlayEnergy - EMPTY_PLAY_SICK_ENERGY_DRAIN_PER_S * dt,
+      );
+    }
+    if (this.emptyPlaySickRemainS <= 0) {
+      this.setManSickTint(false);
+    }
+    this.updateEmptyPlaySickIconUi();
+  }
+
+  private ensureEmptyPlaySickIconUi(): void {
+    if (this.emptyPlaySickIconEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-sick-icon';
+    el.hidden = true;
+    el.title = 'The character is sick';
+    el.setAttribute('aria-label', 'The character is sick');
+    el.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<circle cx="12" cy="12" r="10" fill="#3d4a28" stroke="#c5d4a0" stroke-width="1.5"/>' +
+      '<path fill="none" stroke="#c5d4a0" stroke-width="1.6" stroke-linecap="round" ' +
+      'd="M8 15c1.2-1.5 2.8-2 4-2s2.8.5 4 2M9 10h.01M15 10h.01"/>' +
+      '</svg>';
+    parent.appendChild(el);
+    this.emptyPlaySickIconEl = el;
+  }
+
+  private removeEmptyPlaySickIconUi(): void {
+    this.emptyPlaySickIconEl?.remove();
+    this.emptyPlaySickIconEl = null;
+  }
+
+  private updateEmptyPlaySickIconUi(): void {
+    const el = this.emptyPlaySickIconEl;
+    if (!el) return;
+    const sick =
+      this.emptyPlay &&
+      this.emptyPlayMan?.alive === true &&
+      this.emptyPlaySickRemainS > 0;
+    el.hidden = !sick;
+    if (!sick) return;
+    const screen = this.getManThoughtScreen();
+    if (!screen) {
+      el.hidden = true;
+      return;
+    }
+    const parent = el.offsetParent as HTMLElement | null;
+    const prect = parent?.getBoundingClientRect();
+    const x = screen.x - (prect?.left ?? 0);
+    const y = screen.y - (prect?.top ?? 0);
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+  }
+
+  private showEmptyPlayToast(text: string): void {
+    const parent = this.host.parentElement ?? this.host;
+    if (!this.emptyPlayToastEl) {
+      const el = document.createElement('div');
+      el.id = 'play-toast';
+      parent.appendChild(el);
+      this.emptyPlayToastEl = el;
+    }
+    const el = this.emptyPlayToastEl;
+    el.textContent = `“${text}”`;
+    // Anchor near the man's head when we can (dialogue, not a bottom HUD chip).
+    const screen = this.getManThoughtScreen();
+    if (screen) {
+      const prect = parent.getBoundingClientRect();
+      el.style.left = `${screen.x - prect.left}px`;
+      el.style.top = `${screen.y - prect.top - 36}px`;
+      el.style.bottom = 'auto';
+      el.classList.add('is-anchored');
+    } else {
+      el.style.left = '';
+      el.style.top = '';
+      el.style.bottom = '';
+      el.classList.remove('is-anchored');
+    }
+    el.classList.remove('is-visible');
+    // Force a frame so the fade-in transition always runs.
+    requestAnimationFrame(() => {
+      el.classList.add('is-visible');
+    });
+    if (this.emptyPlayToastTimer !== null) clearTimeout(this.emptyPlayToastTimer);
+    this.emptyPlayToastTimer = setTimeout(() => {
+      el.classList.remove('is-visible');
+      this.emptyPlayToastTimer = null;
+    }, 3600);
+  }
+
+  private removeEmptyPlayToastUi(): void {
+    if (this.emptyPlayToastTimer !== null) {
+      clearTimeout(this.emptyPlayToastTimer);
+      this.emptyPlayToastTimer = null;
+    }
+    this.emptyPlayToastEl?.remove();
+    this.emptyPlayToastEl = null;
+  }
+
+  /** Register materials whose albedo color we can multiply for sick tint. */
+  private registerManTintMaterial(mat: THREE.Material): void {
+    if (!('color' in mat)) return;
+    const colored = mat as THREE.Material & { color: THREE.Color };
+    if (this.manTintMats.some((e) => e.mat === colored)) return;
+    this.manTintMats.push({ mat: colored, base: colored.color.clone() });
+  }
+
+  private clearManTintMats(): void {
+    this.manTintMats.length = 0;
+  }
+
+  private setManSickTint(on: boolean): void {
+    const sick = new THREE.Color(EMPTY_PLAY_SICK_SKIN);
+    for (const entry of this.manTintMats) {
+      if (on) entry.mat.color.copy(entry.base).lerp(sick, 0.7);
+      else entry.mat.color.copy(entry.base);
+    }
+  }
+
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
   private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
     if (realSeconds <= 0) return;
@@ -1194,6 +1381,7 @@ export class Renderer3D {
       this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
       this.tickEmptyPlayThirst(realSeconds, 'idle');
       this.tickEmptyPlayHunger(realSeconds, 'idle');
+      this.tickEmptyPlaySick(realSeconds, sleeping);
     }
     if (alive && this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
@@ -1696,6 +1884,7 @@ export class Renderer3D {
         EMPTY_PLAY_THIRST_MAX,
         this.emptyPlayThirst + EMPTY_PLAY_POISON_THIRST_HIT,
       );
+      this.startEmptyPlaySick();
       if (this.emptyPlayThirst >= EMPTY_PLAY_THIRST_MAX) {
         this.killEmptyPlay('thirst');
         return;
@@ -1997,11 +2186,16 @@ export class Renderer3D {
     const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
 
-    // Sprint covers a bit more ground than Adventure scare-run (anim paced separately).
-    const sprinting = wantMove && this.emptyPlaySprint;
-    const rate = sprinting
+    // Sprint blocked while sick; travel slowed but walk clip stays full-speed.
+    const sick = this.emptyPlayIsSick();
+    const sprinting = wantMove && this.emptyPlaySprint && !sick;
+    const animRate = sprinting
       ? RUN_TILES_PER_SEC * 1.35
       : WALK_TILES_PER_SEC;
+    const rate =
+      sprinting || !sick
+        ? animRate
+        : WALK_TILES_PER_SEC * EMPTY_PLAY_SICK_WALK_FACTOR;
     const step = rate * safeDt;
     if (wantMove) {
       const nextX = this.emptyPlayTileX + this.emptyPlayDir.x * step;
@@ -2038,8 +2232,10 @@ export class Renderer3D {
       const needMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
       this.tickEmptyPlayThirst(safeDt, needMode);
       this.tickEmptyPlayHunger(safeDt, needMode);
+      this.tickEmptyPlaySick(safeDt, energyMode === 'sleep');
     }
     this.updateEmptyPlayStatsUi();
+    this.updateEmptyPlaySickIconUi();
 
     const movedTiles = Math.hypot(
       this.emptyPlayTileX - this.emptyPlayDistTrackX,
@@ -2089,7 +2285,8 @@ export class Renderer3D {
       (x, z) => this.env.sampleSurfaceY(x, z),
     );
     this.displayReady = true;
-    const locoSpeed = wantMove ? rate : 0;
+    // Pace the clip from full walk/run rate so sickness doesn't slow the anim.
+    const locoSpeed = wantMove ? animRate : 0;
     const manFeet = this.manCtrl.feetWorld;
     // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
     this.applyManAnim(man, locoSpeed, sprinting, !wantMove, safeDt);
@@ -3275,6 +3472,7 @@ export class Renderer3D {
     const skin = new THREE.MeshLambertNodeMaterial({ color: MAN_SKIN });
     const hair = new THREE.MeshLambertNodeMaterial({ color: MAN_HAIR });
     this.manMaterials.push(shirt, skin, hair);
+    this.registerManTintMaterial(skin);
 
     const legLen = 0.72;
     const armLen = 0.56;
@@ -3416,7 +3614,9 @@ export class Renderer3D {
       // Keep Meshy albedo in sRGB; kill any leftover emissive so he never blooms black/pink.
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const mat of mats) {
-        if (!mat || !('map' in mat)) continue;
+        if (!mat) continue;
+        if ('color' in mat) this.registerManTintMaterial(mat);
+        if (!('map' in mat)) continue;
         const std = mat as THREE.MeshStandardMaterial;
         if (std.map) {
           std.map.colorSpace = THREE.SRGBColorSpace;
@@ -3495,6 +3695,7 @@ export class Renderer3D {
     this.toeBones[1] = null;
     this.stancePlant = null;
     this.manCtrl.setVisualRoot(null);
+    this.clearManTintMats();
     for (const child of [...this.manGroup.children]) {
       child.removeFromParent();
     }
