@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { color, mix, normalWorld, positionWorld, vec3 } from 'three/tsl'
+import { color, mix, normalWorld, normalWorldGeometry, positionWorld, smoothstep, texture, vec3 } from 'three/tsl'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
@@ -32,23 +32,30 @@ export class TerrainMesh {
     }
     const light = ctx.lighting
     const shore = positionWorld.y.sub(SEA_LEVEL).smoothstep(0.26, 0.72).oneMinus()
-    const shadowViz = vec3(
-      normalWorld
-        .dot(light.directionUniform)
-        .smoothstep(light.coreShadowEdgeHigh, light.coreShadowEdgeLow),
+    const coreShadow = normalWorld.dot(light.directionUniform)
+      .smoothstep(light.coreShadowEdgeHigh, light.coreShadowEdgeLow)
+    // Shade the turf under the blades with the terrain's actual slope, with a
+    // shallow falloff so the blades and the ground read as one surface.
+    const biome = texture(ctx.terrain.biomeTexture, positionWorld.xz.div(ctx.terrain.worldSizeUniform))
+    const turf = smoothstep(0.1, 0.85, biome.r).mul(shore.oneMinus())
+    const turfShadow = normalWorldGeometry.dot(light.directionUniform)
+      .smoothstep(light.coreShadowEdgeLow, light.coreShadowEdgeHigh).oneMinus().mul(0.28)
+    const shadowMix = mix(coreShadow, turfShadow, turf)
+    const shadowViz = vec3(shadowMix)
+    const shoreTint = mix(
+      light.shadowColor,
+      color(Palette.sandShadow).mul(light.shadowColor.b),
+      shore,
     )
     this.material = new MeshDefaultMaterial(ctx, {
       colorNode: debug ? shadowViz : ctx.terrain.groundColorNode(positionWorld.xz),
       // Bruno MeshDefaultMaterial defaults: sun × intensity, core shadow
       // (normal · light), cast shadow, bounce, fog.
       hasLightBounce: !debug,
-      hasCoreShadows: true,
+      hasCoreShadows: false,
       hasDropShadows: true,
-      shadowTintNode: mix(
-        light.shadowColor,
-        color(Palette.sandShadow).mul(light.shadowColor.b),
-        shore,
-      ).rgb,
+      shadowNode: shadowMix,
+      shadowTintNode: mix(shoreTint, color(Palette.grassShadow).mul(light.shadowColor.b), turf).rgb,
     })
   }
 

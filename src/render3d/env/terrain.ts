@@ -352,9 +352,9 @@ export class IslandTerrain {
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
 
     const grassBase = uniform(color(GRASS_HEX))
-    this.grassPaletteNode = Fn(([_position]: [THREE.Node<'vec2'>]) => {
-      // Match meadow ground to the shared grass base palette.
-      return grassBase
+    this.grassPaletteNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
+      const grain = texture(this.ctx.noises.perlin, position.mul(1.6)).r
+      return grassBase.mul(mix(0.91, 1.05, grain))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
 
     const dirt = uniform(color(DIRT_HEX))

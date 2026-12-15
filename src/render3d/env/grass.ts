@@ -26,19 +26,16 @@ import type { EnvContext, EnvQuality } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 
-/** Keep the former blade density on small maps and share the budget on larger maps. */
-const BLADES_PER_TILE: Record<EnvQuality, number> = { low: 6, high: 40 }
-const BLADE_BUDGET: Record<EnvQuality, number> = { low: 220 ** 2, high: 576 ** 2 }
-/** Bruno blade size at `surfaceIdeal` (no zoom overflow). */
-const BLADE_WIDTH = 0.1
-const BLADE_HEIGHT = 0.6
+const BLADES_PER_TILE: Record<EnvQuality, number> = { low: 24, high: 84 }
+const BLADE_BUDGET: Record<EnvQuality, number> = { low: 380 ** 2, high: 960 ** 2 }
+const BLADE_WIDTH = 0.055
+const BLADE_HEIGHT = 0.23
 const BLADE_SEED_SALT = 0x6a55e5
 
 export class Grass {
   readonly bladeWidth = uniform(BLADE_WIDTH)
   readonly bladeHeight = uniform(BLADE_HEIGHT)
-  /** Bruno Grass.js. */
-  readonly bladeHeightRandomness = uniform(0.6)
+  readonly bladeHeightRandomness = uniform(0.32)
 
   readonly manPosition = uniform(new THREE.Vector3(0, -1000, 0))
   readonly manVelocity = uniform(new THREE.Vector3())
@@ -93,17 +90,18 @@ export class Grass {
           const columns = Math.floor((row + 1) * bladesPerTile / rows) - first
           for (let col = 0; col < columns; col++) {
             // Keep jitter inside its cell after conversion to Float32.
-            const dx = (col + 0.05 + rng() * 0.9) / columns
-            const dz = (row + 0.05 + rng() * 0.9) / rows
+            const dx = (col + 0.12 + rng() * 0.76) / columns
+            const dz = (row + 0.12 + rng() * 0.76) / rows
             // Keep one blade where even a narrow dry tile crest can support it.
             const centre = row === Math.floor(rows / 2) && col === Math.floor(columns / 2)
             const px = x + (centre ? 0.5 : dx)
             const pz = z + (centre ? 0.5 : dz)
+            const heightRand = rng()
             for (let vertex = 0; vertex < 3; vertex++) {
               const i = blade * 3 + vertex
               position[i * 2] = px
               position[i * 2 + 1] = pz
-              heightRandomness[i] = rng()
+              heightRandomness[i] = heightRand
             }
             blade++
           }
@@ -140,7 +138,7 @@ export class Grass {
     const shapeAt = (index: THREE.Node<'int'>): THREE.Node<'float'> =>
       bladeShape.element(index) as unknown as THREE.Node<'float'>
 
-    const terrainDataGrass = terrain.terrainNode(bladePosition).g.max(0.62)
+    const terrainDataGrass = mix(0.8, 1, terrain.terrainNode(bladePosition).g)
     // Read the tile's own biome weight. The legacy density channel also clears
     // around props, the spawn and low ground, so use it only to shape blades.
     const tileUv = bladePosition.floor().add(0.5).div(terrain.worldSizeUniform)
@@ -149,18 +147,19 @@ export class Grass {
       ? ctx.tracks.trampleNode(bladePosition).clamp(0, 1)
       : float(0)
 
-    // Tips are lighter; the roots keep the core/drop shadow.
-    const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
+    // Keep root shading close to the ground color and ease into lighter tips.
+    const tipLight = smoothstep(0, 1, tipness)
     const bladeVariation = interleavedGradientNoise(bladePosition.mul(64).floor())
+    const tint = bladeVariation.mul(0.08).add(tipLight.mul(0.16))
 
     this.material = new MeshDefaultMaterial(ctx, {
-      colorNode: mix(terrain.groundColorNode(bladePosition), color(Palette.grassVariation), bladeVariation.mul(0.23)),
+      colorNode: mix(terrain.groundColorNode(bladePosition), color(Palette.grassVariation), tint),
       normalNode: vec3(0, 1, 0),
       side: THREE.DoubleSide,
       hasLightBounce: false,
       hasDropShadows: true,
-      hasCoreShadows: true,
-      shadowNode: tipnessShadowMix,
+      hasCoreShadows: false,
+      shadowNode: tipLight.oneMinus().mul(0.18),
       shadowTintNode: color(Palette.grassShadow).mul(ctx.lighting.shadowColor.b).rgb,
       depthWrite: false,
     })
@@ -172,8 +171,7 @@ export class Grass {
       const visible = grassTile.mul(step(SEA_LEVEL + 0.003, elevation))
 
       const heightRand = attribute('heightRandomness', 'float')
-      // Bruno: perlin * (randomness) * grass density. r+0.5 keeps the 0.5–1.5 band.
-      const heightVariation = texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r.add(0.5)
+      const heightVariation = mix(0.84, 1.16, texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r)
       const tramp = trample
       const height = this.bladeHeight
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
@@ -183,10 +181,10 @@ export class Grass {
         .mul(visible)
 
       const shapeIndex = vertexLoopIndex.mod(3).mul(2).toInt()
-      const localX = shapeAt(shapeIndex)
+      const tipLean = heightRand.sub(0.5).mul(tipness).mul(2.2)
+      const localX = shapeAt(shapeIndex).add(tipLean)
         .mul(this.bladeWidth)
         .mul(terrainDataGrass)
-        .mul(mix(1.05, 0.35, tipness))
         .mul(visible)
       const localY = shapeAt(shapeIndex.add(1)).mul(height)
 
@@ -204,7 +202,7 @@ export class Grass {
         .offsetNode(bladePosition.add(vec2(phase, phase.mul(0.7))))
         .mul(tipness)
         .mul(height)
-        .mul(mix(float(2), float(0.35), tramp))
+        .mul(mix(float(0.9), float(0.28), tramp))
       vertexPosition.addAssign(vec3(wind.x, 0, wind.y))
 
       // Man push / flatten, plus lasting path flatten from the trample map.
