@@ -1523,6 +1523,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     const dt = dtMs / 1000;
     let tilesDirty = pendingTilesDirty;
     pendingTilesDirty = false;
+    view.setWindLinesDebugVisible(appMode === 'play' && !recording && !pauseMenu.isOpen());
 
     if (appMode === 'menu') {
       // Full cycle ~28s: ease in toward the island, then ease back out.

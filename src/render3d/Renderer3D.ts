@@ -1018,6 +1018,7 @@ export class Renderer3D {
    */
   setCaptureOverlaysVisible(on: boolean): void {
     if (!on) {
+      this.setWindLinesDebugVisible(false);
       this.collisionDebugRoot.visible = false;
       this.sightDebugRoot.visible = false;
       this.pingDebugRoot.visible = false;
@@ -1028,6 +1029,10 @@ export class Renderer3D {
     this.sightDebugRoot.visible = this.debugSight;
     this.pingDebugRoot.visible = this.debugPing;
     if (this.statsEl) this.statsEl.style.display = '';
+  }
+
+  setWindLinesDebugVisible(on: boolean): void {
+    this.env.windLines?.setDebugVisible(on && (this.debugCollision || this.debugLoco));
   }
 
   /** Camera framing for cinematic director / restore. */

@@ -105,6 +105,7 @@ export class WindLines {
   private rng: Rng
   private nextIn = 0
   private enabled = true
+  private debugVisible = false
   private readonly onTick = (): void => this.update()
 
   constructor(ctx: EnvContext, seed = 1) {
@@ -130,11 +131,19 @@ export class WindLines {
   /** Hide / pause (View panel toggle or heavy rain). */
   setEnabled(enabled: boolean): void {
     this.enabled = enabled
-    if (!enabled) {
-      for (const line of this.pool) {
-        line.mesh.visible = false
-        line.available = true
-      }
+    if (!enabled) this.hideLines()
+  }
+
+  setDebugVisible(visible: boolean): void {
+    if (visible === this.debugVisible) return
+    this.debugVisible = visible
+    if (!visible) this.hideLines()
+  }
+
+  private hideLines(): void {
+    for (const line of this.pool) {
+      line.mesh.visible = false
+      line.available = true
     }
   }
 
@@ -181,7 +190,7 @@ export class WindLines {
   }
 
   update(): void {
-    if (!this.enabled) return
+    if (!this.enabled || !this.debugVisible) return
     const dt = this.ctx.ticker.deltaScaled
 
     this.nextIn -= dt
