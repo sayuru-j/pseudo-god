@@ -7,10 +7,23 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TILE_METERS } from '../iso';
 import { Man } from '../man';
 import type { TileType } from '../world';
-import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS, World } from '../world';
+import {
+  isBerryTile,
+  isWaterTile,
+  ROCK_VARIANT_COUNT,
+  SIGHT_RADIUS,
+  World,
+} from '../world';
 import { createRng } from '../worldgen';
 import { ManController } from './manController';
 import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
+
+/** Keep spawn clear of berry bushes in empty Play. */
+const EMPTY_PLAY_BERRY_SPAWN_CLEAR = 2;
+/** How close (tiles) the man must be to show Pick. */
+const EMPTY_PLAY_PICK_RANGE = 1.35;
+/** Real-time pick hold in empty Play (clip is paced to fit). */
+const EMPTY_PLAY_PICK_DURATION_S = 2;
 
 /** Idle seconds before the empty-Play distance bout resets. */
 const EMPTY_PLAY_DIST_RESET_S = 2;
@@ -277,6 +290,15 @@ export class Renderer3D {
     meters: number;
     secs: number;
   }[] = [];
+  /** Nearest berry bush in pick range (tile coords), or null. */
+  private emptyPlayNearBerry: { x: number; y: number } | null = null;
+  /** Bush to empty when the pick clip finishes. */
+  private emptyPlayPendingEmpty: { x: number; y: number } | null = null;
+  /** Remaining real seconds of the pick pose (0 = not picking). */
+  private emptyPlayPickRemainS = 0;
+  private emptyPlayActionEl: HTMLDivElement | null = null;
+  private emptyPlayPickBtn: HTMLButtonElement | null = null;
+  private emptyPlayPickLabel: HTMLSpanElement | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -487,6 +509,8 @@ export class Renderer3D {
     this.emptyPlay = on;
     if (on) {
       this.emptyPlayPrevWorld = this.world;
+      // Rebuild each enter so Play scatter (berries, etc.) always matches current code.
+      this.emptyPlayWorld = null;
       const meadow = this.ensureEmptyPlayWorld();
       this.world = meadow;
       this.env.setWorld(meadow, meadow.seed);
@@ -539,13 +563,22 @@ export class Renderer3D {
       this.emptyPlayDistIdleS = 0;
       this.emptyPlayDistTrackX = this.emptyPlayTileX;
       this.emptyPlayDistTrackY = this.emptyPlayTileY;
+      this.emptyPlayNearBerry = null;
+      this.emptyPlayPendingEmpty = null;
+      this.emptyPlayPickRemainS = 0;
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
+      this.ensureEmptyPlayActionUi();
+      this.updateEmptyPlayActionUi();
     } else {
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
+      this.emptyPlayNearBerry = null;
+      this.emptyPlayPendingEmpty = null;
+      this.emptyPlayPickRemainS = 0;
       this.removeEmptyPlayDistOverlay();
+      this.removeEmptyPlayActionUi();
       for (const entry of this.emptyPlayHidden) {
         if (entry.obj.parent) entry.obj.visible = entry.visible;
       }
@@ -564,17 +597,37 @@ export class Renderer3D {
     this.emptyPlaySprint = sprint;
   }
 
-  /** 32×32 grass meadow used only by empty Play. */
+  /** 32×32 grass meadow used only by empty Play (scattered red/blue berry bushes). */
   private ensureEmptyPlayWorld(): World {
     if (this.emptyPlayWorld) return this.emptyPlayWorld;
     const size = 32;
+    const start = { x: size >> 1, y: size >> 1 };
     const tiles: TileType[][] = Array.from({ length: size }, () =>
       Array.from({ length: size }, () => 'grass' as TileType),
     );
+    const rng = createRng(0xec01a7 ^ 0xb01d);
+    const target = 14 + Math.floor(rng() * 8);
+    let placed = 0;
+    let attempts = 0;
+    while (placed < target && attempts < target * 40) {
+      attempts += 1;
+      const x = Math.floor(rng() * size);
+      const y = Math.floor(rng() * size);
+      if (
+        Math.abs(x - start.x) <= EMPTY_PLAY_BERRY_SPAWN_CLEAR &&
+        Math.abs(y - start.y) <= EMPTY_PLAY_BERRY_SPAWN_CLEAR
+      ) {
+        continue;
+      }
+      if (tiles[y]![x] !== 'grass') continue;
+      // `berry` = blue bush, `poisonBerry` = red bush (TILE_LABELS / env props).
+      tiles[y]![x] = rng() < 0.5 ? 'berry' : 'poisonBerry';
+      placed += 1;
+    }
     this.emptyPlayWorld = new World(0xec01a7, {
       size,
       tiles,
-      start: { x: size >> 1, y: size >> 1 },
+      start,
     });
     return this.emptyPlayWorld;
   }
@@ -677,6 +730,133 @@ export class Renderer3D {
       `Duration ${secs.toFixed(2)} s`;
   }
 
+  private ensureEmptyPlayActionUi(): void {
+    if (this.emptyPlayActionEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-action-bar';
+    el.hidden = true;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'play-action-btn';
+    const label = document.createElement('span');
+    label.className = 'play-action-label';
+    label.textContent = 'Pick';
+    const loader = document.createElement('span');
+    loader.className = 'play-action-loader';
+    loader.setAttribute('aria-hidden', 'true');
+    btn.append(label, loader);
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.triggerEmptyPlayPick();
+    });
+    el.appendChild(btn);
+
+    parent.appendChild(el);
+    this.emptyPlayActionEl = el;
+    this.emptyPlayPickBtn = btn;
+    this.emptyPlayPickLabel = label;
+  }
+
+  private removeEmptyPlayActionUi(): void {
+    this.emptyPlayActionEl?.remove();
+    this.emptyPlayActionEl = null;
+    this.emptyPlayPickBtn = null;
+    this.emptyPlayPickLabel = null;
+  }
+
+  private updateEmptyPlayActionUi(): void {
+    const el = this.emptyPlayActionEl;
+    const btn = this.emptyPlayPickBtn;
+    const label = this.emptyPlayPickLabel;
+    if (!el || !btn || !label) return;
+    const picking = this.emptyPlayPickRemainS > 0;
+    const nearFull = this.emptyPlayNearBerry !== null;
+    // Stay visible while picking so the loader can finish in place.
+    el.hidden = !nearFull && !picking;
+    btn.disabled = picking || !nearFull;
+    btn.classList.toggle('is-picking', picking);
+    btn.setAttribute('aria-busy', picking ? 'true' : 'false');
+    label.textContent = picking ? 'Picking' : 'Pick';
+  }
+
+  /** Start the pick clip while next to a berry bush. */
+  private triggerEmptyPlayPick(): void {
+    const bush = this.emptyPlayNearBerry;
+    const man = this.emptyPlayMan;
+    const world = this.world;
+    if (!bush || !man || !world || this.emptyPlayPickRemainS > 0) return;
+    if (!world.hasBerries[bush.y]?.[bush.x]) return;
+
+    const pick = this.manActions.get('pick');
+    const clipDur = pick?.getClip().duration ?? EMPTY_PLAY_PICK_DURATION_S;
+    this.emptyPlayPickRemainS = EMPTY_PLAY_PICK_DURATION_S;
+    this.emptyPlayPendingEmpty = { x: bush.x, y: bush.y };
+    man.action = 'gather';
+    man.moveT = 1;
+    // Face the bush.
+    const dx = bush.x + 0.5 - (this.emptyPlayTileX + 0.5);
+    const dz = bush.y + 0.5 - (this.emptyPlayTileY + 0.5);
+    if (dx * dx + dz * dz > 1e-6) {
+      this.emptyPlayYaw = Math.atan2(dx, dz);
+    }
+    // Restart pick from the beginning; pace clip to the 2s hold.
+    if (pick) {
+      pick.reset();
+      pick.timeScale = clipDur / EMPTY_PLAY_PICK_DURATION_S;
+      pick.setEffectiveWeight(1);
+      pick.play();
+    }
+    this.animKey = null;
+    this.updateEmptyPlayActionUi();
+  }
+
+  /** After the pick clip: mark bush empty and swap to the empty GLB variant. */
+  private finishEmptyPlayPick(): void {
+    const bush = this.emptyPlayPendingEmpty;
+    const world = this.world;
+    this.emptyPlayPendingEmpty = null;
+    const pick = this.manActions.get('pick');
+    if (pick) pick.timeScale = 1;
+    if (!bush || !world) return;
+    if (!world.pickBerries(bush.x, bush.y)) return;
+    this.env.refreshProps();
+    // New berry instances are added visible; keep them in empty-Play view.
+    for (const child of this.scene.children) {
+      if (child.name === 'world-berry-bush') child.visible = true;
+    }
+    this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
+    this.updateEmptyPlayActionUi();
+  }
+
+  /** Nearest full berry tile within pick range, or null. */
+  private findEmptyPlayNearBerry(): { x: number; y: number } | null {
+    const world = this.world;
+    if (!world) return null;
+    const cx = this.emptyPlayTileX;
+    const cy = this.emptyPlayTileY;
+    const r = EMPTY_PLAY_PICK_RANGE;
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const x1 = Math.min(world.size - 1, Math.ceil(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const y1 = Math.min(world.size - 1, Math.ceil(cy + r));
+    let best: { x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (!isBerryTile(world.get(x, y))) continue;
+        if (!world.hasBerries[y]![x]) continue;
+        const d = Math.hypot(x + 0.5 - (cx + 0.5), y + 0.5 - (cy + 0.5));
+        if (d > r || d >= bestD) continue;
+        bestD = d;
+        best = { x, y };
+      }
+    }
+    return best;
+  }
+
   /** Scene objects that stay visible in empty Play. */
   private emptyPlayKeepObjects(): Set<THREE.Object3D> {
     const keep = new Set<THREE.Object3D>();
@@ -692,6 +872,19 @@ export class Renderer3D {
       grass.visible = true;
       keep.add(grass);
     }
+    // world_assets berry instances (red + blue).
+    for (const child of this.scene.children) {
+      if (child.name === 'world-berry-bush') {
+        child.visible = true;
+        keep.add(child);
+      }
+    }
+    // Folio foliage bushes fallback when berry GLBs are missing.
+    const bushMesh = this.env.bushes?.foliage.mesh;
+    if (bushMesh) {
+      bushMesh.visible = true;
+      keep.add(bushMesh);
+    }
     return keep;
   }
 
@@ -706,6 +899,18 @@ export class Renderer3D {
     if (!world || !man) return;
 
     const safeDt = Math.max(0, dt);
+    let picking = this.emptyPlayPickRemainS > 0;
+    if (picking) {
+      this.emptyPlayPickRemainS = Math.max(0, this.emptyPlayPickRemainS - safeDt);
+      if (this.emptyPlayPickRemainS <= 0) {
+        man.action = 'idle';
+        picking = false;
+        this.finishEmptyPlayPick();
+      } else {
+        man.action = 'gather';
+      }
+    }
+
     this.cam.camera.getWorldDirection(this.emptyPlayFwd);
     this.emptyPlayFwd.y = 0;
     if (this.emptyPlayFwd.lengthSq() < 1e-8) {
@@ -718,15 +923,15 @@ export class Renderer3D {
     this.emptyPlayDir.set(0, 0, 0);
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
-    const moving = this.emptyPlayDir.lengthSq() > 1e-6;
-    if (moving) this.emptyPlayDir.normalize();
+    const wantMove = !picking && this.emptyPlayDir.lengthSq() > 1e-6;
+    if (wantMove) this.emptyPlayDir.normalize();
 
     // Sprint covers a bit more ground than Adventure scare-run (anim paced separately).
     const rate = this.emptyPlaySprint
       ? RUN_TILES_PER_SEC * 1.35
       : WALK_TILES_PER_SEC;
     const step = rate * safeDt;
-    if (moving) {
+    if (wantMove) {
       this.emptyPlayTileX += this.emptyPlayDir.x * step;
       this.emptyPlayTileY += this.emptyPlayDir.z * step;
       const margin = 0.55;
@@ -742,7 +947,7 @@ export class Renderer3D {
     );
     this.emptyPlayDistTrackX = this.emptyPlayTileX;
     this.emptyPlayDistTrackY = this.emptyPlayTileY;
-    if (moving) {
+    if (wantMove) {
       this.emptyPlayDistIdleS = 0;
       this.emptyPlayDistMoveS += safeDt;
       if (movedTiles > 1e-6) this.emptyPlayDistTiles += movedTiles;
@@ -757,12 +962,17 @@ export class Renderer3D {
     }
     this.updateEmptyPlayDistOverlay();
 
+    this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
+    this.updateEmptyPlayActionUi();
+
     man.x = Math.floor(this.emptyPlayTileX);
     man.y = Math.floor(this.emptyPlayTileY);
     man.fromX = man.x;
     man.fromY = man.y;
-    man.moveT = moving ? 0.5 : 1;
-    man.action = moving ? 'walk' : 'idle';
+    man.moveT = wantMove ? 0.5 : 1;
+    if (!picking) {
+      man.action = wantMove ? 'walk' : 'idle';
+    }
 
     this.manCtrl.setPose(
       this.emptyPlayTileX,
@@ -771,12 +981,12 @@ export class Renderer3D {
       (x, z) => this.env.sampleSurfaceY(x, z),
     );
     this.displayReady = true;
-    const locoSpeed = moving ? rate : 0;
+    const locoSpeed = wantMove ? rate : 0;
     const manFeet = this.manCtrl.feetWorld;
     // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
-    const sprinting = moving && this.emptyPlaySprint;
+    const sprinting = wantMove && this.emptyPlaySprint;
 
-    this.applyManAnim(man, locoSpeed, sprinting, !moving, safeDt);
+    this.applyManAnim(man, locoSpeed, sprinting, !wantMove, safeDt);
     this.mixer?.update(safeDt);
     this.manCtrl.endFrame(safeDt);
     this.animateLowPoly(locoSpeed > 0.05, safeDt);

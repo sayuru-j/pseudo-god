@@ -315,6 +315,12 @@ export class Environment {
     this.rebuildFlowers()
   }
 
+  /** Force bush/tree/berry instance rebuild (e.g. after picking berries). */
+  refreshProps(): void {
+    if (!this.initialized || !this.world) return
+    this.rebuildProps(true)
+  }
+
   /** Smooth ground height at a continuous world xz (0 before a world is set). */
   sampleSurfaceY(worldX: number, worldZ: number): number {
     if (!this.initialized) return 0

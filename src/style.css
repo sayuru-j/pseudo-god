@@ -988,6 +988,90 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none !important;
 }
 
+/* Empty Play: contextual actions (Pick near berry bushes). */
+#play-action-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  z-index: 40;
+  display: flex;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+
+#play-action-bar[hidden] {
+  display: none !important;
+}
+
+#play-action-bar .play-action-btn {
+  position: relative;
+  overflow: hidden;
+  min-width: 6.5rem;
+  padding: 10px 18px;
+  border: 1px solid #3d4d5c;
+  border-radius: 8px;
+  background: rgb(16 22 28 / 88%);
+  color: #e6edf3;
+  font: 600 15px/1.2 var(--font-menu);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+#play-action-bar .play-action-btn:hover:not(:disabled) {
+  border-color: #6a8f4a;
+  background: rgb(28 40 28 / 92%);
+}
+
+#play-action-bar .play-action-btn:disabled:not(.is-picking) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#play-action-bar .play-action-btn.is-picking {
+  cursor: wait;
+  color: rgb(230 237 243 / 55%);
+}
+
+#play-action-bar .play-action-btn.is-picking::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(8 12 16 / 45%);
+  pointer-events: none;
+}
+
+#play-action-bar .play-action-label {
+  position: relative;
+  z-index: 1;
+}
+
+#play-action-bar .play-action-loader {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 2;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: -0.525rem 0 0 -0.525rem;
+  border: 2px solid rgb(230 237 243 / 25%);
+  border-top-color: #c5d4a4;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+#play-action-bar .play-action-btn.is-picking .play-action-loader {
+  display: block;
+  animation: play-action-spin 0.7s linear infinite;
+}
+
+@keyframes play-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 #main-menu,
 #pause-menu {
   position: absolute;
