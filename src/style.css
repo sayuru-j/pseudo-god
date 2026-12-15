@@ -1216,6 +1216,57 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: block;
 }
 
+/* Empty Play: needs bars (top-left). */
+#play-stats {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 11rem;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #2e3a46;
+  border-radius: 8px;
+  background: rgb(12 16 20 / 78%);
+  color: #e6edf3;
+  pointer-events: none;
+  user-select: none;
+}
+
+#play-stats .play-stat {
+  display: grid;
+  grid-template-columns: 3.6rem 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+#play-stats .play-stat label {
+  font: 600 12px/1.2 var(--font-menu);
+  letter-spacing: 0.03em;
+  color: #8b9aab;
+}
+
+#play-stats .play-stat-bar {
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid #2e3a46;
+  border-radius: 3px;
+  background: #0d1116;
+}
+
+#play-stats .play-stat-fill {
+  height: 100%;
+  width: 0%;
+  transition: width 80ms linear;
+}
+
+#play-stats .play-stat-fill.energy {
+  background: var(--energy);
+}
+
 /* Empty Play: inventory (bottom-left icon; panel opens upward). */
 #play-inventory {
   position: absolute;

@@ -34,6 +34,19 @@ const EMPTY_PLAY_EAT_DURATION_S = 2;
 const EMPTY_PLAY_SLEEP_DURATION_S = 8 * 60;
 /** Real seconds advanced by the clock Skip control. */
 const EMPTY_PLAY_SKIP_S = 30;
+/** Empty Play energy meter (0..{@link EMPTY_PLAY_ENERGY_MAX}). */
+const EMPTY_PLAY_ENERGY_MAX = 100;
+/**
+ * Adventure-aligned energy (1 real min = 1 game hour):
+ * awake drain 100 / 16h, sleep refill 100 / 8h.
+ */
+const EMPTY_PLAY_ENERGY_AWAKE_PER_S =
+  EMPTY_PLAY_ENERGY_MAX / 16 / REAL_SECONDS_PER_GAME_HOUR;
+const EMPTY_PLAY_ENERGY_SLEEP_PER_S =
+  EMPTY_PLAY_ENERGY_MAX / 8 / REAL_SECONDS_PER_GAME_HOUR;
+/** Metabolic multipliers on awake drain. */
+const EMPTY_PLAY_ENERGY_WALK_MULT = 3;
+const EMPTY_PLAY_ENERGY_RUN_MULT = 8;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
 /** Berries taken per Pick (also the inventory stack unit). */
@@ -307,6 +320,10 @@ export class Renderer3D {
     frozen: boolean;
     manualProgress: number | null;
   } | null = null;
+  /** Empty Play needs (energy first). */
+  private emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
+  private emptyPlayStatsEl: HTMLDivElement | null = null;
+  private emptyPlayEnergyFill: HTMLDivElement | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -622,9 +639,12 @@ export class Renderer3D {
       this.emptyPlaySleepTotalS = 0;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
+      this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
       this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
       this.updateEmptyPlayClockUi();
+      this.ensureEmptyPlayStatsUi();
+      this.updateEmptyPlayStatsUi();
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
       this.ensureEmptyPlayActionUi();
@@ -645,8 +665,10 @@ export class Renderer3D {
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
+      this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
       this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
+      this.removeEmptyPlayStatsUi();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
@@ -834,10 +856,85 @@ export class Renderer3D {
     el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
   }
 
+  private ensureEmptyPlayStatsUi(): void {
+    if (this.emptyPlayStatsEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-stats';
+    el.setAttribute('aria-label', 'Needs');
+
+    const row = document.createElement('div');
+    row.className = 'play-stat';
+    const label = document.createElement('label');
+    label.textContent = 'Energy';
+    const bar = document.createElement('div');
+    bar.className = 'play-stat-bar';
+    const fill = document.createElement('div');
+    fill.className = 'play-stat-fill energy';
+    fill.style.width = '100%';
+    bar.appendChild(fill);
+    row.append(label, bar);
+    el.appendChild(row);
+
+    parent.appendChild(el);
+    this.emptyPlayStatsEl = el;
+    this.emptyPlayEnergyFill = fill;
+  }
+
+  private removeEmptyPlayStatsUi(): void {
+    this.emptyPlayStatsEl?.remove();
+    this.emptyPlayStatsEl = null;
+    this.emptyPlayEnergyFill = null;
+  }
+
+  private updateEmptyPlayStatsUi(): void {
+    const fill = this.emptyPlayEnergyFill;
+    if (!fill) return;
+    const pct = Math.min(
+      100,
+      Math.max(0, (this.emptyPlayEnergy / EMPTY_PLAY_ENERGY_MAX) * 100),
+    );
+    fill.style.width = `${pct}%`;
+    fill.parentElement?.parentElement?.setAttribute(
+      'title',
+      `Energy ${Math.round(this.emptyPlayEnergy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
+    );
+  }
+
+  /**
+   * Tick energy for empty Play.
+   * Sleep refills; awake drains at 1× (idle) / walk mult / run mult.
+   */
+  private tickEmptyPlayEnergy(
+    dt: number,
+    mode: 'sleep' | 'idle' | 'walk' | 'run',
+  ): void {
+    if (dt <= 0) return;
+    let delta = 0;
+    if (mode === 'sleep') {
+      delta = EMPTY_PLAY_ENERGY_SLEEP_PER_S * dt;
+    } else {
+      const mult =
+        mode === 'run'
+          ? EMPTY_PLAY_ENERGY_RUN_MULT
+          : mode === 'walk'
+            ? EMPTY_PLAY_ENERGY_WALK_MULT
+            : 1;
+      delta = -EMPTY_PLAY_ENERGY_AWAKE_PER_S * mult * dt;
+    }
+    this.emptyPlayEnergy = Math.min(
+      EMPTY_PLAY_ENERGY_MAX,
+      Math.max(0, this.emptyPlayEnergy + delta),
+    );
+  }
+
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
   private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
     if (realSeconds <= 0) return;
     this.emptyPlayGameHours += realSeconds / REAL_SECONDS_PER_GAME_HOUR;
+    const sleeping =
+      this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+    this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
     if (this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
       if (this.emptyPlayAnimRemainS <= 0) {
@@ -855,6 +952,7 @@ export class Renderer3D {
       }
     }
     this.updateEmptyPlayClockUi();
+    this.updateEmptyPlayStatsUi();
     this.updateEmptyPlayDefaultActionsUi();
     this.updateEmptyPlayActionUi();
     this.bindEmptyPlayDayCycle();
@@ -1484,11 +1582,14 @@ export class Renderer3D {
     this.emptyPlayDir.set(0, 0, 0);
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
-    const wantMove = !busy && this.emptyPlayDir.lengthSq() > 1e-6;
+    const hasInput = this.emptyPlayDir.lengthSq() > 1e-6;
+    const canMove = !busy && this.emptyPlayEnergy > 0;
+    const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
 
     // Sprint covers a bit more ground than Adventure scare-run (anim paced separately).
-    const rate = this.emptyPlaySprint
+    const sprinting = wantMove && this.emptyPlaySprint;
+    const rate = sprinting
       ? RUN_TILES_PER_SEC * 1.35
       : WALK_TILES_PER_SEC;
     const step = rate * safeDt;
@@ -1501,6 +1602,19 @@ export class Renderer3D {
       this.emptyPlayTileY = Math.max(margin, Math.min(max, this.emptyPlayTileY));
       this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
     }
+
+    // Calendar energy: sleep refills; awake drains (idle / walk×3 / run×8).
+    const sleeping =
+      this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+    const energyMode = sleeping
+      ? 'sleep'
+      : sprinting
+        ? 'run'
+        : wantMove
+          ? 'walk'
+          : 'idle';
+    this.tickEmptyPlayEnergy(safeDt, energyMode);
+    this.updateEmptyPlayStatsUi();
 
     const movedTiles = Math.hypot(
       this.emptyPlayTileX - this.emptyPlayDistTrackX,
@@ -1545,8 +1659,6 @@ export class Renderer3D {
     const locoSpeed = wantMove ? rate : 0;
     const manFeet = this.manCtrl.feetWorld;
     // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
-    const sprinting = wantMove && this.emptyPlaySprint;
-
     this.applyManAnim(man, locoSpeed, sprinting, !wantMove, safeDt);
     this.mixer?.update(safeDt);
     this.manCtrl.endFrame(safeDt);
