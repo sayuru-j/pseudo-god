@@ -1466,12 +1466,20 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   background: var(--hunger);
 }
 
-/* Empty Play: mute (bottom-right). */
-#play-mute.play-mute-btn {
+/* Empty Play: settings + mute (bottom-right). */
+#play-corner {
   position: absolute;
   bottom: 12px;
   right: 12px;
   z-index: 40;
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+#play-corner .play-corner-btn {
   width: 56px;
   height: 56px;
   margin: 0;
@@ -1483,23 +1491,70 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   cursor: pointer;
   display: grid;
   place-items: center;
-  pointer-events: auto;
 }
 
-#play-mute.play-mute-btn:hover {
+#play-corner .play-corner-btn:hover,
+#play-corner .play-corner-btn.is-open {
   border-color: #6a8f4a;
   background: rgb(20 28 22 / 88%);
 }
 
-#play-mute.play-mute-btn.is-muted {
+#play-corner .play-mute-btn.is-muted {
   color: #c4a090;
   border-color: #5a4038;
 }
 
-#play-mute.play-mute-btn svg {
+#play-corner .play-corner-btn svg {
   display: block;
   width: 26px;
   height: 26px;
+}
+
+#play-corner .play-settings-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+#play-settings-panel.play-settings-panel {
+  min-width: 12.5rem;
+  padding: 12px 14px;
+  border: 1px solid #2e3a46;
+  border-radius: 10px;
+  background: rgb(12 16 20 / 92%);
+  color: #e6edf3;
+  font: 13px/1.35 var(--font-mono);
+}
+
+#play-settings-panel.play-settings-panel[hidden] {
+  display: none !important;
+}
+
+#play-settings-panel .play-settings-heading {
+  margin-bottom: 10px;
+  color: #8b9aab;
+  font: 600 13px/1.2 var(--font-menu);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#play-settings-panel .play-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  color: #e6edf3;
+  font: 600 13px/1.3 var(--font-menu);
+}
+
+#play-settings-panel .play-settings-row input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: #6a8f4a;
+  cursor: pointer;
 }
 
 /* Empty Play: inventory (bottom-left; panel opens upward). */

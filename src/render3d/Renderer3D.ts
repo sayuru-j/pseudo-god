@@ -150,6 +150,7 @@ function debugPingEnabled(): boolean {
   }
 }
 import { gameAudio } from '../audio';
+import { loadPlaySettings, savePlaySettings } from '../playSettings';
 import {
   cancelDialogueSpeech,
   speakDialogue,
@@ -439,7 +440,13 @@ export class Renderer3D {
   private emptyPlayInvCount: HTMLSpanElement | null = null;
   private emptyPlayInvPanel: HTMLDivElement | null = null;
   private emptyPlayInvSlots: HTMLUListElement | null = null;
+  private emptyPlayCornerEl: HTMLDivElement | null = null;
   private emptyPlayMuteBtn: HTMLButtonElement | null = null;
+  private emptyPlaySettingsBtn: HTMLButtonElement | null = null;
+  private emptyPlaySettingsPanel: HTMLDivElement | null = null;
+  private emptyPlaySettingsOpen = false;
+  private emptyPlayShowDevTools = loadPlaySettings().showDevTools;
+  private emptyPlaySettingsDocClose: ((e: PointerEvent) => void) | null = null;
   /** Optional HUD sync when the Play mute button toggles. */
   private onMuteChange: ((muted: boolean) => void) | null = null;
 
@@ -718,8 +725,7 @@ export class Renderer3D {
       this.updateEmptyPlayStatsUi();
       this.ensureEmptyPlaySickIconUi();
       this.updateEmptyPlaySickIconUi();
-      this.ensureEmptyPlayDistOverlay();
-      this.updateEmptyPlayDistOverlay();
+      this.applyEmptyPlayDevToolsVisibility();
       this.ensureEmptyPlayActionUi();
       this.updateEmptyPlayActionUi();
       this.ensureEmptyPlayDefaultActionsUi();
@@ -756,6 +762,7 @@ export class Renderer3D {
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
       this.removeEmptyPlayInventoryUi();
+      this.removeEmptyPlayCornerUi();
       const prev = this.emptyPlayPrevWorld;
       this.emptyPlayPrevWorld = null;
       if (prev) this.setWorld(prev);
@@ -1461,6 +1468,7 @@ export class Renderer3D {
   }
 
   private pushEmptyPlayDistLogEntry(): void {
+    if (!this.emptyPlayShowDevTools) return;
     if (this.emptyPlayDistTiles < 1e-3 && this.emptyPlayDistMoveS < 1e-3) return;
     this.emptyPlayDistLog.unshift({
       tiles: this.emptyPlayDistTiles,
@@ -1496,6 +1504,7 @@ export class Renderer3D {
   }
 
   private updateEmptyPlayDistOverlay(): void {
+    if (!this.emptyPlayShowDevTools) return;
     const live = this.emptyPlayDistLiveEl;
     if (!live) return;
     const tiles = this.emptyPlayDistTiles;
@@ -1505,6 +1514,26 @@ export class Renderer3D {
       `Distance travelled\n` +
       `${tiles.toFixed(2)} tiles · ${meters.toFixed(2)} m\n` +
       `Duration ${secs.toFixed(2)} s`;
+  }
+
+  private applyEmptyPlayDevToolsVisibility(): void {
+    if (!this.emptyPlay) {
+      this.removeEmptyPlayDistOverlay();
+      return;
+    }
+    if (this.emptyPlayShowDevTools) {
+      this.ensureEmptyPlayDistOverlay();
+      this.updateEmptyPlayDistOverlay();
+      return;
+    }
+    this.removeEmptyPlayDistOverlay();
+  }
+
+  private setEmptyPlayShowDevTools(on: boolean): void {
+    this.emptyPlayShowDevTools = on;
+    savePlaySettings({ showDevTools: on });
+    this.applyEmptyPlayDevToolsVisibility();
+    this.syncEmptyPlaySettingsUi();
   }
 
   private ensureEmptyPlayActionUi(): void {
@@ -1764,16 +1793,63 @@ export class Renderer3D {
     this.emptyPlayInvPanel = panel;
     this.emptyPlayInvSlots = slots;
 
-    this.ensureEmptyPlayMuteUi();
+    this.ensureEmptyPlayCornerUi();
   }
 
-  private ensureEmptyPlayMuteUi(): void {
-    if (this.emptyPlayMuteBtn) return;
+  private ensureEmptyPlayCornerUi(): void {
+    if (this.emptyPlayCornerEl) return;
     const parent = this.host.parentElement ?? this.host;
+    const corner = document.createElement('div');
+    corner.id = 'play-corner';
+
+    const settingsWrap = document.createElement('div');
+    settingsWrap.className = 'play-settings-wrap';
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.id = 'play-settings';
+    settingsBtn.className = 'play-corner-btn';
+    settingsBtn.title = 'Settings';
+    settingsBtn.setAttribute('aria-label', 'Settings');
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    settingsBtn.setAttribute('aria-controls', 'play-settings-panel');
+    settingsBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.1 7.1 0 00-1.63-.94l-.36-2.54A.5.5 0 0013.9 2h-3.8a.5.5 0 00-.5.42l-.36 2.54c-.58.22-1.13.53-1.63.94l-2.39-.96a.5.5 0 00-.6.22L2.7 8.48a.5.5 0 00.12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.82 14.6a.5.5 0 00-.12.64l1.92 3.32c.14.24.43.34.68.24l2.39-.96c.5.41 1.05.73 1.63.94l.36 2.54c.05.24.26.42.5.42h3.8c.24 0 .45-.18.5-.42l.36-2.54c.58-.22 1.13-.53 1.63-.94l2.39.96c.25.1.54 0 .68-.24l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1112 8a3.5 3.5 0 010 7.5z"/>' +
+      '</svg>';
+    settingsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.emptyPlaySettingsOpen = !this.emptyPlaySettingsOpen;
+      this.syncEmptyPlaySettingsUi();
+    });
+
+    const panel = document.createElement('div');
+    panel.id = 'play-settings-panel';
+    panel.className = 'play-settings-panel';
+    panel.hidden = true;
+    const heading = document.createElement('div');
+    heading.className = 'play-settings-heading';
+    heading.textContent = 'Settings';
+    const row = document.createElement('label');
+    row.className = 'play-settings-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = this.emptyPlayShowDevTools;
+    check.addEventListener('change', () => {
+      this.setEmptyPlayShowDevTools(check.checked);
+    });
+    const text = document.createElement('span');
+    text.textContent = 'Show dev tools';
+    row.append(check, text);
+    panel.append(heading, row);
+
+    settingsWrap.append(settingsBtn, panel);
+
     const mute = document.createElement('button');
     mute.type = 'button';
     mute.id = 'play-mute';
-    mute.className = 'play-mute-btn';
+    mute.className = 'play-corner-btn play-mute-btn';
     mute.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1782,12 +1858,53 @@ export class Renderer3D {
       const muted = gameAudio.toggleMute();
       this.updateEmptyPlayMuteUi();
       this.onMuteChange?.(muted);
-      // Immediate spoken proof inside this click (Chromium user-activation).
       if (!muted) speakDialogue('Audio on');
     });
-    parent.appendChild(mute);
+
+    corner.append(settingsWrap, mute);
+    parent.appendChild(corner);
+    this.emptyPlayCornerEl = corner;
+    this.emptyPlaySettingsBtn = settingsBtn;
+    this.emptyPlaySettingsPanel = panel;
     this.emptyPlayMuteBtn = mute;
     this.updateEmptyPlayMuteUi();
+    this.syncEmptyPlaySettingsUi();
+
+    if (!this.emptyPlaySettingsDocClose) {
+      this.emptyPlaySettingsDocClose = (e: PointerEvent) => {
+        if (!this.emptyPlaySettingsOpen) return;
+        const t = e.target as Node | null;
+        if (settingsWrap.contains(t)) return;
+        this.emptyPlaySettingsOpen = false;
+        this.syncEmptyPlaySettingsUi();
+      };
+      document.addEventListener('pointerdown', this.emptyPlaySettingsDocClose);
+    }
+  }
+
+  private removeEmptyPlayCornerUi(): void {
+    if (this.emptyPlaySettingsDocClose) {
+      document.removeEventListener('pointerdown', this.emptyPlaySettingsDocClose);
+      this.emptyPlaySettingsDocClose = null;
+    }
+    this.emptyPlayCornerEl?.remove();
+    this.emptyPlayCornerEl = null;
+    this.emptyPlayMuteBtn = null;
+    this.emptyPlaySettingsBtn = null;
+    this.emptyPlaySettingsPanel = null;
+    this.emptyPlaySettingsOpen = false;
+  }
+
+  private syncEmptyPlaySettingsUi(): void {
+    const btn = this.emptyPlaySettingsBtn;
+    const panel = this.emptyPlaySettingsPanel;
+    if (!btn || !panel) return;
+    const open = this.emptyPlaySettingsOpen;
+    btn.classList.toggle('is-open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    panel.hidden = !open;
+    const check = panel.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+    if (check) check.checked = this.emptyPlayShowDevTools;
   }
 
   private removeEmptyPlayInventoryUi(): void {
@@ -1798,8 +1915,6 @@ export class Renderer3D {
     this.emptyPlayInvPanel = null;
     this.emptyPlayInvSlots = null;
     this.emptyPlayInvOpen = false;
-    this.emptyPlayMuteBtn?.remove();
-    this.emptyPlayMuteBtn = null;
   }
 
   private updateEmptyPlayMuteUi(): void {
