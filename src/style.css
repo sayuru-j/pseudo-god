@@ -945,6 +945,26 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
 }
 
+/* Empty Play: top-center 24h clock. */
+#play-clock {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 40;
+  margin: 0;
+  padding: 6px 14px;
+  border: 1px solid #2e3a46;
+  border-radius: 6px;
+  background: rgb(12 16 20 / 78%);
+  color: #e6edf3;
+  font: 600 15px/1.2 var(--font-mono);
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  user-select: none;
+  pointer-events: none;
+}
+
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */
 #play-dist-debug {
   position: absolute;

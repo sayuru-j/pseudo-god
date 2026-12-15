@@ -4,8 +4,9 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TILE_METERS } from '../iso';
+import { REAL_SECONDS_PER_GAME_HOUR, TILE_METERS } from '../iso';
 import { Man } from '../man';
+import { START_GAME_HOURS } from '../simCore';
 import type { TileType } from '../world';
 import {
   isBerryTile,
@@ -295,6 +296,9 @@ export class Renderer3D {
   private readonly emptyPlayUp = new THREE.Vector3(0, 1, 0);
   private readonly emptyPlayDir = new THREE.Vector3();
   /** Distance / duration bout for the top-right debug overlay. */
+  /** Absolute game hours for empty Play (drives clock + day cycle). */
+  private emptyPlayGameHours = START_GAME_HOURS;
+  private emptyPlayClockEl: HTMLDivElement | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -597,6 +601,7 @@ export class Renderer3D {
       });
       this.cam.setPanningEnabled(false);
       this.updateViewRadius();
+      this.emptyPlayGameHours = START_GAME_HOURS;
       this.emptyPlayDistTiles = 0;
       this.emptyPlayDistMoveS = 0;
       this.emptyPlayDistIdleS = 0;
@@ -609,6 +614,8 @@ export class Renderer3D {
       this.emptyPlaySleepTotalS = 0;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
+      this.ensureEmptyPlayClockUi();
+      this.updateEmptyPlayClockUi();
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
       this.ensureEmptyPlayActionUi();
@@ -629,6 +636,7 @@ export class Renderer3D {
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
+      this.removeEmptyPlayClockUi();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
@@ -727,6 +735,36 @@ export class Renderer3D {
     entry.count -= EMPTY_PLAY_PICK_YIELD;
     if (entry.count <= 0) this.emptyPlayInventory.splice(index, 1);
     return true;
+  }
+
+  /** Top-center 24h clock (HH:MM). */
+  private formatEmptyPlayClock(gameHours: number): string {
+    const totalMinutes = Math.floor(gameHours * 60);
+    const minutesInDay = ((totalMinutes % (24 * 60)) + 24 * 60) % (24 * 60);
+    const hh = Math.floor(minutesInDay / 60);
+    const mm = minutesInDay % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
+  private ensureEmptyPlayClockUi(): void {
+    if (this.emptyPlayClockEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-clock';
+    el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+    parent.appendChild(el);
+    this.emptyPlayClockEl = el;
+  }
+
+  private removeEmptyPlayClockUi(): void {
+    this.emptyPlayClockEl?.remove();
+    this.emptyPlayClockEl = null;
+  }
+
+  private updateEmptyPlayClockUi(): void {
+    const el = this.emptyPlayClockEl;
+    if (!el) return;
+    el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
   }
 
   private ensureEmptyPlayDistOverlay(): void {
@@ -1305,6 +1343,10 @@ export class Renderer3D {
     if (!world || !man) return;
 
     const safeDt = Math.max(0, dt);
+    // 1 real minute = 1 game hour (same as Adventure); clock runs while paused.
+    this.emptyPlayGameHours += safeDt / REAL_SECONDS_PER_GAME_HOUR;
+    this.updateEmptyPlayClockUi();
+
     let busy = this.emptyPlayIsBusy();
     if (this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - safeDt);
@@ -1437,7 +1479,11 @@ export class Renderer3D {
     this._dofFocus.copy(this.cam.focus);
     this._dofFocus.project(this.cam.camera);
     this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
-    this.env.sync(manFeet, this.manVel, this.cam.focus, safeDt, false, extras);
+    const playExtras: EnvSyncExtras = {
+      ...extras,
+      gameHours: this.emptyPlayGameHours,
+    };
+    this.env.sync(manFeet, this.manVel, this.cam.focus, safeDt, false, playExtras);
 
     const cycles = this.env.ctx.dayCycles;
     if (cycles) this.amb.color.copy(cycles.lightColor);
