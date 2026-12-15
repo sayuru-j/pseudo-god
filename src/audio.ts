@@ -104,6 +104,9 @@ export class GameAudio {
     this.muted = !this.muted;
     this.applyMaster();
     saveAudioPrefs(this.userVolume, this.muted);
+    if (this.muted) {
+      void import('./speech').then((m) => m.cancelDialogueSpeech());
+    }
     return this.muted;
   }
 
@@ -111,6 +114,9 @@ export class GameAudio {
     this.muted = on;
     this.applyMaster();
     saveAudioPrefs(this.userVolume, this.muted);
+    if (this.muted) {
+      void import('./speech').then((m) => m.cancelDialogueSpeech());
+    }
   }
 
   private applyMaster(): void {

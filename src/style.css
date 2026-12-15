@@ -1400,7 +1400,43 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   background: var(--hunger);
 }
 
-/* Empty Play: inventory (bottom-left icon; panel opens upward). */
+/* Empty Play: mute (bottom-right). */
+#play-mute.play-mute-btn {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 40;
+  width: 56px;
+  height: 56px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #2e3a46;
+  border-radius: 12px;
+  background: rgb(12 16 20 / 78%);
+  color: #e6edf3;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+}
+
+#play-mute.play-mute-btn:hover {
+  border-color: #6a8f4a;
+  background: rgb(20 28 22 / 88%);
+}
+
+#play-mute.play-mute-btn.is-muted {
+  color: #c4a090;
+  border-color: #5a4038;
+}
+
+#play-mute.play-mute-btn svg {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+
+/* Empty Play: inventory (bottom-left; panel opens upward). */
 #play-inventory {
   position: absolute;
   bottom: 12px;

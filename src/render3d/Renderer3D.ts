@@ -149,6 +149,12 @@ function debugPingEnabled(): boolean {
     return false;
   }
 }
+import { gameAudio } from '../audio';
+import {
+  cancelDialogueSpeech,
+  speakDialogue,
+  unlockDialogueSpeech,
+} from '../speech';
 import { Camera3D } from './camera3d';
 import { Environment, type EnvQuality, type EnvSyncExtras } from './env';
 import { MeshDefaultMaterial } from './env/meshDefaultMaterial';
@@ -437,6 +443,9 @@ export class Renderer3D {
   private emptyPlayInvCount: HTMLSpanElement | null = null;
   private emptyPlayInvPanel: HTMLDivElement | null = null;
   private emptyPlayInvSlots: HTMLUListElement | null = null;
+  private emptyPlayMuteBtn: HTMLButtonElement | null = null;
+  /** Optional HUD sync when the Play mute button toggles. */
+  private onMuteChange: ((muted: boolean) => void) | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -621,6 +630,15 @@ export class Renderer3D {
   }
 
   /** Keep the UI Follow button in sync when pan / F toggles follow. */
+  setOnMuteChange(cb: ((muted: boolean) => void) | null): void {
+    this.onMuteChange = cb;
+  }
+
+  /** Keep the Play mute button in sync (e.g. after pressing M). */
+  syncPlayMuteButton(): void {
+    this.updateEmptyPlayMuteUi();
+  }
+
   setOnFollowChange(cb: (following: boolean) => void): void {
     this.cam.setOnFollowChange(cb);
   }
@@ -1226,15 +1244,18 @@ export class Renderer3D {
   }
 
   /** Begin / refresh poison sickness after eating a red berry. */
-  private startEmptyPlaySick(): void {
+  private startEmptyPlaySick(opts?: { announce?: boolean }): void {
     this.emptyPlaySickRemainS = EMPTY_PLAY_SICK_DURATION_S;
     this.emptyPlaySickIconOverheadS = EMPTY_PLAY_SICK_ICON_OVERHEAD_S;
     this.setManSickTint(true);
-    this.showEmptyPlayToast(
-      EMPTY_PLAY_POISON_TOASTS[
-        Math.floor(Math.random() * EMPTY_PLAY_POISON_TOASTS.length)
-      ]!,
-    );
+    // Announce on the eat click (user gesture) so Web Speech is allowed in Chromium.
+    if (opts?.announce !== false) {
+      this.showEmptyPlayToast(
+        EMPTY_PLAY_POISON_TOASTS[
+          Math.floor(Math.random() * EMPTY_PLAY_POISON_TOASTS.length)
+        ]!,
+      );
+    }
     this.updateEmptyPlaySickIconUi();
   }
 
@@ -1385,6 +1406,7 @@ export class Renderer3D {
       el.classList.remove('is-visible');
       this.emptyPlayToastTimer = null;
     }, 3600);
+    speakDialogue(text);
   }
 
   private removeEmptyPlayToastUi(): void {
@@ -1392,6 +1414,7 @@ export class Renderer3D {
       clearTimeout(this.emptyPlayToastTimer);
       this.emptyPlayToastTimer = null;
     }
+    cancelDialogueSpeech();
     this.emptyPlayToastEl?.remove();
     this.emptyPlayToastEl = null;
   }
@@ -1768,6 +1791,7 @@ export class Renderer3D {
   private ensureEmptyPlayInventoryUi(): void {
     if (this.emptyPlayInvRoot) return;
     const parent = this.host.parentElement ?? this.host;
+
     const root = document.createElement('div');
     root.id = 'play-inventory';
 
@@ -1805,6 +1829,31 @@ export class Renderer3D {
     this.emptyPlayInvCount = toggle.querySelector('.play-inv-count');
     this.emptyPlayInvPanel = panel;
     this.emptyPlayInvSlots = slots;
+
+    this.ensureEmptyPlayMuteUi();
+  }
+
+  private ensureEmptyPlayMuteUi(): void {
+    if (this.emptyPlayMuteBtn) return;
+    const parent = this.host.parentElement ?? this.host;
+    const mute = document.createElement('button');
+    mute.type = 'button';
+    mute.id = 'play-mute';
+    mute.className = 'play-mute-btn';
+    mute.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void gameAudio.unlock();
+      unlockDialogueSpeech();
+      const muted = gameAudio.toggleMute();
+      this.updateEmptyPlayMuteUi();
+      this.onMuteChange?.(muted);
+      // Immediate spoken proof inside this click (Chromium user-activation).
+      if (!muted) speakDialogue('Audio on');
+    });
+    parent.appendChild(mute);
+    this.emptyPlayMuteBtn = mute;
+    this.updateEmptyPlayMuteUi();
   }
 
   private removeEmptyPlayInventoryUi(): void {
@@ -1815,6 +1864,26 @@ export class Renderer3D {
     this.emptyPlayInvPanel = null;
     this.emptyPlayInvSlots = null;
     this.emptyPlayInvOpen = false;
+    this.emptyPlayMuteBtn?.remove();
+    this.emptyPlayMuteBtn = null;
+  }
+
+  private updateEmptyPlayMuteUi(): void {
+    const btn = this.emptyPlayMuteBtn;
+    if (!btn) return;
+    const muted = gameAudio.muted;
+    btn.classList.toggle('is-muted', muted);
+    btn.title = muted ? 'Unmute (M)' : 'Mute (M)';
+    btn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btn.innerHTML = muted
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" d="M5 9v6h4l5 5V4L9 9H5z"/>' +
+        '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M3.5 3.5l17 17"/>' +
+        '</svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" d="M5 9v6h4l5 5V4L9 9H5zm11.5-1.1v2.2a3 3 0 010 5.8v2.2a5.2 5.2 0 000-10.2zm0 4.1a1 1 0 010 2v-2z"/>' +
+        '</svg>';
   }
 
   private updateEmptyPlayInventoryUi(): void {
@@ -1885,6 +1954,15 @@ export class Renderer3D {
     const eatId = entry.id;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
+    unlockDialogueSpeech();
+    // Speak + toast on the click (gesture); sickness stats still apply when the clip ends.
+    if (eatId === 'red-berry') {
+      this.showEmptyPlayToast(
+        EMPTY_PLAY_POISON_TOASTS[
+          Math.floor(Math.random() * EMPTY_PLAY_POISON_TOASTS.length)
+        ]!,
+      );
+    }
 
     const eat = this.manActions.get('eat');
     const clipDur = eat?.getClip().duration ?? EMPTY_PLAY_EAT_DURATION_S;
@@ -1932,7 +2010,7 @@ export class Renderer3D {
         EMPTY_PLAY_THIRST_MAX,
         this.emptyPlayThirst + EMPTY_PLAY_POISON_THIRST_HIT,
       );
-      this.startEmptyPlaySick();
+      this.startEmptyPlaySick({ announce: false });
       if (this.emptyPlayThirst >= EMPTY_PLAY_THIRST_MAX) {
         this.killEmptyPlay('thirst');
         return;

@@ -1,4 +1,5 @@
 import { gameAudio } from '../audio';
+import { unlockDialogueSpeech } from '../speech';
 import { formatGameClock, GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
 import { PhotoCapture } from '../photoCapture';
 import {
@@ -457,6 +458,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   // Restore persisted mute / volume into the HUD (GameAudio loads prefs at construct).
   ui.setVolume(gameAudio.userVolume);
   ui.setMuted(gameAudio.muted);
+  view.setOnMuteChange((muted) => {
+    ui.setMuted(muted);
+  });
 
   video = new VideoCapture({
     getCanvas: () => view.canvas,
@@ -1452,6 +1456,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
     if (inField) return;
     void gameAudio.unlock();
+    unlockDialogueSpeech();
 
     if (e.code === 'Space') {
       if (appMode === 'edit') {
@@ -1545,6 +1550,11 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       e.preventDefault();
       // toggleMute persists muted (+ volume) to localStorage.
       ui.setMuted(gameAudio.toggleMute());
+      view.syncPlayMuteButton();
+      if (!gameAudio.muted) {
+        void gameAudio.unlock();
+        unlockDialogueSpeech();
+      }
       return;
     }
     if (e.key === 'F9') {
@@ -1620,6 +1630,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   window.addEventListener('pointerdown', () => {
     void gameAudio.unlock();
+    unlockDialogueSpeech();
   });
 
   // Drop files onto the stage to load a save.
