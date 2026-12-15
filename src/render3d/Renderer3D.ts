@@ -1553,7 +1553,9 @@ export class Renderer3D {
     const tiles = this.emptyPlayDistTiles;
     const meters = tiles * TILE_METERS;
     const secs = this.emptyPlayDistMoveS;
+    const fps = this.getStats().fps;
     live.textContent =
+      `${fps > 0 ? fps.toFixed(0) : '—'} fps · ${this.backendLabel}\n` +
       `Distance travelled\n` +
       `${tiles.toFixed(2)} tiles · ${meters.toFixed(2)} m\n` +
       `Duration ${secs.toFixed(2)} s`;
