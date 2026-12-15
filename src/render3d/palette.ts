@@ -13,9 +13,10 @@ export const Palette = {
   foam: '#ffffff',
 
   // Grass (folio)
-  grassMain: '#b8b62e',
-  grassVariation: '#d8cf3b',
-  grassDry: '#d8cf3b',
+  grassMain: '#7f9e59',
+  grassVariation: '#a9b879',
+  grassDry: '#a9b879',
+  grassShadow: '#aab99c',
 
   // Ground (folio bare land)
   ground: '#ffa94e',

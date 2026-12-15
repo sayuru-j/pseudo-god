@@ -353,7 +353,7 @@ export class IslandTerrain {
 
     const grassBase = uniform(color(GRASS_HEX))
     this.grassPaletteNode = Fn(([_position]: [THREE.Node<'vec2'>]) => {
-      // Bruno grass is flat #b8b62e — no extra saturation / brightness mix.
+      // Match meadow ground to the shared grass base palette.
       return grassBase
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
 
@@ -387,7 +387,7 @@ export class IslandTerrain {
       const rockW = smoothstep(0.08, 0.78, weights.z)
       const dirtW = smoothstep(0.08, 0.78, weights.w)
       const sum = grassW.add(sandW).add(rockW).add(dirtW)
-      // Grass gaps use the blade family (#b8b62e…), not dark dirt.
+      // Grass gaps use the same green as the blades.
       const grass = this.grassPaletteNode(position)
       const wet = smoothstep(0.025, 0.27, aboveSea).oneMinus()
       const sandCol = mix(sand, sandWet, wet)
@@ -406,7 +406,7 @@ export class IslandTerrain {
         .add(rockSlab.mul(rockW))
         .add(dirtCol.mul(dirtW))
         .div(sum.max(0.0001))
-      // Meadow land is #b8b62e family first; biome dirt/rock only where weight is high.
+      // Keep meadow green even where light dirt or stone weights overlap.
       const meadow = grassW.max(smoothstep(0.15, 0.55, data.g)).clamp(0, 1)
       let land = mix(blended, grass, meadow.max(0.7)).toVar()
 

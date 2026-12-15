@@ -5,7 +5,9 @@ import {
   atan,
   attribute,
   cameraPosition,
+  color,
   float,
+  interleavedGradientNoise,
   mix,
   mod,
   modelWorldMatrix,
@@ -22,6 +24,7 @@ import {
   vertexIndex,
 } from 'three/tsl'
 import { createRng } from '../../worldgen'
+import { Palette } from '../palette'
 import type { EnvContext, EnvQuality } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
@@ -31,10 +34,10 @@ import { SEA_LEVEL } from './terrain'
  * Each frame the field slides (`center`); blade spacing and size stay put.
  */
 /**
- * Fixed world grid. ~0.14 m between blades (Bruno's close view) over a
+ * Fixed world grid. ~0.16 m between high-quality blades over a
  * carpet big enough for normal zoom. Not tied to the camera footprint.
  */
-const SUBDIVISIONS: Record<EnvQuality, number> = { low: 220, high: 640 }
+const SUBDIVISIONS: Record<EnvQuality, number> = { low: 220, high: 576 }
 const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 1, high: 1 }
 const CARPET_SIZE = 90
 /** Bruno blade size at `surfaceIdeal` (no zoom overflow). */
@@ -175,18 +178,19 @@ export class Grass {
       .max(step(0.55, biome.z))
       .max(step(0.72, biome.w))
 
-    // Tip has shadow mix 0 → lighter tip; base takes the violet core/drop shadow.
+    // Tips are lighter; the roots keep the core/drop shadow.
     const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
+    const bladeVariation = interleavedGradientNoise(bladePosition.mul(64).floor())
 
     this.material = new MeshDefaultMaterial(ctx, {
-      // Same colour as the ground under the blade (Bruno colorNode(terrainData)).
-      colorNode: terrain.groundColorNode(bladePosition),
+      colorNode: mix(terrain.groundColorNode(bladePosition), color(Palette.grassVariation), bladeVariation.mul(0.23)),
       normalNode: vec3(0, 1, 0),
       side: THREE.DoubleSide,
       hasLightBounce: false,
       hasDropShadows: true,
       hasCoreShadows: true,
       shadowNode: tipnessShadowMix,
+      shadowTintNode: color(Palette.grassShadow).mul(ctx.lighting.shadowColor.b).rgb,
       depthWrite: false,
     })
 
