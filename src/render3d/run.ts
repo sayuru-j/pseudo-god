@@ -397,7 +397,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       const result = await runOfflineCapture(opts, {
         view,
         sim,
-        simSpeed: 1,
+        // Match the HUD speed (1× / 2× / 4× …); pause (0) records at 1×.
+        simSpeed: speed > 0 ? speed : 1,
         beginCleanOutput: () => {
           appRoot.classList.add('cine-capturing');
           view.setCaptureOverlaysVisible(false);
