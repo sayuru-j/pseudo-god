@@ -945,24 +945,49 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
 }
 
-/* Empty Play: top-center 24h clock. */
+/* Empty Play: top-center 24h clock + skip. */
 #play-clock {
   position: absolute;
   top: 14px;
   left: 50%;
   z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  padding: 6px 14px;
+  padding: 4px 6px 4px 14px;
   border: 1px solid #2e3a46;
   border-radius: 6px;
   background: rgb(12 16 20 / 78%);
   color: #e6edf3;
+  transform: translateX(-50%);
+  user-select: none;
+  pointer-events: auto;
+}
+
+#play-clock .play-clock-time {
   font: 600 15px/1.2 var(--font-mono);
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  transform: translateX(-50%);
-  user-select: none;
   pointer-events: none;
+}
+
+#play-clock .play-clock-skip {
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid #3d4d5c;
+  border-radius: 4px;
+  background: rgb(28 36 44 / 90%);
+  color: #c5d4a4;
+  font: 600 12px/1 var(--font-mono);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+#play-clock .play-clock-skip:hover {
+  border-color: #6a8f4a;
+  background: rgb(36 48 36 / 92%);
+  color: #e6edf3;
 }
 
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */

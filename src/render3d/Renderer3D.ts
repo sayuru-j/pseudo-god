@@ -32,6 +32,8 @@ const EMPTY_PLAY_EAT_DURATION_S = 2;
  * Game clock is 1 min real = 1 hour; 8h sleep → 8 real minutes.
  */
 const EMPTY_PLAY_SLEEP_DURATION_S = 8 * 60;
+/** Real seconds advanced by the clock Skip control. */
+const EMPTY_PLAY_SKIP_S = 30;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
 /** Berries taken per Pick (also the inventory stack unit). */
@@ -299,6 +301,7 @@ export class Renderer3D {
   /** Absolute game hours for empty Play (drives clock + day cycle). */
   private emptyPlayGameHours = START_GAME_HOURS;
   private emptyPlayClockEl: HTMLDivElement | null = null;
+  private emptyPlayClockTimeEl: HTMLSpanElement | null = null;
   /** View-panel freeze state to restore when leaving empty Play. */
   private emptyPlayDayRestore: {
     frozen: boolean;
@@ -790,20 +793,64 @@ export class Renderer3D {
     const parent = this.host.parentElement ?? this.host;
     const el = document.createElement('div');
     el.id = 'play-clock';
-    el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+
+    const time = document.createElement('span');
+    time.className = 'play-clock-time';
+    time.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+
+    const skip = document.createElement('button');
+    skip.type = 'button';
+    skip.className = 'play-clock-skip';
+    skip.textContent = '+30s';
+    skip.title = 'Skip 30 seconds (30 game minutes)';
+    skip.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.skipEmptyPlayTime();
+    });
+
+    el.append(time, skip);
     parent.appendChild(el);
     this.emptyPlayClockEl = el;
+    this.emptyPlayClockTimeEl = time;
   }
 
   private removeEmptyPlayClockUi(): void {
     this.emptyPlayClockEl?.remove();
     this.emptyPlayClockEl = null;
+    this.emptyPlayClockTimeEl = null;
   }
 
   private updateEmptyPlayClockUi(): void {
-    const el = this.emptyPlayClockEl;
+    const el = this.emptyPlayClockTimeEl;
     if (!el) return;
     el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+  }
+
+  /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
+  private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
+    if (realSeconds <= 0) return;
+    this.emptyPlayGameHours += realSeconds / REAL_SECONDS_PER_GAME_HOUR;
+    if (this.emptyPlayAnimRemainS > 0) {
+      this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
+      if (this.emptyPlayAnimRemainS <= 0) {
+        const kind = this.emptyPlayAnimKind;
+        this.emptyPlayAnimKind = null;
+        if (kind === 'sleep') this.wakeEmptyPlaySleep();
+        else if (kind === 'pick') this.finishEmptyPlayPick();
+        else if (kind === 'eat') {
+          const eat = this.manActions.get('eat');
+          if (eat) eat.timeScale = 1;
+          if (this.emptyPlayMan) this.emptyPlayMan.action = 'idle';
+        } else if (this.emptyPlayMan) {
+          this.emptyPlayMan.action = 'idle';
+        }
+      }
+    }
+    this.updateEmptyPlayClockUi();
+    this.updateEmptyPlayDefaultActionsUi();
+    this.updateEmptyPlayActionUi();
+    this.bindEmptyPlayDayCycle();
   }
 
   private ensureEmptyPlayDistOverlay(): void {
