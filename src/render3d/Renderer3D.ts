@@ -390,6 +390,8 @@ export class Renderer3D {
   private emptyPlayEnergyFill: HTMLDivElement | null = null;
   private emptyPlayThirstFill: HTMLDivElement | null = null;
   private emptyPlayHungerFill: HTMLDivElement | null = null;
+  /** Sleep remain clock under the needs bars (hidden when awake). */
+  private emptyPlaySleepRemainEl: HTMLDivElement | null = null;
   private emptyPlayDeathEl: HTMLDivElement | null = null;
   private emptyPlayDeathMsgEl: HTMLParagraphElement | null = null;
   /** Berry kind being eaten (effects apply when the eat clip finishes). */
@@ -928,9 +930,7 @@ export class Renderer3D {
     skip.title = 'Skip 30 seconds (30 game minutes)';
     skip.setAttribute('aria-label', 'Skip 30 seconds');
     skip.innerHTML =
-      '<svg class="play-clock-skip-icon" viewBox="0 0 16 16" aria-hidden="true">' +
-      '<path fill="currentColor" d="M2.2 3.1v9.8l6.2-4.9zm6.4 0v9.8L14.8 8z"/>' +
-      '</svg>';
+      '<img class="play-clock-skip-icon" src="/ui/skip.png" alt="" draggable="false" />';
     skip.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1018,12 +1018,18 @@ export class Renderer3D {
     hungerBar.appendChild(hungerFill);
     hungerRow.append(hungerLabel, hungerBar);
 
-    el.append(energyRow, thirstRow, hungerRow);
+    const sleepRemain = document.createElement('div');
+    sleepRemain.className = 'play-sleep-remain';
+    sleepRemain.hidden = true;
+    sleepRemain.setAttribute('aria-live', 'polite');
+
+    el.append(energyRow, thirstRow, hungerRow, sleepRemain);
     parent.appendChild(el);
     this.emptyPlayStatsEl = el;
     this.emptyPlayEnergyFill = energyFill;
     this.emptyPlayThirstFill = thirstFill;
     this.emptyPlayHungerFill = hungerFill;
+    this.emptyPlaySleepRemainEl = sleepRemain;
   }
 
   private removeEmptyPlayStatsUi(): void {
@@ -1032,6 +1038,7 @@ export class Renderer3D {
     this.emptyPlayEnergyFill = null;
     this.emptyPlayThirstFill = null;
     this.emptyPlayHungerFill = null;
+    this.emptyPlaySleepRemainEl = null;
   }
 
   private updateEmptyPlayStatsUi(): void {
@@ -1070,6 +1077,18 @@ export class Renderer3D {
         'title',
         `Hunger ${Math.round(this.emptyPlayHunger)} / ${EMPTY_PLAY_HUNGER_MAX}`,
       );
+    }
+    const sleepEl = this.emptyPlaySleepRemainEl;
+    if (sleepEl) {
+      const sleeping =
+        this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+      sleepEl.hidden = !sleeping;
+      if (sleeping) {
+        const clock = this.formatEmptyPlaySleepRemain(this.emptyPlayAnimRemainS);
+        sleepEl.textContent = `Sleep ${clock}`;
+      } else {
+        sleepEl.textContent = '';
+      }
     }
   }
 
@@ -1293,11 +1312,7 @@ export class Renderer3D {
     el.title = 'The character is sick';
     el.setAttribute('aria-label', 'The character is sick');
     el.innerHTML =
-      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<circle cx="12" cy="12" r="10" fill="#3d4a28" stroke="#c5d4a0" stroke-width="1.5"/>' +
-      '<path fill="none" stroke="#c5d4a0" stroke-width="1.6" stroke-linecap="round" ' +
-      'd="M8 15c1.2-1.5 2.8-2 4-2s2.8.5 4 2M9 10h.01M15 10h.01"/>' +
-      '</svg>';
+      '<img class="play-sick-icon-img" src="/ui/sickness.png" alt="" draggable="false" />';
     parent.appendChild(el);
     this.emptyPlaySickIconEl = el;
   }
@@ -1601,13 +1616,16 @@ export class Renderer3D {
     const pickBtn = document.createElement('button');
     pickBtn.type = 'button';
     pickBtn.className = 'play-action-btn';
+    const pickMark = document.createElement('span');
+    pickMark.className = 'play-action-mark';
+    pickMark.setAttribute('aria-hidden', 'true');
     const pickLabel = document.createElement('span');
     pickLabel.className = 'play-action-label';
     pickLabel.textContent = 'Pick';
     const pickLoader = document.createElement('span');
     pickLoader.className = 'play-action-loader';
     pickLoader.setAttribute('aria-hidden', 'true');
-    pickBtn.append(pickLabel, pickLoader);
+    pickBtn.append(pickMark, pickLabel, pickLoader);
     pickBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1617,13 +1635,16 @@ export class Renderer3D {
     const drinkBtn = document.createElement('button');
     drinkBtn.type = 'button';
     drinkBtn.className = 'play-action-btn';
+    const drinkMark = document.createElement('span');
+    drinkMark.className = 'play-action-mark';
+    drinkMark.setAttribute('aria-hidden', 'true');
     const drinkLabel = document.createElement('span');
     drinkLabel.className = 'play-action-label';
     drinkLabel.textContent = 'Drink';
     const drinkLoader = document.createElement('span');
     drinkLoader.className = 'play-action-loader';
     drinkLoader.setAttribute('aria-hidden', 'true');
-    drinkBtn.append(drinkLabel, drinkLoader);
+    drinkBtn.append(drinkMark, drinkLabel, drinkLoader);
     drinkBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1694,7 +1715,7 @@ export class Renderer3D {
     drinkBtn.title = 'Drink freshwater';
   }
 
-  /** Format remaining sleep as m:ss for the Wake label. */
+  /** Format remaining sleep as m:ss (shown under needs bars). */
   private formatEmptyPlaySleepRemain(remainS: number): string {
     const sec = Math.max(0, Math.ceil(remainS));
     const m = Math.floor(sec / 60);
@@ -1712,13 +1733,16 @@ export class Renderer3D {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'play-action-btn play-default-btn';
+    const mark = document.createElement('span');
+    mark.className = 'play-default-mark';
+    mark.setAttribute('aria-hidden', 'true');
     const label = document.createElement('span');
     label.className = 'play-action-label';
     label.textContent = 'Sleep';
     const loader = document.createElement('span');
     loader.className = 'play-action-loader';
     loader.setAttribute('aria-hidden', 'true');
-    btn.append(label, loader);
+    btn.append(mark, label, loader);
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1758,9 +1782,8 @@ export class Renderer3D {
     btn.setAttribute('aria-busy', sleeping ? 'true' : 'false');
     btn.style.setProperty('--sleep-remain', remainFrac.toFixed(4));
     if (sleeping) {
-      const clock = this.formatEmptyPlaySleepRemain(remain);
-      label.textContent = `Wake ${clock}`;
-      btn.title = `Wake early (${clock} left)`;
+      label.textContent = 'Wake';
+      btn.title = 'Wake early';
     } else {
       label.textContent = 'Sleep';
       btn.title = 'Sleep for 8 hours (8 min)';
@@ -1820,7 +1843,7 @@ export class Renderer3D {
     toggle.setAttribute('aria-expanded', 'false');
     toggle.setAttribute('aria-controls', 'play-inv-panel');
     toggle.innerHTML =
-      '<span class="play-inv-icon" aria-hidden="true"></span>' +
+      '<img class="play-inv-icon" src="/ui/bag_pack.png" alt="" draggable="false" />' +
       '<span class="play-inv-count">0</span>';
     toggle.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1869,9 +1892,7 @@ export class Renderer3D {
     settingsBtn.setAttribute('aria-expanded', 'false');
     settingsBtn.setAttribute('aria-controls', 'play-settings-panel');
     settingsBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.1 7.1 0 00-1.63-.94l-.36-2.54A.5.5 0 0013.9 2h-3.8a.5.5 0 00-.5.42l-.36 2.54c-.58.22-1.13.53-1.63.94l-2.39-.96a.5.5 0 00-.6.22L2.7 8.48a.5.5 0 00.12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.82 14.6a.5.5 0 00-.12.64l1.92 3.32c.14.24.43.34.68.24l2.39-.96c.5.41 1.05.73 1.63.94l.36 2.54c.05.24.26.42.5.42h3.8c.24 0 .45-.18.5-.42l.36-2.54c.58-.22 1.13-.53 1.63-.94l2.39.96c.25.1.54 0 .68-.24l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1112 8a3.5 3.5 0 010 7.5z"/>' +
-      '</svg>';
+      '<img class="play-settings-icon" src="/ui/settings.png" alt="" draggable="false" />';
     settingsBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1980,14 +2001,17 @@ export class Renderer3D {
     btn.title = muted ? 'Unmute (M)' : 'Mute (M)';
     btn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
     btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
-    btn.innerHTML = muted
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-        '<path fill="currentColor" d="M5 9v6h4l5 5V4L9 9H5z"/>' +
-        '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M3.5 3.5l17 17"/>' +
-        '</svg>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-        '<path fill="currentColor" d="M5 9v6h4l5 5V4L9 9H5zm11.5-1.1v2.2a3 3 0 010 5.8v2.2a5.2 5.2 0 000-10.2zm0 4.1a1 1 0 010 2v-2z"/>' +
-        '</svg>';
+    const src = muted ? '/ui/mute_on.png' : '/ui/mute_off.png';
+    let img = btn.querySelector('img.play-mute-icon') as HTMLImageElement | null;
+    if (!img) {
+      btn.replaceChildren();
+      img = document.createElement('img');
+      img.className = 'play-mute-icon';
+      img.alt = '';
+      img.draggable = false;
+      btn.appendChild(img);
+    }
+    img.src = src;
   }
 
   private updateEmptyPlayInventoryUi(): void {
