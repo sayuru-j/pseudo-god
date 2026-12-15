@@ -198,19 +198,56 @@ async function loadFlowerOffsets(gltf: GLTFLoader): Promise<FlowerRefOffset[]> {
 }
 
 /** Load every folio asset the environment can use. Never throws. */
-export async function loadEnvModels(renderer: THREE.Renderer): Promise<EnvModels> {
+export async function loadEnvModels(
+  renderer: THREE.Renderer,
+  onProgress?: (ratio: number, label: string) => void,
+): Promise<EnvModels> {
   const loaders = createLoaders(renderer as THREE.WebGPURenderer)
+  const total = 7
+  let done = 0
+  const tick = (label: string) => {
+    done += 1
+    onProgress?.(done / total, label)
+  }
   try {
+    onProgress?.(0, 'Loading trees…')
     const [oak, birch, cherry, bushScales, flowerOffsets, foliageTexture, worldAssets] =
       await Promise.all([
-        loadTree(loaders.gltf, 'oakTrees/oakTreesVisual-compressed.glb'),
-        loadTree(loaders.gltf, 'birchTrees/birchTreesVisual-compressed.glb'),
-        loadTree(loaders.gltf, 'cherryTrees/cherryTreesVisual-compressed.glb'),
-        loadBushScales(),
-        loadFlowerOffsets(loaders.gltf),
-        loadFoliageTexture(),
-        loadWorldAssets(),
+        loadTree(loaders.gltf, 'oakTrees/oakTreesVisual-compressed.glb').then((v) => {
+          tick('Loading oak…')
+          return v
+        }),
+        loadTree(loaders.gltf, 'birchTrees/birchTreesVisual-compressed.glb').then((v) => {
+          tick('Loading birch…')
+          return v
+        }),
+        loadTree(loaders.gltf, 'cherryTrees/cherryTreesVisual-compressed.glb').then((v) => {
+          tick('Loading cherry…')
+          return v
+        }),
+        loadBushScales().then((v) => {
+          tick('Loading bushes…')
+          return v
+        }),
+        loadFlowerOffsets(loaders.gltf).then((v) => {
+          tick('Loading flowers…')
+          return v
+        }),
+        loadFoliageTexture().then((v) => {
+          tick('Loading foliage…')
+          return v
+        }),
+        loadWorldAssets((p) => {
+          onProgress?.(
+            (done + p) / total,
+            'Loading meadow props…',
+          )
+        }).then((v) => {
+          tick('Loading meadow props…')
+          return v
+        }),
       ])
+    onProgress?.(1, 'World assets ready')
     return { oak, birch, cherry, bushScales, flowerOffsets, foliageTexture, worldAssets }
   } finally {
     loaders.dispose()

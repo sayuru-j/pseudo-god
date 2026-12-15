@@ -145,7 +145,11 @@ function findMenuScenicFocus(world: {
 /**
  * Sole client: same sim (`createSimCore` / `stepSimMinute`), drawn with three.js.
  */
-export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
+export async function runRenderer3D(
+  appRoot: HTMLElement,
+  onBootProgress?: (ratio: number, label: string) => void,
+): Promise<void> {
+  const report = onBootProgress ?? (() => {});
   appRoot.innerHTML = '';
   const canvasHost = document.createElement('div');
   canvasHost.id = 'stage';
@@ -164,8 +168,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     console.info(`[render3d] time lock ?time= → ${formatTimeLock(timeLockHours)} (frozen)`);
   }
   let quality: EnvQuality = viewSettings.grassQuality ?? 'high';
+  report(0.12, 'Creating renderer…');
   const view = new Renderer3D(canvasHost, quality);
-  await view.init();
+  await view.init((p, label) => report(0.12 + p * 0.86, label));
+  report(0.99, 'Starting…');
 
   const storyFlag = readStoryFlag();
   const playFlag = readPlayFlag();

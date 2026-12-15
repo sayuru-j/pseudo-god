@@ -5,8 +5,93 @@
     <link rel="icon" type="image/png" href="/ui/logo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tales of the Pseudo God</title>
+    <style>
+      /* Critical boot paint before Vite CSS loads */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #12161a;
+        color: #e6edf3;
+        font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+        overflow: hidden;
+      }
+      #boot-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-items: center;
+        background:
+          radial-gradient(ellipse 80% 60% at 50% 35%, #1a2420 0%, transparent 55%),
+          linear-gradient(180deg, #0e1210 0%, #12161a 55%, #0a0d0b 100%);
+        transition: opacity 0.4s ease, visibility 0.4s ease;
+      }
+      #boot-loader.is-done {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      #boot-loader .boot-inner {
+        width: min(22rem, 86vw);
+        text-align: center;
+      }
+      #boot-loader .boot-logo {
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 1rem;
+        display: block;
+        object-fit: contain;
+        filter: drop-shadow(0 2px 8px rgb(0 0 0 / 45%));
+      }
+      #boot-loader .boot-title {
+        margin: 0 0 1.35rem;
+        font-size: clamp(1.15rem, 3.5vw, 1.45rem);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #e6edf3;
+      }
+      #boot-loader .boot-bar {
+        height: 8px;
+        overflow: hidden;
+        border: 1px solid #2e3a46;
+        border-radius: 4px;
+        background: #0d1116;
+      }
+      #boot-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 3px;
+        background: linear-gradient(90deg, #5a7a3a, #c5d4a4);
+        transition: width 0.18s ease-out;
+      }
+      #boot-meta {
+        margin-top: 0.65rem;
+        font-size: 0.82rem;
+        letter-spacing: 0.03em;
+        color: #8b9aab;
+      }
+      #boot-pct {
+        color: #c5d4a4;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
   </head>
   <body>
+    <div id="boot-loader" aria-live="polite" aria-busy="true">
+      <div class="boot-inner">
+        <img class="boot-logo" src="/ui/logo.png" alt="" width="72" height="72" />
+        <div class="boot-title">Tales of the Pseudo God</div>
+        <div id="boot-bar" class="boot-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="boot-fill"></div>
+        </div>
+        <div id="boot-meta">
+          <span id="boot-pct">0%</span>
+          ·
+          <span id="boot-label">Loading…</span>
+        </div>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

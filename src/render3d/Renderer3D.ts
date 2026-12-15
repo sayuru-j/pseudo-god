@@ -2664,19 +2664,51 @@ export class Renderer3D {
     if (s.fadeTreesNearMan !== undefined) this.env.setFoliageNearManFade(s.fadeTreesNearMan);
   }
 
-  /** Init the GPU backend + environment, then load man.glb and prop GLBs. */
-  async init(): Promise<void> {
+  /**
+   * Init the GPU backend + environment, then load man.glb and prop GLBs.
+   * `onProgress` receives local 0..1 for this init (caller maps into boot %).
+   */
+  async init(
+    onProgress?: (ratio: number, label: string) => void,
+  ): Promise<void> {
+    const report = (ratio: number, label: string) => {
+      onProgress?.(Math.min(1, Math.max(0, ratio)), label);
+    };
     // Phase 3 loco: prefer Vite-injected hash; fall back so an old dev server still logs.
     const hash =
       typeof __GIT_HASH__ !== 'undefined' ? __GIT_HASH__ : '8607f19-dirty+phase3';
     console.info(`[render3d] boot git=${hash} (phase3 loco)`);
+    report(0.02, 'Starting GPU…');
     await this.renderer.init();
     this.backendLabel = backendName(this.renderer);
-    await this.env.init();
-    await Promise.all([this.loadMan(), this.loadProps()]);
+    report(0.12, 'Loading environment…');
+    await this.env.init((p, label) => report(0.12 + p * 0.48, label));
+    report(0.62, 'Loading character…');
+    let manP = 0;
+    let propP = 0;
+    const syncAssets = () => {
+      const label =
+        manP < 1
+          ? 'Loading character…'
+          : propP < 1
+            ? 'Loading props…'
+            : 'Finishing assets…';
+      report(0.62 + manP * 0.22 + propP * 0.12, label);
+    };
+    await Promise.all([
+      this.loadMan((p) => {
+        manP = p;
+        syncAssets();
+      }),
+      this.loadProps((p) => {
+        propP = p;
+        syncAssets();
+      }),
+    ]);
     this.ensurePropMaterials();
     this.updateViewRadius();
     this.ready = true;
+    report(1, 'Renderer ready');
   }
 
   setWorld(world: World): void {
@@ -3576,10 +3608,19 @@ export class Renderer3D {
    * Load `public/models/man/*.glb` — mesh from idle, all action clips on one mixer.
    * Falls back to legacy `/models/man.glb`, then the procedural person.
    */
-  private async loadMan(): Promise<void> {
+  private async loadMan(
+    onProgress?: (ratio: number) => void,
+  ): Promise<void> {
+    let fetched = 0;
     const buffers = await Promise.all(
-      MAN_PACK.map(async (row) => ({ ...row, buf: await fetchGlb(row.url) })),
+      MAN_PACK.map(async (row) => {
+        const buf = await fetchGlb(row.url);
+        fetched += 1;
+        onProgress?.(Math.min(0.85, fetched / MAN_PACK.length));
+        return { ...row, buf };
+      }),
     );
+    onProgress?.(0.9);
     const idleRow = buffers.find((row) => row.key === 'idle' && row.buf);
     if (idleRow?.buf) {
       try {
@@ -3599,6 +3640,7 @@ export class Renderer3D {
           disposeObjectTree(gltf.scene);
         }
         this.mountManModel(idleGltf, clips);
+        onProgress?.(1);
         return;
       } catch (err) {
         console.warn('[render3d] man pack failed, trying legacy man.glb', err);
@@ -3608,6 +3650,7 @@ export class Renderer3D {
     const legacy = await fetchGlb(MAN_LEGACY_URL);
     if (!legacy) {
       console.info('[render3d] man models missing — low-poly person');
+      onProgress?.(1);
       return;
     }
     try {
@@ -3621,6 +3664,7 @@ export class Renderer3D {
       console.warn('[render3d] man.glb failed, using low-poly person', err);
       this.mountLowPolyPerson();
     }
+    onProgress?.(1);
   }
 
   private mountManModel(
@@ -4136,7 +4180,10 @@ export class Renderer3D {
     return this.makePropMaterial(hex);
   }
 
-  private async loadProps(): Promise<void> {
+  private async loadProps(
+    onProgress?: (ratio: number) => void,
+  ): Promise<void> {
+    onProgress?.(0.15);
     // Prefer `world_assets` (rocks / stumps) loaded with the environment pack.
     const wa = this.env.getWorldAssets();
     if (wa) {
@@ -4177,17 +4224,29 @@ export class Renderer3D {
       }
     }
 
+    onProgress?.(0.45);
     // Optional extras from `/models/props` (campfire, etc.).
     const urls = (await listPropUrls()).filter((url) => {
       const stem = url.split('/').pop()?.replace(/\.glb$/i, '') ?? '';
       return kindsForStem(stem) !== null;
     });
-    const buffers = await Promise.all(urls.map(async (url) => ({ url, buf: await fetchGlb(url) })));
+    let fetched = 0;
+    const buffers = await Promise.all(
+      urls.map(async (url) => {
+        const buf = await fetchGlb(url);
+        fetched += 1;
+        if (urls.length > 0) {
+          onProgress?.(0.45 + 0.4 * (fetched / urls.length));
+        }
+        return { url, buf };
+      }),
+    );
     const loaded = buffers.filter((row): row is { url: string; buf: ArrayBuffer } => row.buf !== null);
     if (!loaded.length) {
       if (!wa?.rocks.length && !wa?.stump) {
         console.info('[render3d] no prop GLBs — procedural rocks / box props');
       }
+      onProgress?.(1);
       return;
     }
     const claimed = new Set<PropKind>();
@@ -4214,6 +4273,7 @@ export class Renderer3D {
         console.warn(`[render3d] failed ${row.url}`, err);
       }
     }
+    onProgress?.(1);
   }
 }
 

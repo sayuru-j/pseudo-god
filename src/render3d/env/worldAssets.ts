@@ -39,8 +39,30 @@ const TARGETS = {
 } as const
 
 /** Load every GLB under `public/models/env/world_assets`. Never throws. */
-export async function loadWorldAssets(): Promise<WorldAssets> {
+export async function loadWorldAssets(
+  onProgress?: (ratio: number) => void,
+): Promise<WorldAssets> {
   const loader = new GLTFLoader()
+  const jobs: { file: string; target: number }[] = [
+    { file: 'blue_berry_bush_full.glb', target: TARGETS.berry },
+    { file: 'blue_berry_bush_empty.glb', target: TARGETS.berry },
+    { file: 'red_berry_bush_full.glb', target: TARGETS.berry },
+    { file: 'red_berry_bush_empty.glb', target: TARGETS.berry },
+    { file: 'tree_stump.glb', target: TARGETS.stump },
+    { file: 'burnt_stump_with_ash.glb', target: TARGETS.burntStump },
+    { file: 'burnt_tree.glb', target: TARGETS.burntTree },
+    { file: 'rock_small.glb', target: TARGETS.rock * 0.7 },
+    { file: 'rock_medium.glb', target: TARGETS.rock },
+    { file: 'rock_large.glb', target: TARGETS.rock * 1.25 },
+    { file: 'rock_flat.glb', target: TARGETS.rock * 0.55 },
+  ]
+  let done = 0
+  const track = async (file: string, target: number) => {
+    const mesh = await loadFitted(loader, file, target)
+    done += 1
+    onProgress?.(done / jobs.length)
+    return mesh
+  }
   const [
     berryBlueFull,
     berryBlueEmpty,
@@ -53,19 +75,7 @@ export async function loadWorldAssets(): Promise<WorldAssets> {
     rockMedium,
     rockLarge,
     rockFlat,
-  ] = await Promise.all([
-    loadFitted(loader, 'blue_berry_bush_full.glb', TARGETS.berry),
-    loadFitted(loader, 'blue_berry_bush_empty.glb', TARGETS.berry),
-    loadFitted(loader, 'red_berry_bush_full.glb', TARGETS.berry),
-    loadFitted(loader, 'red_berry_bush_empty.glb', TARGETS.berry),
-    loadFitted(loader, 'tree_stump.glb', TARGETS.stump),
-    loadFitted(loader, 'burnt_stump_with_ash.glb', TARGETS.burntStump),
-    loadFitted(loader, 'burnt_tree.glb', TARGETS.burntTree),
-    loadFitted(loader, 'rock_small.glb', TARGETS.rock * 0.7),
-    loadFitted(loader, 'rock_medium.glb', TARGETS.rock),
-    loadFitted(loader, 'rock_large.glb', TARGETS.rock * 1.25),
-    loadFitted(loader, 'rock_flat.glb', TARGETS.rock * 0.55),
-  ])
+  ] = await Promise.all(jobs.map((j) => track(j.file, j.target)))
 
   const rocks = [rockSmall, rockMedium, rockLarge, rockFlat].filter(
     (r): r is FittedWorldMesh => r !== null,

@@ -175,17 +175,40 @@ export class Environment {
     } as unknown as EnvContext
   }
 
-  async init(): Promise<void> {
+  async init(
+    onProgress?: (ratio: number, label: string) => void,
+  ): Promise<void> {
     if (this.initialized) return
     const ctx = this.ctx
+    const report = (ratio: number, label: string) => {
+      onProgress?.(Math.min(1, Math.max(0, ratio)), label)
+    }
 
     // Noise baking renders to textures: the renderer must be ready.
+    report(0.05, 'Warming GPU…')
     await ctx.renderer.init()
 
     // Folio GLBs + foliage SDF first: trees are built from them. Anything that
     // fails to load falls back to the procedural stand-ins.
-    const [models, slabTexture] = await Promise.all([loadEnvModels(ctx.renderer), Floor.loadTexture()])
+    report(0.12, 'Loading world assets…')
+    let modelsP = 0
+    let floorP = 0
+    const syncLoad = () => {
+      report(0.12 + modelsP * 0.7 + floorP * 0.08, 'Loading world assets…')
+    }
+    const [models, slabTexture] = await Promise.all([
+      loadEnvModels(ctx.renderer, (p, label) => {
+        modelsP = p
+        report(0.12 + modelsP * 0.7 + floorP * 0.08, label)
+      }),
+      Floor.loadTexture().then((tex) => {
+        floorP = 1
+        syncLoad()
+        return tex
+      }),
+    ])
     this.models = models
+    report(0.92, 'Building environment…')
 
     ctx.seed = this.seed
     ctx.foliageTexture = models.foliageTexture ?? createFoliageSdfTexture()
@@ -260,6 +283,7 @@ export class Environment {
 
     this.initialized = true
     if (this.world) this.setWorld(this.world, this.seed)
+    report(1, 'Environment ready')
   }
 
   /** Tile prop GLBs (rocks, stumps, berries) for the Renderer3D prop layer. */
