@@ -102,6 +102,8 @@ const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'run']);
  */
 const WALK_CLIP_NATIVE_SPEED = 1.77;
 const RUN_CLIP_NATIVE_SPEED = 5.79;
+/** Extra walk-clip playback rate at any ground speed (1 = plant-matched, 2 = twice as fast). */
+const WALK_ANIM_PLAYBACK = 2;
 /** 50× walk needs ~20 (0.7×50/1.77). Headroom covers cadence jitter. */
 const LOCO_TIMESCALE_MIN = 0.25;
 const LOCO_TIMESCALE_MAX = 28;
@@ -1504,8 +1506,10 @@ export class Renderer3D {
       // Run vs walk follows the active clip (run only while scared, the faster gait).
       const native = key === 'run' ? RUN_CLIP_NATIVE_SPEED : WALK_CLIP_NATIVE_SPEED;
       if (locoSpeed > 0.04) {
+        const paced =
+          (locoSpeed / native) * (key === 'walk' ? WALK_ANIM_PLAYBACK : 1);
         const target = THREE.MathUtils.clamp(
-          locoSpeed / native,
+          paced,
           LOCO_TIMESCALE_MIN,
           LOCO_TIMESCALE_MAX,
         );
