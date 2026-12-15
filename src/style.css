@@ -1072,6 +1072,130 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   }
 }
 
+/* Empty Play: inventory (top-left). */
+#play-inventory {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+#play-inventory .play-inv-toggle {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #2e3a46;
+  border-radius: 10px;
+  background: rgb(12 16 20 / 78%);
+  color: #e6edf3;
+  cursor: pointer;
+}
+
+#play-inventory .play-inv-toggle:hover,
+#play-inventory .play-inv-toggle.is-open {
+  border-color: #6a8f4a;
+  background: rgb(20 28 22 / 88%);
+}
+
+#play-inventory .play-inv-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  margin: 11px auto;
+  background:
+    linear-gradient(#8b9aab, #8b9aab) center 4px / 14px 2px no-repeat,
+    linear-gradient(#8b9aab, #8b9aab) center 16px / 16px 2px no-repeat,
+    linear-gradient(#c5d4a4, #c5d4a4) 50% 50% / 16px 12px no-repeat;
+  border: 2px solid #8b9aab;
+  border-radius: 3px 3px 4px 4px;
+  box-sizing: border-box;
+}
+
+#play-inventory .play-inv-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 1.1rem;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: #6a8f4a;
+  color: #10160f;
+  font: 700 10px/1.2 var(--font-mono);
+  text-align: center;
+}
+
+#play-inventory .play-inv-count[hidden] {
+  display: none !important;
+}
+
+#play-inventory .play-inv-panel {
+  min-width: 11rem;
+  padding: 8px 10px;
+  border: 1px solid #2e3a46;
+  border-radius: 8px;
+  background: rgb(12 16 20 / 88%);
+  color: #e6edf3;
+  font: 12px/1.35 var(--font-mono);
+}
+
+#play-inventory .play-inv-panel[hidden] {
+  display: none !important;
+}
+
+#play-inventory .play-inv-heading {
+  margin-bottom: 6px;
+  color: #8b9aab;
+  font: 600 11px/1.2 var(--font-menu);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#play-inventory .play-inv-slots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+#play-inventory .play-inv-slots li {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 2px;
+  border: 1px solid #2e3a46;
+  border-radius: 4px;
+  background: #0d1116;
+  color: #8b9aab;
+  font-size: 0.62rem;
+  text-align: center;
+  line-height: 1.15;
+}
+
+#play-inventory .play-inv-slots li.filled {
+  color: #e6edf3;
+  border-color: #3d4f5f;
+  background: #141a20;
+}
+
+#play-inventory .play-inv-slots li[data-item="red-berry"].filled {
+  border-color: #8a3d3d;
+  color: #f0c4c4;
+}
+
+#play-inventory .play-inv-slots li[data-item="berry"].filled {
+  border-color: #3d5a8a;
+  color: #c4d4f0;
+}
+
 #main-menu,
 #pause-menu {
   position: absolute;

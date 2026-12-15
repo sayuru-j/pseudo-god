@@ -24,6 +24,8 @@ const EMPTY_PLAY_BERRY_SPAWN_CLEAR = 2;
 const EMPTY_PLAY_PICK_RANGE = 1.35;
 /** Real-time pick hold in empty Play (clip is paced to fit). */
 const EMPTY_PLAY_PICK_DURATION_S = 2;
+/** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
+const EMPTY_PLAY_INVENTORY_SIZE = 5;
 
 /** Idle seconds before the empty-Play distance bout resets. */
 const EMPTY_PLAY_DIST_RESET_S = 2;
@@ -299,6 +301,14 @@ export class Renderer3D {
   private emptyPlayActionEl: HTMLDivElement | null = null;
   private emptyPlayPickBtn: HTMLButtonElement | null = null;
   private emptyPlayPickLabel: HTMLSpanElement | null = null;
+  /** Play-only pack (max {@link EMPTY_PLAY_INVENTORY_SIZE}). */
+  private readonly emptyPlayInventory: { id: string; label: string }[] = [];
+  private emptyPlayInvOpen = false;
+  private emptyPlayInvRoot: HTMLDivElement | null = null;
+  private emptyPlayInvToggle: HTMLButtonElement | null = null;
+  private emptyPlayInvCount: HTMLSpanElement | null = null;
+  private emptyPlayInvPanel: HTMLDivElement | null = null;
+  private emptyPlayInvSlots: HTMLUListElement | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -566,10 +576,14 @@ export class Renderer3D {
       this.emptyPlayNearBerry = null;
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayPickRemainS = 0;
+      this.emptyPlayInventory.length = 0;
+      this.emptyPlayInvOpen = false;
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
       this.ensureEmptyPlayActionUi();
       this.updateEmptyPlayActionUi();
+      this.ensureEmptyPlayInventoryUi();
+      this.updateEmptyPlayInventoryUi();
     } else {
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
@@ -577,8 +591,11 @@ export class Renderer3D {
       this.emptyPlayNearBerry = null;
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayPickRemainS = 0;
+      this.emptyPlayInventory.length = 0;
+      this.emptyPlayInvOpen = false;
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
+      this.removeEmptyPlayInventoryUi();
       for (const entry of this.emptyPlayHidden) {
         if (entry.obj.parent) entry.obj.visible = entry.visible;
       }
@@ -774,12 +791,98 @@ export class Renderer3D {
     if (!el || !btn || !label) return;
     const picking = this.emptyPlayPickRemainS > 0;
     const nearFull = this.emptyPlayNearBerry !== null;
+    const packFull =
+      this.emptyPlayInventory.length >= EMPTY_PLAY_INVENTORY_SIZE;
     // Stay visible while picking so the loader can finish in place.
     el.hidden = !nearFull && !picking;
-    btn.disabled = picking || !nearFull;
+    btn.disabled = picking || !nearFull || packFull;
     btn.classList.toggle('is-picking', picking);
     btn.setAttribute('aria-busy', picking ? 'true' : 'false');
     label.textContent = picking ? 'Picking' : 'Pick';
+    btn.title = packFull && !picking ? 'Inventory full' : '';
+  }
+
+  private ensureEmptyPlayInventoryUi(): void {
+    if (this.emptyPlayInvRoot) return;
+    const parent = this.host.parentElement ?? this.host;
+    const root = document.createElement('div');
+    root.id = 'play-inventory';
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'play-inv-toggle';
+    toggle.title = 'Inventory';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-controls', 'play-inv-panel');
+    toggle.innerHTML =
+      '<span class="play-inv-icon" aria-hidden="true"></span>' +
+      '<span class="play-inv-count">0</span>';
+    toggle.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.emptyPlayInvOpen = !this.emptyPlayInvOpen;
+      this.updateEmptyPlayInventoryUi();
+    });
+
+    const panel = document.createElement('div');
+    panel.id = 'play-inv-panel';
+    panel.className = 'play-inv-panel';
+    panel.hidden = true;
+    const heading = document.createElement('div');
+    heading.className = 'play-inv-heading';
+    heading.textContent = 'Inventory';
+    const slots = document.createElement('ul');
+    slots.className = 'play-inv-slots';
+    panel.append(heading, slots);
+
+    root.append(toggle, panel);
+    parent.appendChild(root);
+    this.emptyPlayInvRoot = root;
+    this.emptyPlayInvToggle = toggle;
+    this.emptyPlayInvCount = toggle.querySelector('.play-inv-count');
+    this.emptyPlayInvPanel = panel;
+    this.emptyPlayInvSlots = slots;
+  }
+
+  private removeEmptyPlayInventoryUi(): void {
+    this.emptyPlayInvRoot?.remove();
+    this.emptyPlayInvRoot = null;
+    this.emptyPlayInvToggle = null;
+    this.emptyPlayInvCount = null;
+    this.emptyPlayInvPanel = null;
+    this.emptyPlayInvSlots = null;
+    this.emptyPlayInvOpen = false;
+  }
+
+  private updateEmptyPlayInventoryUi(): void {
+    const toggle = this.emptyPlayInvToggle;
+    const countEl = this.emptyPlayInvCount;
+    const panel = this.emptyPlayInvPanel;
+    const slots = this.emptyPlayInvSlots;
+    if (!toggle || !countEl || !panel || !slots) return;
+
+    const n = this.emptyPlayInventory.length;
+    countEl.textContent = String(n);
+    countEl.hidden = n === 0;
+    toggle.setAttribute('aria-expanded', this.emptyPlayInvOpen ? 'true' : 'false');
+    toggle.classList.toggle('is-open', this.emptyPlayInvOpen);
+    panel.hidden = !this.emptyPlayInvOpen;
+
+    slots.replaceChildren();
+    for (let i = 0; i < EMPTY_PLAY_INVENTORY_SIZE; i++) {
+      const li = document.createElement('li');
+      const entry = this.emptyPlayInventory[i];
+      if (entry) {
+        li.className = 'filled';
+        li.dataset.item = entry.id;
+        li.title = entry.label;
+        li.textContent = entry.label;
+      } else {
+        li.className = 'empty';
+        li.textContent = '·';
+      }
+      slots.appendChild(li);
+    }
   }
 
   /** Start the pick clip while next to a berry bush. */
@@ -789,6 +892,7 @@ export class Renderer3D {
     const world = this.world;
     if (!bush || !man || !world || this.emptyPlayPickRemainS > 0) return;
     if (!world.hasBerries[bush.y]?.[bush.x]) return;
+    if (this.emptyPlayInventory.length >= EMPTY_PLAY_INVENTORY_SIZE) return;
 
     const pick = this.manActions.get('pick');
     const clipDur = pick?.getClip().duration ?? EMPTY_PLAY_PICK_DURATION_S;
@@ -821,7 +925,16 @@ export class Renderer3D {
     const pick = this.manActions.get('pick');
     if (pick) pick.timeScale = 1;
     if (!bush || !world) return;
+    const tile = world.get(bush.x, bush.y);
     if (!world.pickBerries(bush.x, bush.y)) return;
+    if (this.emptyPlayInventory.length < EMPTY_PLAY_INVENTORY_SIZE) {
+      const red = tile === 'poisonBerry';
+      this.emptyPlayInventory.push({
+        id: red ? 'red-berry' : 'berry',
+        label: red ? 'red berry' : 'berry',
+      });
+      this.updateEmptyPlayInventoryUi();
+    }
     this.env.refreshProps();
     // New berry instances are added visible; keep them in empty-Play view.
     for (const child of this.scene.children) {
