@@ -26,6 +26,11 @@ const EMPTY_PLAY_PICK_RANGE = 1.35;
 const EMPTY_PLAY_PICK_DURATION_S = 2;
 /** Real-time eat hold in empty Play (clip is paced to fit). */
 const EMPTY_PLAY_EAT_DURATION_S = 2;
+/**
+ * Default sleep length in empty Play (real seconds).
+ * Game clock is 1 min real = 1 hour; 8h sleep → 8 real minutes.
+ */
+const EMPTY_PLAY_SLEEP_DURATION_S = 8 * 60;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
 /** Berries taken per Pick (also the inventory stack unit). */
@@ -309,12 +314,17 @@ export class Renderer3D {
   private emptyPlayNearBerry: { x: number; y: number } | null = null;
   /** Bush to harvest when the pick clip finishes. */
   private emptyPlayPendingEmpty: { x: number; y: number } | null = null;
-  /** Remaining real seconds of pick/eat pose (0 = free to move). */
+  /** Remaining real seconds of pick/eat/sleep pose (0 = free to move). */
   private emptyPlayAnimRemainS = 0;
-  private emptyPlayAnimKind: 'pick' | 'eat' | null = null;
+  private emptyPlayAnimKind: 'pick' | 'eat' | 'sleep' | null = null;
+  /** Total sleep length for the active nap (progress UI). */
+  private emptyPlaySleepTotalS = 0;
   private emptyPlayActionEl: HTMLDivElement | null = null;
   private emptyPlayPickBtn: HTMLButtonElement | null = null;
   private emptyPlayPickLabel: HTMLSpanElement | null = null;
+  private emptyPlayDefaultEl: HTMLDivElement | null = null;
+  private emptyPlaySleepBtn: HTMLButtonElement | null = null;
+  private emptyPlaySleepLabel: HTMLSpanElement | null = null;
   /** Play-only pack (max {@link EMPTY_PLAY_INVENTORY_SIZE} stacks). */
   private readonly emptyPlayInventory: EmptyPlayInvEntry[] = [];
   /** Remaining berries on each bush (`"x,y"` → 5..25). */
@@ -596,12 +606,15 @@ export class Renderer3D {
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
+      this.emptyPlaySleepTotalS = 0;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
       this.ensureEmptyPlayDistOverlay();
       this.updateEmptyPlayDistOverlay();
       this.ensureEmptyPlayActionUi();
       this.updateEmptyPlayActionUi();
+      this.ensureEmptyPlayDefaultActionsUi();
+      this.updateEmptyPlayDefaultActionsUi();
       this.ensureEmptyPlayInventoryUi();
       this.updateEmptyPlayInventoryUi();
     } else {
@@ -612,11 +625,13 @@ export class Renderer3D {
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
+      this.emptyPlaySleepTotalS = 0;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
+      this.removeEmptyPlayDefaultActionsUi();
       this.removeEmptyPlayInventoryUi();
       for (const entry of this.emptyPlayHidden) {
         if (entry.obj.parent) entry.obj.visible = entry.visible;
@@ -849,13 +864,18 @@ export class Renderer3D {
     this.emptyPlayPickLabel = null;
   }
 
+  private emptyPlayIsBusy(): boolean {
+    if (this.emptyPlayAnimKind === 'sleep') return true;
+    return this.emptyPlayAnimRemainS > 0;
+  }
+
   private updateEmptyPlayActionUi(): void {
     const el = this.emptyPlayActionEl;
     const btn = this.emptyPlayPickBtn;
     const label = this.emptyPlayPickLabel;
     if (!el || !btn || !label) return;
     const picking = this.emptyPlayAnimKind === 'pick' && this.emptyPlayAnimRemainS > 0;
-    const busy = this.emptyPlayAnimRemainS > 0;
+    const busy = this.emptyPlayIsBusy();
     const near = this.emptyPlayNearBerry;
     const nearFull = near !== null;
     const world = this.world;
@@ -873,6 +893,117 @@ export class Renderer3D {
     btn.setAttribute('aria-busy', picking ? 'true' : 'false');
     label.textContent = picking ? 'Picking' : 'Pick';
     btn.title = packFull && !busy ? 'Inventory full' : '';
+  }
+
+  /** Format remaining sleep as m:ss for the Wake label. */
+  private formatEmptyPlaySleepRemain(remainS: number): string {
+    const sec = Math.max(0, Math.ceil(remainS));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  }
+
+  /** Always-on actions on the right (Sleep). */
+  private ensureEmptyPlayDefaultActionsUi(): void {
+    if (this.emptyPlayDefaultEl) return;
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-default-actions';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'play-action-btn play-default-btn';
+    const label = document.createElement('span');
+    label.className = 'play-action-label';
+    label.textContent = 'Sleep';
+    const loader = document.createElement('span');
+    loader.className = 'play-action-loader';
+    loader.setAttribute('aria-hidden', 'true');
+    btn.append(label, loader);
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.toggleEmptyPlaySleep();
+    });
+    el.appendChild(btn);
+
+    parent.appendChild(el);
+    this.emptyPlayDefaultEl = el;
+    this.emptyPlaySleepBtn = btn;
+    this.emptyPlaySleepLabel = label;
+  }
+
+  private removeEmptyPlayDefaultActionsUi(): void {
+    this.emptyPlayDefaultEl?.remove();
+    this.emptyPlayDefaultEl = null;
+    this.emptyPlaySleepBtn = null;
+    this.emptyPlaySleepLabel = null;
+  }
+
+  private updateEmptyPlayDefaultActionsUi(): void {
+    const btn = this.emptyPlaySleepBtn;
+    const label = this.emptyPlaySleepLabel;
+    if (!btn || !label) return;
+    const sleeping =
+      this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+    const busyOther =
+      this.emptyPlayAnimRemainS > 0 && this.emptyPlayAnimKind !== 'sleep';
+    const total = this.emptyPlaySleepTotalS;
+    const remain = this.emptyPlayAnimRemainS;
+    const remainFrac =
+      sleeping && total > 0 ? Math.min(1, Math.max(0, remain / total)) : 0;
+    btn.disabled = busyOther;
+    btn.classList.toggle('is-sleeping', sleeping);
+    btn.classList.toggle('is-picking', sleeping);
+    btn.setAttribute('aria-busy', sleeping ? 'true' : 'false');
+    btn.style.setProperty('--sleep-remain', remainFrac.toFixed(4));
+    if (sleeping) {
+      const clock = this.formatEmptyPlaySleepRemain(remain);
+      label.textContent = `Wake ${clock}`;
+      btn.title = `Wake early (${clock} left)`;
+    } else {
+      label.textContent = 'Sleep';
+      btn.title = 'Sleep for 8 hours (8 min)';
+      btn.style.removeProperty('--sleep-remain');
+    }
+  }
+
+  /** End sleep pose and return to idle (timer done or Wake click). */
+  private wakeEmptyPlaySleep(): void {
+    const man = this.emptyPlayMan;
+    this.emptyPlayAnimKind = null;
+    this.emptyPlayAnimRemainS = 0;
+    this.emptyPlaySleepTotalS = 0;
+    if (man) man.action = 'idle';
+    const sleep = this.manActions.get('sleep');
+    if (sleep) {
+      sleep.timeScale = 1;
+      sleep.fadeOut(0.25);
+    }
+    this.animKey = null;
+    this.updateEmptyPlayDefaultActionsUi();
+    this.updateEmptyPlayActionUi();
+  }
+
+  /** Toggle sleep / wake. Default nap is {@link EMPTY_PLAY_SLEEP_DURATION_S}. */
+  private toggleEmptyPlaySleep(): void {
+    const man = this.emptyPlayMan;
+    if (!man) return;
+    if (this.emptyPlayAnimKind === 'sleep') {
+      this.wakeEmptyPlaySleep();
+      return;
+    }
+    if (this.emptyPlayAnimRemainS > 0) return;
+
+    this.emptyPlayAnimKind = 'sleep';
+    this.emptyPlaySleepTotalS = EMPTY_PLAY_SLEEP_DURATION_S;
+    this.emptyPlayAnimRemainS = EMPTY_PLAY_SLEEP_DURATION_S;
+    this.emptyPlayPendingEmpty = null;
+    man.action = 'sleep';
+    man.moveT = 1;
+    this.animKey = null;
+    this.updateEmptyPlayDefaultActionsUi();
+    this.updateEmptyPlayActionUi();
   }
 
   private ensureEmptyPlayInventoryUi(): void {
@@ -989,7 +1120,7 @@ export class Renderer3D {
 
   private emptyPlayEatAt(index: number): void {
     const man = this.emptyPlayMan;
-    if (!man || this.emptyPlayAnimRemainS > 0) return;
+    if (!man || this.emptyPlayIsBusy()) return;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
 
@@ -1008,10 +1139,11 @@ export class Renderer3D {
     }
     this.animKey = null;
     this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
   }
 
   private emptyPlayDropAt(index: number): void {
-    if (this.emptyPlayAnimRemainS > 0) return;
+    if (this.emptyPlayIsBusy()) return;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
     this.updateEmptyPlayActionUi();
@@ -1022,7 +1154,7 @@ export class Renderer3D {
     const bush = this.emptyPlayNearBerry;
     const man = this.emptyPlayMan;
     const world = this.world;
-    if (!bush || !man || !world || this.emptyPlayAnimRemainS > 0) return;
+    if (!bush || !man || !world || this.emptyPlayIsBusy()) return;
     if (this.emptyPlayBushRemaining(bush.x, bush.y) < EMPTY_PLAY_PICK_YIELD) {
       return;
     }
@@ -1052,6 +1184,7 @@ export class Renderer3D {
     }
     this.animKey = null;
     this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
   }
 
   /** After the pick clip: take 5 berries; empty bush mesh only when stock hits 0. */
@@ -1172,19 +1305,29 @@ export class Renderer3D {
     if (!world || !man) return;
 
     const safeDt = Math.max(0, dt);
-    let busy = this.emptyPlayAnimRemainS > 0;
-    if (busy) {
+    let busy = this.emptyPlayIsBusy();
+    if (this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - safeDt);
       if (this.emptyPlayAnimRemainS <= 0) {
         const kind = this.emptyPlayAnimKind;
         this.emptyPlayAnimKind = null;
         man.action = 'idle';
         busy = false;
-        if (kind === 'pick') this.finishEmptyPlayPick();
-        else if (kind === 'eat') {
+        if (kind === 'sleep') {
+          this.wakeEmptyPlaySleep();
+        } else if (kind === 'pick') {
+          this.finishEmptyPlayPick();
+          this.updateEmptyPlayDefaultActionsUi();
+        } else if (kind === 'eat') {
           const eat = this.manActions.get('eat');
           if (eat) eat.timeScale = 1;
+          this.updateEmptyPlayDefaultActionsUi();
+        } else {
+          this.updateEmptyPlayDefaultActionsUi();
         }
+      } else if (this.emptyPlayAnimKind === 'sleep') {
+        man.action = 'sleep';
+        this.updateEmptyPlayDefaultActionsUi();
       } else if (this.emptyPlayAnimKind === 'pick') {
         man.action = 'gather';
       } else if (this.emptyPlayAnimKind === 'eat') {
