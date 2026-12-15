@@ -3,6 +3,40 @@
  * recorder's MediaStreamDestination.
  */
 
+const AUDIO_STORAGE_KEY = 'totpg.audio.v1';
+
+interface AudioPrefs {
+  volume: number;
+  muted: boolean;
+}
+
+function loadAudioPrefs(): AudioPrefs {
+  try {
+    const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (!raw) return { volume: 0.7, muted: false };
+    const parsed = JSON.parse(raw) as Partial<AudioPrefs>;
+    const volume =
+      typeof parsed.volume === 'number'
+        ? Math.min(1, Math.max(0, parsed.volume))
+        : 0.7;
+    const muted = parsed.muted === true;
+    return { volume, muted };
+  } catch {
+    return { volume: 0.7, muted: false };
+  }
+}
+
+function saveAudioPrefs(volume: number, muted: boolean): void {
+  try {
+    localStorage.setItem(
+      AUDIO_STORAGE_KEY,
+      JSON.stringify({ volume, muted } satisfies AudioPrefs),
+    );
+  } catch {
+    /* ignore quota */
+  }
+}
+
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -16,6 +50,12 @@ export class GameAudio {
   private readonly lastAt = new Map<string, number>();
   userVolume = 0.7;
   muted = false;
+
+  constructor() {
+    const prefs = loadAudioPrefs();
+    this.userVolume = prefs.volume;
+    this.muted = prefs.muted;
+  }
 
   private ensure(): void {
     if (this.ctx) return;
@@ -57,17 +97,20 @@ export class GameAudio {
   setVolume(v: number): void {
     this.userVolume = Math.min(1, Math.max(0, v));
     this.applyMaster();
+    saveAudioPrefs(this.userVolume, this.muted);
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
     this.applyMaster();
+    saveAudioPrefs(this.userVolume, this.muted);
     return this.muted;
   }
 
   setMuted(on: boolean): void {
     this.muted = on;
     this.applyMaster();
+    saveAudioPrefs(this.userVolume, this.muted);
   }
 
   private applyMaster(): void {

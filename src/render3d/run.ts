@@ -292,6 +292,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     { quality },
   );
 
+  // Restore persisted mute / volume into the HUD (GameAudio loads prefs at construct).
+  ui.setVolume(gameAudio.userVolume);
+  ui.setMuted(gameAudio.muted);
+
   video = new VideoCapture({
     getCanvas: () => view.canvas,
     host: canvasHost,
@@ -475,6 +479,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
     if (e.key === 'm' || e.key === 'M') {
       e.preventDefault();
+      // toggleMute persists muted (+ volume) to localStorage.
       ui.setMuted(gameAudio.toggleMute());
       return;
     }

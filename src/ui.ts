@@ -717,6 +717,12 @@ export class Ui {
     this.syncVolumeLabel();
   }
 
+  /** Sync the volume slider (0..1) without firing onVolume. */
+  setVolume(volume: number): void {
+    const v = Math.min(1, Math.max(0, volume));
+    this.volumeInput.value = String(Math.round(v * 100));
+  }
+
   private syncVolumeLabel(): void {
     this.volumeLabel.textContent = this.muted ? 'Muted' : 'Vol';
     this.volumeInput.classList.toggle('muted', this.muted);
