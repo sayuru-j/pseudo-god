@@ -151,12 +151,29 @@ export function cancelDialogueSpeech(): void {
   window.speechSynthesis.cancel();
 }
 
+/** Browser TTS — off until we want OS voices again (authored MP3s preferred). */
+const ENABLE_BROWSER_TTS = false;
+
 /**
  * Speak a short dialogue line (Web Speech TTS).
- * Disabled for now — the browser voice misreads lines; authored MP3s later.
+ * Prefer calling this directly inside a click/key handler when possible.
  */
-export function speakDialogue(_text: string): void {
-  /* TTS off */
+export function speakDialogue(text: string): void {
+  if (!ENABLE_BROWSER_TTS) return;
+  const line = text.trim();
+  if (!line || !canSpeak()) return;
+  if (gameAudio.muted) return;
+
+  const token = ++speakToken;
+  if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+    window.speechSynthesis.cancel();
+    window.setTimeout(() => {
+      if (token !== speakToken || gameAudio.muted) return;
+      speakNow(line);
+    }, 0);
+    return;
+  }
+  speakNow(line);
 }
 
 ensureVoicesHook();

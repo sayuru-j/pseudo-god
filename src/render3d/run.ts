@@ -51,7 +51,12 @@ import {
   speedFromKey,
 } from '../urlFlags';
 import { VideoCapture } from '../videoCapture';
-import { DEFAULT_SEED, TILE_LABELS, type TileType } from '../world';
+import {
+  DEFAULT_SEED,
+  TILE_LABELS,
+  type TileType,
+  type World,
+} from '../world';
 import { Renderer3D, type RenderStats } from './Renderer3D';
 import type { EnvQuality, EnvSyncExtras } from './env';
 import {
@@ -1354,6 +1359,11 @@ export async function runRenderer3D(
       if (ev.label === 'cancel' || ev.message) {
         // Aborted stare, or wonder finished (chronicle).
         view.setForcedManAnim(null);
+        return;
+      }
+      // Spring just appeared in the world.
+      if (ev.x !== undefined && ev.y !== undefined) {
+        gameAudio.playGodPingSfx();
       }
       return;
     }
@@ -2045,13 +2055,14 @@ export async function runRenderer3D(
     }
 
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
+    const displayHours = sim.gameHours + hourAcc;
     view.sync(
       sim.man,
       dt,
       tilesDirty,
       vel,
       {
-        gameHours: sim.gameHours + hourAcc,
+        gameHours: displayHours,
         raining,
         storming,
         snowing: false,
@@ -2059,6 +2070,12 @@ export async function runRenderer3D(
       },
       simRunning ? speed : 0,
     );
+    syncAmbienceFromWorld(sim.world, sim.man.x, sim.man.y, {
+      gameHours: displayHours,
+      raining,
+      storming,
+      windStrength: viewSettings.windStrength,
+    });
     if (storyPoisoned) view.showStoryPoisonToast();
     view.render();
 
@@ -2102,6 +2119,71 @@ function pushHud(ui: Ui, sim: SimCore): void {
   ui.setEmptyEnabled(
     canQueueGodEmpty(sim.man, sim.pendingGodEmpties),
   );
+}
+
+/** Manhattan distance to nearest matching tile within `maxR`, or null. */
+function nearestTileDist(
+  world: World,
+  fromX: number,
+  fromY: number,
+  match: (t: TileType) => boolean,
+  maxR = 14,
+): number | null {
+  const fx = Math.round(fromX);
+  const fy = Math.round(fromY);
+  let best = Infinity;
+  for (let dy = -maxR; dy <= maxR; dy++) {
+    for (let dx = -maxR; dx <= maxR; dx++) {
+      const d = Math.abs(dx) + Math.abs(dy);
+      if (d > maxR || d >= best) continue;
+      const x = fx + dx;
+      const y = fy + dy;
+      if (!world.inBounds(x, y)) continue;
+      if (match(world.get(x, y))) best = d;
+    }
+  }
+  return best === Infinity ? null : best;
+}
+
+function proximityAmount(dist: number | null, scale: number): number {
+  if (dist == null) return 0;
+  return Math.exp(-dist / scale);
+}
+
+function syncAmbienceFromWorld(
+  world: World,
+  manX: number,
+  manY: number,
+  base: {
+    gameHours: number;
+    raining: boolean;
+    storming: boolean;
+    windStrength: number;
+  },
+): void {
+  const fire = world.nearestFire({
+    x: Math.round(manX),
+    y: Math.round(manY),
+  });
+  const fireDist =
+    fire != null
+      ? Math.abs(Math.round(manX) - fire.x) + Math.abs(Math.round(manY) - fire.y)
+      : null;
+  const oceanTiles =
+    nearestTileDist(world, manX, manY, (t) => t === 'sea', 18) ?? 24;
+  gameAudio.syncAmbience({
+    ...base,
+    fireAmount: proximityAmount(fireDist, 3.2),
+    riverAmount: proximityAmount(
+      nearestTileDist(world, manX, manY, (t) => t === 'freshwater', 12),
+      4,
+    ),
+    forestAmount: proximityAmount(
+      nearestTileDist(world, manX, manY, (t) => t === 'tree', 10),
+      3.5,
+    ),
+    oceanTiles,
+  });
 }
 
 function noteEvent(

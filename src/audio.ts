@@ -1,9 +1,96 @@
 /**
- * Procedural WebAudio mix. One master gain feeds speakers and the
- * recorder's MediaStreamDestination.
+ * WebAudio mix: ambience beds/layers + SFX/VO.
+ * One master gain feeds speakers and the recorder's MediaStreamDestination.
  */
 
 const AUDIO_STORAGE_KEY = 'totpg.audio.v1';
+
+/** Looping beds / layers under `public/sounds/ambience/`. */
+type AmbLayerId =
+  | 'day'
+  | 'dawn'
+  | 'dusk'
+  | 'night'
+  | 'rain'
+  | 'wind'
+  | 'forest'
+  | 'river'
+  | 'fire';
+
+const AMB_FILES: Record<AmbLayerId, string> = {
+  day: 'day_ambience.mp3',
+  dawn: 'dawn_ambience.mp3',
+  dusk: 'dusk_ambience.mp3',
+  night: 'night_ambience.mp3',
+  rain: 'rain_ambience.mp3',
+  wind: 'wind_strong.mp3',
+  forest: 'forest_rustle.mp3',
+  river: 'river_water.mp3',
+  fire: 'campfire_loop.mp3',
+};
+
+/** Peak gain when a layer is fully up (under dialogue at 1.25). */
+const AMB_PEAK: Record<AmbLayerId, number> = {
+  day: 0.2,
+  dawn: 0.18,
+  dusk: 0.18,
+  night: 0.16,
+  rain: 0.28,
+  wind: 0.2,
+  forest: 0.12,
+  river: 0.16,
+  fire: 0.26,
+};
+
+/** Same stops as `dayCycles` lighting keyframes (progress 0 = noon). */
+const DAY_BED_KEYS: { stop: number; id: 'day' | 'dawn' | 'dusk' | 'night' }[] = [
+  { stop: 0.0, id: 'day' },
+  { stop: 0.15, id: 'day' },
+  { stop: 0.25, id: 'dusk' },
+  { stop: 0.35, id: 'night' },
+  { stop: 0.6, id: 'night' },
+  { stop: 0.8, id: 'dawn' },
+  { stop: 0.9, id: 'day' },
+  { stop: 1.0, id: 'day' },
+];
+
+function dayBedMix(
+  progress: number,
+): Record<'day' | 'dawn' | 'dusk' | 'night', number> {
+  const p = ((progress % 1) + 1) % 1;
+  const out = { day: 0, dawn: 0, dusk: 0, night: 0 };
+  let i = 0;
+  while (i < DAY_BED_KEYS.length - 1 && DAY_BED_KEYS[i + 1]!.stop <= p) i++;
+  const a = DAY_BED_KEYS[i]!;
+  const b = DAY_BED_KEYS[Math.min(i + 1, DAY_BED_KEYS.length - 1)]!;
+  const span = b.stop - a.stop || 1;
+  const t = Math.min(1, Math.max(0, (p - a.stop) / span));
+  const s = t * t * (3 - 2 * t);
+  out[a.id] += 1 - s;
+  out[b.id] += s;
+  return out;
+}
+
+export interface AmbienceSyncState {
+  /** Absolute game hours (may include sub-minute blend). */
+  gameHours: number;
+  raining: boolean;
+  storming: boolean;
+  /** View-panel wind 0–1. */
+  windStrength: number;
+  /** 0–1 from campfire / burning-tree distance. */
+  fireAmount: number;
+  /** 0–1 from freshwater proximity. */
+  riverAmount: number;
+  /** 0–1 from nearby trees. */
+  forestAmount: number;
+  /** Manhattan tiles to nearest sea (for shore wash). */
+  oceanTiles: number;
+}
+
+function ambUrl(file: string): string {
+  return `/sounds/ambience/${encodeURIComponent(file)}`;
+}
 
 /** Effort / reaction clips under `public/sounds/the_man/`. */
 export type ManVoiceKind =
@@ -103,10 +190,10 @@ export class GameAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
+  /** Soft procedural shore wash (no dedicated ocean MP3). */
   private oceanGain: GainNode | null = null;
-  private windGain: GainNode | null = null;
-  private birdGain: GainNode | null = null;
-  private fireGain: GainNode | null = null;
+  private readonly ambGains = new Map<AmbLayerId, GainNode>();
+  private ambLoadStarted = false;
   private unlocked = false;
   private loopsStarted = false;
   private readonly lastAt = new Map<string, number>();
@@ -394,22 +481,107 @@ export class GameAudio {
 
   setOceanDistance(tiles: number): void {
     if (!this.ready()) return;
-    const g = 0.015 + 0.2 * Math.exp(-tiles / 5.5);
+    const g = 0.012 + 0.14 * Math.exp(-tiles / 5.5);
     this.oceanGain!.gain.setTargetAtTime(g, this.ctx!.currentTime, 0.4);
   }
 
-  /** 0 at night, ~1 at midday. */
-  setBirdDay(amount: number): void {
+  /**
+   * Crossfade day/dawn/dusk/night beds and weather / proximity layers.
+   * Call once per frame after unlock (safe no-op before then).
+   */
+  syncAmbience(state: AmbienceSyncState): void {
     if (!this.ready()) return;
-    const g = Math.max(0, Math.min(1, amount)) * 0.22;
-    this.birdGain!.gain.setTargetAtTime(g, this.ctx!.currentTime, 0.6);
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const hours = ((state.gameHours % 24) + 24) % 24;
+    const progress = (((hours - 12) / 24) + 1) % 1;
+    const beds = dayBedMix(progress);
+
+    this.setAmbTarget('day', beds.day, now, 1.2);
+    this.setAmbTarget('dawn', beds.dawn, now, 1.2);
+    this.setAmbTarget('dusk', beds.dusk, now, 1.2);
+    this.setAmbTarget('night', beds.night, now, 1.2);
+
+    const rainAmt = state.storming ? 1 : state.raining ? 0.75 : 0;
+    this.setAmbTarget('rain', rainAmt, now, 0.7);
+
+    const windAmt = Math.min(
+      1,
+      Math.max(0, state.windStrength) * 0.55 + (state.storming ? 0.55 : 0),
+    );
+    this.setAmbTarget('wind', windAmt, now, 0.6);
+
+    this.setAmbTarget('forest', Math.max(0, Math.min(1, state.forestAmount)), now, 0.8);
+    this.setAmbTarget('river', Math.max(0, Math.min(1, state.riverAmount)), now, 0.5);
+    this.setAmbTarget('fire', Math.max(0, Math.min(1, state.fireAmount)), now, 0.25);
+
+    this.setOceanDistance(state.oceanTiles);
   }
 
-  /** Fire crackle loudness 0–1 from distance. */
-  setFireAmount(amount: number): void {
-    if (!this.ready()) return;
-    const g = Math.max(0, Math.min(1, amount)) * 0.28;
-    this.fireGain!.gain.setTargetAtTime(g, this.ctx!.currentTime, 0.15);
+  /** One-shot when a god ping spring appears in the world. */
+  playGodPingSfx(): void {
+    void this.playOneShotUrl(ambUrl('god_ping_sfx.mp3'), {
+      gateId: 'godPingSfx',
+      gapMs: 500,
+      gain: 0.75,
+    });
+  }
+
+  private setAmbTarget(
+    id: AmbLayerId,
+    amount01: number,
+    now: number,
+    tau: number,
+  ): void {
+    const node = this.ambGains.get(id);
+    if (!node) return;
+    const peak = AMB_PEAK[id];
+    node.gain.setTargetAtTime(
+      Math.max(0, Math.min(1, amount01)) * peak,
+      now,
+      tau,
+    );
+  }
+
+  /** Decode-and-play a short clip without stopping dialogue / man VO. */
+  private async playOneShotUrl(
+    url: string,
+    opts: { gateId: string; gapMs: number; gain: number },
+  ): Promise<void> {
+    if (!this.gated(opts.gateId, opts.gapMs)) return;
+    await this.unlock();
+    if (this.muted || !this.ctx || !this.master) return;
+    if (this.ctx.state !== 'running') {
+      await this.waitUntilRunning(6000);
+      await this.unlock();
+    }
+    const ctxReady = this.ctx;
+    const masterReady = this.master;
+    if (this.muted || !ctxReady || !masterReady || ctxReady.state !== 'running') {
+      return;
+    }
+    try {
+      let buffer = this.dialogueCache.get(url);
+      if (!buffer) {
+        const res = await fetch(url);
+        if (!res.ok) {
+          console.warn(`[audio] oneshot HTTP ${res.status}: ${url}`);
+          return;
+        }
+        const raw = await res.arrayBuffer();
+        buffer = await ctxReady.decodeAudioData(raw.slice(0));
+        this.dialogueCache.set(url, buffer);
+      }
+      const src = ctxReady.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctxReady.createGain();
+      gain.gain.value = opts.gain;
+      src.connect(gain);
+      gain.connect(masterReady);
+      src.start(0);
+    } catch (err) {
+      console.warn('[audio] oneshot failed', url, err);
+    }
   }
 
   playFootstep(sand: boolean): void {
@@ -574,6 +746,7 @@ export class GameAudio {
     if (!ctx || !master) return;
     this.loopsStarted = true;
 
+    // Soft procedural shore (no ocean MP3 in the pack).
     const seaNoise = ctx.createBufferSource();
     seaNoise.buffer = noiseBuffer(ctx, 2);
     seaNoise.loop = true;
@@ -582,7 +755,7 @@ export class GameAudio {
     seaFilter.frequency.value = 240;
     seaFilter.Q.value = 0.6;
     this.oceanGain = ctx.createGain();
-    this.oceanGain.gain.value = 0.04;
+    this.oceanGain.gain.value = 0.03;
     const swell = ctx.createGain();
     swell.gain.value = 0.75;
     const lfo = ctx.createOscillator();
@@ -598,55 +771,49 @@ export class GameAudio {
     seaNoise.start();
     lfo.start();
 
-    const wind = ctx.createBufferSource();
-    wind.buffer = noiseBuffer(ctx, 3);
-    wind.loop = true;
-    const windHp = ctx.createBiquadFilter();
-    windHp.type = 'highpass';
-    windHp.frequency.value = 700;
-    const windLp = ctx.createBiquadFilter();
-    windLp.type = 'lowpass';
-    windLp.frequency.value = 1800;
-    this.windGain = ctx.createGain();
-    this.windGain.gain.value = 0.035;
-    wind.connect(windHp);
-    windHp.connect(windLp);
-    windLp.connect(this.windGain);
-    this.windGain.connect(master);
-    wind.start();
+    for (const id of Object.keys(AMB_FILES) as AmbLayerId[]) {
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      g.connect(master);
+      this.ambGains.set(id, g);
+    }
+    void this.loadAmbLayers();
+  }
 
-    const birds = ctx.createBufferSource();
-    birds.buffer = birdBuffer(ctx);
-    birds.loop = true;
-    this.birdGain = ctx.createGain();
-    this.birdGain.gain.value = 0;
-    birds.connect(this.birdGain);
-    this.birdGain.connect(master);
-    birds.start();
+  private async loadAmbLayers(): Promise<void> {
+    if (this.ambLoadStarted) return;
+    this.ambLoadStarted = true;
+    this.ensure();
+    const ctx = this.ctx;
+    if (!ctx) return;
 
-    const fire = ctx.createBufferSource();
-    fire.buffer = noiseBuffer(ctx, 1);
-    fire.loop = true;
-    const fireF = ctx.createBiquadFilter();
-    fireF.type = 'bandpass';
-    fireF.frequency.value = 1100;
-    fireF.Q.value = 0.8;
-    this.fireGain = ctx.createGain();
-    this.fireGain.gain.value = 0;
-    const crack = ctx.createGain();
-    crack.gain.value = 0.6;
-    const crackLfo = ctx.createOscillator();
-    crackLfo.frequency.value = 14;
-    const crackDepth = ctx.createGain();
-    crackDepth.gain.value = 0.35;
-    crackLfo.connect(crackDepth);
-    crackDepth.connect(crack.gain);
-    fire.connect(fireF);
-    fireF.connect(crack);
-    crack.connect(this.fireGain);
-    this.fireGain.connect(master);
-    fire.start();
-    crackLfo.start();
+    await Promise.all(
+      (Object.keys(AMB_FILES) as AmbLayerId[]).map(async (id) => {
+        const url = ambUrl(AMB_FILES[id]);
+        const gain = this.ambGains.get(id);
+        if (!gain) return;
+        try {
+          let buffer = this.dialogueCache.get(url);
+          if (!buffer) {
+            const res = await fetch(url);
+            if (!res.ok) {
+              console.warn(`[audio] ambience HTTP ${res.status}: ${url}`);
+              return;
+            }
+            const raw = await res.arrayBuffer();
+            buffer = await ctx.decodeAudioData(raw.slice(0));
+            this.dialogueCache.set(url, buffer);
+          }
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.loop = true;
+          src.connect(gain);
+          src.start(0);
+        } catch (err) {
+          console.warn('[audio] ambience load failed', id, err);
+        }
+      }),
+    );
   }
 }
 
@@ -659,30 +826,6 @@ function noiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
     const white = Math.random() * 2 - 1;
     s = s * 0.96 + white * 0.04;
     d[i] = s * 3.2;
-  }
-  return buf;
-}
-
-function birdBuffer(ctx: AudioContext): AudioBuffer {
-  const seconds = 5;
-  const len = Math.floor(ctx.sampleRate * seconds);
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const d = buf.getChannelData(0);
-  const chirps: [number, number, number][] = [
-    [0.35, 1700, 2300],
-    [1.6, 1400, 1900],
-    [2.9, 2100, 2700],
-    [4.1, 1550, 2000],
-  ];
-  for (const [at, f0, f1] of chirps) {
-    const start = Math.floor(at * ctx.sampleRate);
-    const n = Math.floor(0.12 * ctx.sampleRate);
-    for (let i = 0; i < n; i++) {
-      const u = i / n;
-      const freq = f0 + (f1 - f0) * u;
-      const env = Math.sin(Math.PI * u) * (1 - u);
-      d[start + i] += Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * env * 0.45;
-    }
   }
   return buf;
 }

@@ -597,6 +597,8 @@ export class Renderer3D {
   private forcedAnimKey: ManAnimKey | null = null;
   /** When true, skip `the_man` SFX for the current forced clip (intro sleep). */
   private suppressManVoice = false;
+  /** Drop the first idle `mmm` (wake/stand settles without a vocal). */
+  private skipNextIdleVoice = true;
   private limbs: LowPolyLimbs | null = null;
   private walkPhase = 0;
   private walkBlend = 0;
@@ -4472,6 +4474,7 @@ export class Renderer3D {
     idle.setEffectiveWeight(1);
     idle.play();
     this.animKey = 'idle';
+    this.skipNextIdleVoice = true;
     this.clipMode = 'multi';
     const clipNames = [...this.manActions.entries()].map(
       ([key, action]) => `${key}=${action.getClip().name}`,
@@ -4783,8 +4786,14 @@ export class Renderer3D {
     if (this.suppressManVoice) return;
     const kind = manVoiceForAnim(key);
     if (!kind) return;
-    // Idle mmm only sometimes so stands aren't chatty.
-    if (kind === 'idle' && Math.random() > 0.35) return;
+    if (kind === 'idle') {
+      if (this.skipNextIdleVoice) {
+        this.skipNextIdleVoice = false;
+        return;
+      }
+      // Idle mmm only sometimes so stands aren't chatty.
+      if (Math.random() > 0.35) return;
+    }
     gameAudio.playManVoice(kind);
   }
 

@@ -5,7 +5,7 @@
     "text": "Wait... where am I?",
     "audio": "dialogues/wait... where am I.mp3",
     "anim": "wakeLook",
-    "animFor": 3.5,
+    "animFor": 3,
     "loop": false,
     "pauseAfter": 2.4,
     "wait_until_dialogue_says": 1
@@ -27,7 +27,7 @@
     "text": "It's so cold... and so dark.",
     "audio": "dialogues/It's so cold... and so dark..mp3",
     "anim": "feelCold",
-    "animFor": 3.5,
+    "animFor": 3,
     "loop": true,
     "pauseAfter": 2.8
   },
