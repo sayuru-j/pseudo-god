@@ -1314,10 +1314,11 @@ export async function runRenderer3D(
   };
 
   // Empty Play move-to: mouse right-click / left-click, or touch tap.
-  // Double-click / double-tap = run. Dragging cancels the tap (WASD still overrides).
+  // Double-click / double-tap = run. Drag / pinch cancels the tap.
   let emptyPlayMoveClickAt = 0;
   let emptyPlayMoveClickX = 0;
   let emptyPlayMoveClickY = 0;
+  let emptyPlayTouchPointers = 0;
   let emptyPlayTap:
     | {
         pointerId: number;
@@ -1333,6 +1334,12 @@ export async function runRenderer3D(
   });
   canvasHost.addEventListener('pointerdown', (e) => {
     if (!emptyPlayActive || pauseMenu.isOpen()) return;
+    if (e.pointerType !== 'mouse') emptyPlayTouchPointers += 1;
+    // Two-finger pinch: never issue a move-to from this gesture.
+    if (emptyPlayTouchPointers > 1) {
+      emptyPlayTap = null;
+      return;
+    }
     // Primary (touch / left) or secondary (right-click). Ignore middle.
     if (e.button !== 0 && e.button !== 2) return;
     emptyPlayTap = {
@@ -1344,10 +1351,15 @@ export async function runRenderer3D(
     };
   });
   const endEmptyPlayTap = (e: PointerEvent): void => {
+    if (e.pointerType !== 'mouse') {
+      emptyPlayTouchPointers = Math.max(0, emptyPlayTouchPointers - 1);
+    }
     const tap = emptyPlayTap;
     if (!tap || tap.pointerId !== e.pointerId) return;
     emptyPlayTap = null;
     if (!emptyPlayActive || pauseMenu.isOpen()) return;
+    // Pinch just ended / still multi-touch — skip move-to.
+    if (emptyPlayTouchPointers > 0) return;
     if (e.button !== tap.button) return;
     const dx = e.clientX - tap.x;
     const dy = e.clientY - tap.y;
@@ -1369,7 +1381,10 @@ export async function runRenderer3D(
     view.setEmptyPlayMoveTarget(tile.x, tile.y, doubleTap);
   };
   canvasHost.addEventListener('pointerup', endEmptyPlayTap);
-  canvasHost.addEventListener('pointercancel', () => {
+  canvasHost.addEventListener('pointercancel', (e) => {
+    if (e.pointerType !== 'mouse') {
+      emptyPlayTouchPointers = Math.max(0, emptyPlayTouchPointers - 1);
+    }
     emptyPlayTap = null;
   });
 

@@ -12,6 +12,8 @@ const RADIUS_MIN = 6
 const RADIUS_MID_DEFAULT = 21
 const DEFAULT_BASE_RATIO = 0.6
 const ZOOM_SENSITIVITY = 0.05
+/** Pinch scale→zoom: fingers apart zooms in (matches wheel toward user). */
+const PINCH_ZOOM_SENSITIVITY = 0.9
 const FOLLOW_LERP = 8
 const ZOOM_SMOOTH = 6
 /** Pan inertia damping (higher = stops sooner). */
@@ -325,15 +327,60 @@ export class Camera3D {
       if (speed < 2) this.panVelocity.set(0, 0)
       if (host.hasPointerCapture(ev.pointerId)) host.releasePointerCapture(ev.pointerId)
     }
+
+    // Pinch-to-zoom (tablet / phone) — same baseRatio as mouse wheel.
+    const pinchPointers = new Map<number, { x: number; y: number }>()
+    let pinchDist0 = 0
+    let pinchRatio0 = this.baseRatio
+    let pinching = false
+    const pinchDown = (ev: PointerEvent): void => {
+      if (ev.pointerType === 'mouse') return
+      pinchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+      if (pinchPointers.size === 2) {
+        pinching = true
+        this.dragging = false
+        const pts = [...pinchPointers.values()]
+        pinchDist0 = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y)
+        pinchRatio0 = this.baseRatio
+      }
+    }
+    const pinchMove = (ev: PointerEvent): void => {
+      if (!pinchPointers.has(ev.pointerId)) return
+      pinchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+      if (!pinching || pinchPointers.size < 2 || this.overview) return
+      const pts = [...pinchPointers.values()]
+      const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y)
+      if (pinchDist0 < 10) return
+      const scale = dist / pinchDist0
+      this.baseRatio = this.clampRatio(
+        pinchRatio0 + (scale - 1) * PINCH_ZOOM_SENSITIVITY,
+      )
+    }
+    const pinchUp = (ev: PointerEvent): void => {
+      pinchPointers.delete(ev.pointerId)
+      if (pinchPointers.size < 2) {
+        pinching = false
+        pinchDist0 = 0
+      }
+    }
+
     host.addEventListener('pointerdown', down)
     host.addEventListener('pointermove', move)
     host.addEventListener('pointerup', up)
     host.addEventListener('pointercancel', up)
+    host.addEventListener('pointerdown', pinchDown)
+    host.addEventListener('pointermove', pinchMove)
+    host.addEventListener('pointerup', pinchUp)
+    host.addEventListener('pointercancel', pinchUp)
     return () => {
       host.removeEventListener('pointerdown', down)
       host.removeEventListener('pointermove', move)
       host.removeEventListener('pointerup', up)
       host.removeEventListener('pointercancel', up)
+      host.removeEventListener('pointerdown', pinchDown)
+      host.removeEventListener('pointermove', pinchMove)
+      host.removeEventListener('pointerup', pinchUp)
+      host.removeEventListener('pointercancel', pinchUp)
     }
   }
 
