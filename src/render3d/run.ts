@@ -1654,7 +1654,11 @@ function noteEvent(
   ev: SimStepEvent,
   video?: VideoCapture,
 ): void {
-  const clock = ev.atHour === undefined ? clockLabel(sim) : formatGameClock(ev.atHour);
+  // Story events carry an exact minute. Format its midpoint so floating-point
+  // rounding at the boundary cannot put the Chronicle a minute behind.
+  const clock = ev.atHour === undefined
+    ? clockLabel(sim)
+    : formatGameClock(ev.atHour + GAME_MINUTE_HOURS / 2);
   if (ev.kind === 'lightning') {
     ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
     video?.noteEvent('lightning', clock, true);
