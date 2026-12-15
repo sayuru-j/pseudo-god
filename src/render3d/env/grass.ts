@@ -9,8 +9,6 @@ import {
   float,
   interleavedGradientNoise,
   mix,
-  mod,
-  modelWorldMatrix,
   rotateUV,
   smoothstep,
   step,
@@ -20,7 +18,6 @@ import {
   varying,
   vec2,
   vec3,
-  vec4,
   vertexIndex,
 } from 'three/tsl'
 import { createRng } from '../../worldgen'
@@ -29,33 +26,17 @@ import type { EnvContext, EnvQuality } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 
-/**
- * Grass carpet baked once in world metres. Zoom only moves the camera.
- * Each frame the field slides (`center`); blade spacing and size stay put.
- */
-/**
- * Fixed world grid. ~0.16 m between high-quality blades over a
- * carpet big enough for normal zoom. Not tied to the camera footprint.
- */
-const SUBDIVISIONS: Record<EnvQuality, number> = { low: 220, high: 576 }
-const BLADES_PER_CELL: Record<EnvQuality, number> = { low: 1, high: 1 }
-const CARPET_SIZE = 90
+/** Keep the former blade density on small maps and share the budget on larger maps. */
+const BLADES_PER_TILE: Record<EnvQuality, number> = { low: 6, high: 40 }
+const BLADE_BUDGET: Record<EnvQuality, number> = { low: 220 ** 2, high: 576 ** 2 }
 /** Bruno blade size at `surfaceIdeal` (no zoom overflow). */
 const BLADE_WIDTH = 0.1
 const BLADE_HEIGHT = 0.6
 const BLADE_SEED_SALT = 0x6a55e5
 
 export class Grass {
-  subdivisions: number
-  bladesPerCell: number
-  size: number
-  count: number
-  fragmentSize: number
-
-  readonly center = uniform(new THREE.Vector2())
-  readonly sizeUniform = uniform(1)
-  readonly bladeWidth = uniform(0.1)
-  readonly bladeHeight = uniform(0.6)
+  readonly bladeWidth = uniform(BLADE_WIDTH)
+  readonly bladeHeight = uniform(BLADE_HEIGHT)
   /** Bruno Grass.js. */
   readonly bladeHeightRandomness = uniform(0.6)
 
@@ -73,21 +54,13 @@ export class Grass {
   private readonly ctx: EnvContext
   private quality: EnvQuality
   private seed: number
+  private mapSize = 1
   private readonly onTick = (): void => this.update()
 
   constructor(ctx: EnvContext, seed = 1) {
     this.ctx = ctx
     this.quality = ctx.quality
     this.seed = seed
-
-    this.subdivisions = SUBDIVISIONS[this.quality]
-    this.bladesPerCell = BLADES_PER_CELL[this.quality]
-    this.size = CARPET_SIZE
-    this.count = this.subdivisions * this.subdivisions * this.bladesPerCell
-    this.fragmentSize = this.size / this.subdivisions
-    this.sizeUniform.value = CARPET_SIZE
-    this.bladeWidth.value = BLADE_WIDTH
-    this.bladeHeight.value = BLADE_HEIGHT
 
     this.setGeometry()
     this.setMaterial()
@@ -98,50 +71,53 @@ export class Grass {
   }
 
   private setGeometry(): void {
-    const rng = createRng((this.seed ^ BLADE_SEED_SALT) >>> 0)
-    const position = new Float32Array(this.count * 3 * 2)
-    const heightRandomness = new Float32Array(this.count * 3)
-    const yaw = new Float32Array(this.count * 3)
+    const size = this.mapSize
+    const tileCount = size * size
+    const bladesPerTile = Math.min(
+      BLADES_PER_TILE[this.quality],
+      Math.floor(BLADE_BUDGET[this.quality] / tileCount),
+    )
+    const bladeCount = tileCount * bladesPerTile
+    const position = new Float32Array(bladeCount * 3 * 2)
+    const heightRandomness = new Float32Array(bladeCount * 3)
+    const rows = Math.round(Math.sqrt(bladesPerTile))
 
     let blade = 0
-    for (let iX = 0; iX < this.subdivisions; iX++) {
-      const fragmentX = (iX / this.subdivisions - 0.5) * this.size + this.fragmentSize * 0.5
-
-      for (let iZ = 0; iZ < this.subdivisions; iZ++) {
-        const fragmentZ = (iZ / this.subdivisions - 0.5) * this.size + this.fragmentSize * 0.5
-
-        for (let b = 0; b < this.bladesPerCell; b++) {
-          const i3 = blade * 3
-          const i6 = blade * 6
-          const positionX = fragmentX + (rng() - 0.5) * this.fragmentSize
-          const positionZ = fragmentZ + (rng() - 0.5) * this.fragmentSize
-          // Fixed yaw (not camera-billboard) so isometric view stays thin blades.
-          const angle = rng() * Math.PI * 2 + (b % 2 === 1 ? Math.PI * 0.5 : 0)
-
-          position[i6] = positionX
-          position[i6 + 1] = positionZ
-          position[i6 + 2] = positionX
-          position[i6 + 3] = positionZ
-          position[i6 + 4] = positionX
-          position[i6 + 5] = positionZ
-
-          heightRandomness[i3] = rng()
-          heightRandomness[i3 + 1] = rng()
-          heightRandomness[i3 + 2] = rng()
-
-          yaw[i3] = angle
-          yaw[i3 + 1] = angle
-          yaw[i3 + 2] = angle
-          blade += 1
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const seed = this.seed ^ BLADE_SEED_SALT ^
+          Math.imul(x + 1, 0x85ebca6b) ^ Math.imul(z + 1, 0xc2b2ae35)
+        const rng = createRng(seed >>> 0)
+        for (let row = 0; row < rows; row++) {
+          const first = Math.floor(row * bladesPerTile / rows)
+          const columns = Math.floor((row + 1) * bladesPerTile / rows) - first
+          for (let col = 0; col < columns; col++) {
+            // Keep jitter inside its cell after conversion to Float32.
+            const dx = (col + 0.05 + rng() * 0.9) / columns
+            const dz = (row + 0.05 + rng() * 0.9) / rows
+            // Keep one blade where even a narrow dry tile crest can support it.
+            const centre = row === Math.floor(rows / 2) && col === Math.floor(columns / 2)
+            const px = x + (centre ? 0.5 : dx)
+            const pz = z + (centre ? 0.5 : dz)
+            for (let vertex = 0; vertex < 3; vertex++) {
+              const i = blade * 3 + vertex
+              position[i * 2] = px
+              position[i * 2 + 1] = pz
+              heightRandomness[i] = rng()
+            }
+            blade++
+          }
         }
       }
     }
 
     this.geometry = new THREE.BufferGeometry()
-    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1)
+    this.geometry.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(size * 0.5, 0, size * 0.5),
+      Math.hypot(size * 0.5, size * 0.5, 4),
+    )
     this.geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 2))
     this.geometry.setAttribute('heightRandomness', new THREE.Float32BufferAttribute(heightRandomness, 1))
-    this.geometry.setAttribute('bladeYaw', new THREE.Float32BufferAttribute(yaw, 1))
   }
 
   private setMaterial(): void {
@@ -164,19 +140,14 @@ export class Grass {
     const shapeAt = (index: THREE.Node<'int'>): THREE.Node<'float'> =>
       bladeShape.element(index) as unknown as THREE.Node<'float'>
 
-    const terrainData = terrain.terrainNode(bladePosition)
-    const terrainDataGrass = terrainData.g
-    const biome = texture(terrain.biomeTexture, bladePosition.div(terrain.worldSizeUniform))
+    const terrainDataGrass = terrain.terrainNode(bladePosition).g.max(0.62)
+    // Read the tile's own biome weight. The legacy density channel also clears
+    // around props, the spawn and low ground, so use it only to shape blades.
+    const tileUv = bladePosition.floor().add(0.5).div(terrain.worldSizeUniform)
+    const grassTile = step(0.1, texture(terrain.biomeTexture, tileUv).r)
     const trample = ctx.tracks
       ? ctx.tracks.trampleNode(bladePosition).clamp(0, 1)
       : float(0)
-
-    // Bruno hides on low grass density. Extra: stay off sand / water / rock.
-    const hidden = step(terrainDataGrass.sub(0.4), 0.1)
-      .max(step(terrain.elevationNode(bladePosition), SEA_LEVEL + 0.06))
-      .max(step(0.45, biome.y))
-      .max(step(0.55, biome.z))
-      .max(step(0.72, biome.w))
 
     // Tips are lighter; the roots keep the core/drop shadow.
     const tipnessShadowMix = tipness.oneMinus().mul(terrainDataGrass)
@@ -195,21 +166,10 @@ export class Grass {
     })
 
     this.material.positionNode = Fn(() => {
-      const position = attribute('position', 'vec2')
-
-      const loopPosition = position.sub(this.center).toVar()
-      const halfSize = this.sizeUniform.mul(0.5)
-      loopPosition.x.assign(mod(loopPosition.x.add(halfSize), this.sizeUniform).sub(halfSize))
-      loopPosition.y.assign(mod(loopPosition.y.add(halfSize), this.sizeUniform).sub(halfSize))
-
-      const position3 = vec3(loopPosition.x, 0, loopPosition.y)
-        .add(vec3(this.center.x, 0, this.center.y))
-        .toVar()
-      const worldPosition = modelWorldMatrix.mul(vec4(position3, 1)).xyz
-      bladePosition.assign(worldPosition.xz)
-
+      bladePosition.assign(attribute('position', 'vec2'))
       const elevation = terrain.elevationNode(bladePosition)
-      position3.y.assign(elevation.add(0.004))
+      const position3 = vec3(bladePosition.x, elevation.add(0.004), bladePosition.y)
+      const visible = grassTile.mul(step(SEA_LEVEL + 0.003, elevation))
 
       const heightRand = attribute('heightRandomness', 'float')
       // Bruno: perlin * (randomness) * grass density. r+0.5 keeps the 0.5–1.5 band.
@@ -220,33 +180,35 @@ export class Grass {
         .mul(heightVariation)
         .mul(terrainDataGrass)
         .mul(mix(float(1), float(0.12), tramp))
+        .mul(visible)
 
       const shapeIndex = vertexLoopIndex.mod(3).mul(2).toInt()
       const localX = shapeAt(shapeIndex)
         .mul(this.bladeWidth)
         .mul(terrainDataGrass)
         .mul(mix(1.05, 0.35, tipness))
+        .mul(visible)
       const localY = shapeAt(shapeIndex.add(1)).mul(height)
 
       // Bruno: one sheet facing the camera, so blades stay thin instead of fat wedges.
       const vertexPosition = position3.add(vec3(localX, localY, float(0))).toVar()
       const angleToCamera = atan(
-        worldPosition.z.sub(cameraPosition.z),
-        worldPosition.x.sub(cameraPosition.x),
+        bladePosition.y.sub(cameraPosition.z),
+        bladePosition.x.sub(cameraPosition.x),
       ).add(float(-Math.PI * 0.5))
-      vertexPosition.xz.assign(rotateUV(vertexPosition.xz, angleToCamera, worldPosition.xz))
+      vertexPosition.xz.assign(rotateUV(vertexPosition.xz, angleToCamera, bladePosition))
 
       // Wind sway (stronger at tip); eased on trampled path.
       const phase = heightRand.mul(6.283)
       const wind = ctx.wind
-        .offsetNode(worldPosition.xz.add(vec2(phase, phase.mul(0.7))))
+        .offsetNode(bladePosition.add(vec2(phase, phase.mul(0.7))))
         .mul(tipness)
         .mul(height)
         .mul(mix(float(2), float(0.35), tramp))
       vertexPosition.addAssign(vec3(wind.x, 0, wind.y))
 
       // Man push / flatten, plus lasting path flatten from the trample map.
-      const rootToMan = worldPosition.xz.sub(this.manPosition.xz)
+      const rootToMan = bladePosition.sub(this.manPosition.xz)
       const manDistance = rootToMan.length()
       const manFalloff = float(1).sub(smoothstep(0.06, this.bendRadius, manDistance))
       const sameLevel = step(abs(this.manPosition.y.sub(elevation)), 1.2)
@@ -261,8 +223,6 @@ export class Grass {
       vertexPosition.y.subAssign(tipHeight.mul(influence).mul(this.flatten))
       vertexPosition.y.subAssign(tipHeight.mul(tramp).mul(0.85))
 
-      vertexPosition.y.addAssign(hidden.mul(100))
-
       return vertexPosition
     })()
   }
@@ -276,15 +236,6 @@ export class Grass {
   }
 
   private rebuildGeometry(): void {
-    this.subdivisions = SUBDIVISIONS[this.quality]
-    this.bladesPerCell = BLADES_PER_CELL[this.quality]
-    this.size = CARPET_SIZE
-    this.count = this.subdivisions * this.subdivisions * this.bladesPerCell
-    this.fragmentSize = this.size / this.subdivisions
-    this.sizeUniform.value = CARPET_SIZE
-    this.bladeWidth.value = BLADE_WIDTH
-    this.bladeHeight.value = BLADE_HEIGHT
-
     this.geometry.dispose()
     this.setGeometry()
     this.mesh.geometry = this.geometry
@@ -296,17 +247,14 @@ export class Grass {
     this.rebuildGeometry()
   }
 
-  setSeed(seed: number): void {
-    if (seed === this.seed) return
+  setWorld(size: number, seed: number): void {
+    if (size === this.mapSize && seed === this.seed) return
+    this.mapSize = size
     this.seed = seed
     this.rebuildGeometry()
   }
 
   update(): void {
-    const area = this.ctx.optimalArea
-    if (area) this.center.value.set(area.position.x, area.position.z)
-    else this.center.value.copy(this.ctx.focusXZ)
-    this.sizeUniform.value = this.size
     this.manPosition.value.copy(this.ctx.manWorld)
     this.manVelocity.value.copy(this.ctx.manVelocity)
   }

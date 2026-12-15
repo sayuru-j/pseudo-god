@@ -306,7 +306,7 @@ export class Environment {
     this.terrainMesh?.rebuild()
     this.water?.setWorld(world.size)
     this.tracks?.setWorld(world.size)
-    this.grass?.setSeed(seed)
+    this.grass?.setWorld(world.size, seed)
     this.leaves?.setSeed(seed)
     this.windLines?.setSeed(seed)
     this.rainLines?.setSeed(seed)
