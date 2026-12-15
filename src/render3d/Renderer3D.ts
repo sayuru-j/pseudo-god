@@ -288,6 +288,7 @@ export class Renderer3D {
   private pingDebugKey = '';
 
   private readonly _dofFocus = new THREE.Vector3();
+  private readonly _thoughtProj = new THREE.Vector3();
   private readonly prevFeet = new THREE.Vector3();
   private readonly manVel = new THREE.Vector3();
   private readonly rawVel = new THREE.Vector3();
@@ -764,6 +765,23 @@ export class Renderer3D {
       triangles: this.tris,
       zoom: this.cam.smoothedRatio,
     };
+  }
+
+  /**
+   * Project a point just above the man's head to CSS viewport pixels.
+   * Size-stable for DOM overlays (does not scale with camera zoom).
+   */
+  getManThoughtScreen(): { x: number; y: number } | null {
+    if (!this.displayReady) return null;
+    const feet = this.manCtrl.feetWorld;
+    this._thoughtProj.set(feet.x, feet.y + 1.85, feet.z);
+    this._thoughtProj.project(this.cam.camera);
+    // Behind the near plane / camera.
+    if (this._thoughtProj.z > 1) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const x = rect.left + (this._thoughtProj.x * 0.5 + 0.5) * rect.width;
+    const y = rect.top + (-this._thoughtProj.y * 0.5 + 0.5) * rect.height;
+    return { x, y };
   }
 
   /**

@@ -34,6 +34,8 @@ export interface UiCallbacks {
   onStrikeToggle?: () => void;
   /** Toggle god freshwater-spring ping targeting mode. */
   onPingToggle?: () => void;
+  /** Empty the man's inventory (god). */
+  onEmptyInventory?: () => void;
   onSave?: () => void;
   onLoadFile?: (file: File) => void;
   /** Toggle clean Recording Mode (R). */
@@ -81,7 +83,9 @@ export class Ui {
   private seedInput: HTMLInputElement | null = null;
   private strikeBtn: HTMLButtonElement | null = null;
   private pingBtn: HTMLButtonElement | null = null;
+  private emptyBtn: HTMLButtonElement | null = null;
   readonly tooltipEl: HTMLElement;
+  private readonly thoughtEl: HTMLElement;
   private toggleBtn: HTMLButtonElement;
   private paused = false;
   private following = true;
@@ -116,6 +120,11 @@ export class Ui {
     this.tooltipEl.id = 'hover-label';
     this.tooltipEl.hidden = true;
     parent.appendChild(this.tooltipEl);
+
+    this.thoughtEl = document.createElement('div');
+    this.thoughtEl.id = 'thought-bubble';
+    this.thoughtEl.hidden = true;
+    parent.appendChild(this.thoughtEl);
 
     this.root = document.createElement('div');
     this.root.id = 'hud';
@@ -193,6 +202,7 @@ export class Ui {
                 <button type="button" data-reset-seed title="Load default seed ${DEFAULT_SEED}">Reset to ${DEFAULT_SEED}</button>
                 <button type="button" data-god-strike title="Click a tree to strike it with lightning">⚡ Strike</button>
                 <button type="button" data-god-ping title="Click walkable ground to raise a freshwater spring">💧 Ping</button>
+                <button type="button" data-god-empty title="Empty his inventory (X)">∅ Empty</button>
                 <label class="god-speed">
                   <span>Speed</span>
                   <input type="number" data-god-speed min="0" step="any" value="1" title="Custom sim speed (god mode)" />
@@ -279,6 +289,7 @@ export class Ui {
     this.seedInput = this.root.querySelector('[data-god-seed]');
     this.strikeBtn = this.root.querySelector('[data-god-strike]');
     this.pingBtn = this.root.querySelector('[data-god-ping]');
+    this.emptyBtn = this.root.querySelector('[data-god-empty]');
 
     this.renderInventorySlots([]);
     this.setSeed(seed);
@@ -333,6 +344,12 @@ export class Ui {
     if (this.pingBtn && callbacks.onPingToggle) {
       this.pingBtn.addEventListener('click', () => {
         callbacks.onPingToggle!();
+      });
+    }
+
+    if (this.emptyBtn && callbacks.onEmptyInventory) {
+      this.emptyBtn.addEventListener('click', () => {
+        callbacks.onEmptyInventory!();
       });
     }
 
@@ -716,11 +733,40 @@ export class Ui {
     return this.pingMode;
   }
 
+  /** Enable/disable the Empty button when the pack is bare. */
+  setEmptyEnabled(on: boolean): void {
+    if (!this.emptyBtn) return;
+    this.emptyBtn.disabled = !on;
+  }
+
+  /**
+   * Thought bubble sticky above the man. `screenX`/`screenY` are CSS viewport
+   * pixels (from `Renderer3D.getManThoughtScreen`); font size stays fixed.
+   */
+  setThought(
+    text: string | null,
+    screenX?: number,
+    screenY?: number,
+  ): void {
+    if (!text) {
+      this.thoughtEl.hidden = true;
+      this.thoughtEl.textContent = '';
+      return;
+    }
+    this.thoughtEl.hidden = false;
+    this.thoughtEl.textContent = text;
+    if (screenX !== undefined && screenY !== undefined) {
+      this.thoughtEl.style.left = `${screenX}px`;
+      this.thoughtEl.style.top = `${screenY}px`;
+    }
+  }
+
   /** Hide full HUD chrome for recording mode (minimap/hover handled outside). */
   setRecordingMode(on: boolean): void {
     this.recModeOn = on;
     this.root.classList.toggle('rec-hidden', on);
     this.tooltipEl.classList.toggle('rec-hidden', on);
+    this.thoughtEl.classList.toggle('rec-hidden', on);
     this.vidToolbar.hidden = !on;
     if (on) this.setHoverLabel(null);
     this.syncVideoButtons();

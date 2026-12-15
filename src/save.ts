@@ -1,5 +1,11 @@
 import type { BrainSave } from './brain';
 import {
+  captureGodEmptySave,
+  emptyGodEmptySave,
+  restoreGodEmptySave,
+  type GodEmptySave,
+} from './godEmpty';
+import {
   captureGodPingSave,
   emptyGodPingSave,
   restoreGodPingSave,
@@ -40,6 +46,7 @@ export interface GameState {
   brain: BrainSave;
   weather: WeatherSave;
   godPing: GodPingSave;
+  godEmpty: GodEmptySave;
   log: LogEntry[];
 }
 
@@ -78,6 +85,7 @@ export function migrate(raw: unknown): GameState {
     brain: migrateBrain(brain, num(s.seed, 'seed')),
     weather: migrateWeather(weather, num(s.seed, 'seed')),
     godPing: migrateGodPing(s.godPing),
+    godEmpty: migrateGodEmpty(s.godEmpty),
     log: Array.isArray(s.log) ? (s.log as LogEntry[]) : [],
   };
 
@@ -102,6 +110,7 @@ export function captureGameState(
     brain: sim.brain.captureSave(),
     weather: sim.weather.captureSave(),
     godPing: captureGodPingSave(sim.pendingGodPings),
+    godEmpty: captureGodEmptySave(sim.pendingGodEmpties),
     log: log.slice(0, 200),
   };
 }
@@ -118,6 +127,7 @@ export function applyGameState(state: GameState): SimCore {
   sim.diedLogged = migrated.diedLogged;
   sim.seenTypes = new Set(migrated.seenTypes);
   sim.pendingGodPings = restoreGodPingSave(migrated.godPing);
+  sim.pendingGodEmpties = restoreGodEmptySave(migrated.godEmpty);
   return sim;
 }
 
@@ -138,6 +148,7 @@ export function hashGameState(state: GameState): string {
     },
     weather: state.weather,
     godPing: state.godPing,
+    godEmpty: state.godEmpty,
   };
   return fnv1aHex(stableStringify(simOnly));
 }
@@ -336,6 +347,7 @@ function migrateBrain(b: Record<string, unknown>, seed: number): BrainSave {
     wonderedSprings: Array.isArray(b.wonderedSprings)
       ? (b.wonderedSprings as string[])
       : [],
+    confuseLeft: num(b.confuseLeft ?? 0, 'brain.confuseLeft'),
     pendingLogs: Array.isArray(b.pendingLogs) ? (b.pendingLogs as string[]) : [],
     pendingFloats: Array.isArray(b.pendingFloats)
       ? (b.pendingFloats as BrainSave['pendingFloats'])
@@ -362,6 +374,20 @@ function migrateGodPing(raw: unknown): GodPingSave {
         x: num(row.x, 'godPing.x'),
         y: num(row.y, 'godPing.y'),
         queuedAtHour: num(row.queuedAtHour, 'godPing.queuedAtHour'),
+      };
+    }),
+  };
+}
+
+function migrateGodEmpty(raw: unknown): GodEmptySave {
+  if (!raw || typeof raw !== 'object') return emptyGodEmptySave();
+  const g = raw as Record<string, unknown>;
+  if (!Array.isArray(g.pending)) return emptyGodEmptySave();
+  return {
+    pending: g.pending.map((p) => {
+      const row = p as Record<string, unknown>;
+      return {
+        queuedAtHour: num(row.queuedAtHour, 'godEmpty.queuedAtHour'),
       };
     }),
   };

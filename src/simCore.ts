@@ -1,5 +1,9 @@
 import { Brain } from './brain';
 import {
+  applyDueGodEmpties,
+  type PendingGodEmpty,
+} from './godEmpty';
+import {
   applyDueGodPings,
   type PendingGodPing,
 } from './godPing';
@@ -9,7 +13,7 @@ import {
   WALK_PER_GAME_MINUTE,
 } from './iso';
 import { Man } from './man';
-import { readDebugPingFlag } from './urlFlags';
+import { readDebugGodFlag, readDebugPingFlag } from './urlFlags';
 import { Weather } from './weather';
 import { World, type TileType } from './world';
 
@@ -27,10 +31,12 @@ export interface SimCore {
   seenTypes: Set<TileType>;
   /** God pings waiting for the next sim minute (deterministic with seed). */
   pendingGodPings: PendingGodPing[];
+  /** God empty-inventory actions waiting for the next sim minute. */
+  pendingGodEmpties: PendingGodEmpty[];
 }
 
 export interface SimStepEvent {
-  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing';
+  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing' | 'godEmpty';
   message?: string;
   type?: TileType;
   x?: number;
@@ -53,6 +59,7 @@ export function createSimCore(seed: number): SimCore {
     diedLogged: false,
     seenTypes: new Set(),
     pendingGodPings: [],
+    pendingGodEmpties: [],
   };
   world.advanceTime(sim.gameHours, false);
   weather.tick(sim.gameHours, world);
@@ -110,6 +117,24 @@ export function stepSimMinute(sim: SimCore): SimStepResult {
     if (readDebugPingFlag()) {
       console.info(
         `[godPing] applied tick=${sim.gameHours.toFixed(4)} tile=(${ping.x},${ping.y})`,
+      );
+    }
+  }
+
+  // God empty-inventory: wipe pack, then brain enters confusion.
+  for (const empty of applyDueGodEmpties(
+    sim.pendingGodEmpties,
+    sim.man,
+    sim.gameHours,
+  )) {
+    sim.brain.onInventoryEmptied(sim.man);
+    events.push({
+      kind: 'godEmpty',
+      label: String(empty.cleared),
+    });
+    if (readDebugGodFlag()) {
+      console.info(
+        `[godEmpty] applied tick=${sim.gameHours.toFixed(4)} cleared=${empty.cleared}`,
       );
     }
   }
@@ -253,5 +278,8 @@ function flushLogs(sim: SimCore, events: SimStepEvent[]): void {
   }
   for (const msg of sim.brain.takePendingGodSpringLogs()) {
     events.push({ kind: 'godPing', message: msg });
+  }
+  for (const msg of sim.brain.takePendingGodEmptyLogs()) {
+    events.push({ kind: 'godEmpty', message: msg });
   }
 }

@@ -330,6 +330,17 @@ export class Man {
   }
 
   /**
+   * Destroy every carried item (god empty). Returns how many were cleared.
+   * Also extinguishes a carried torch timer.
+   */
+  clearInventory(): number {
+    const n = this.inventory.length;
+    this.inventory.length = 0;
+    this.torchExpiresAt = -1;
+    return n;
+  }
+
+  /**
    * Advance needs. Pass absolute `gameHoursAbs` so torch expiry works.
    * Returns 'ash' if a torch burned down this step.
    */

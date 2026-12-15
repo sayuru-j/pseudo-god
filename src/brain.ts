@@ -1,6 +1,6 @@
 import type { GridPos } from './iso';
 import { springKey } from './godPing';
-import { readDebugPingFlag } from './urlFlags';
+import { readDebugGodFlag, readDebugPingFlag } from './urlFlags';
 import { createRng, type Rng } from './worldgen';
 import { Man, MAX_STACK, NEED, RATES } from './man';
 import {
@@ -21,6 +21,9 @@ import {
 
 /** Stand and stare at a new god spring (in-game minutes). */
 const GOD_SPRING_OBSERVE_MINUTES = 5;
+/** Search the ground after the god empties his pack (in-game minutes). */
+const GOD_CONFUSE_MINUTES = 10;
+const GOD_CONFUSE_THOUGHT = '...where did it all go?';
 
 /** Idle explore: short legs, short targets. */
 const EXPLORE_LEG_MIN = 3;
@@ -110,6 +113,8 @@ export interface BrainSave {
   wonderPhase: 'approach' | 'observe' | null;
   wonderObserveLeft: number;
   wonderedSprings: string[];
+  /** Minutes left confused after god emptied the pack (0 = none). */
+  confuseLeft: number;
   pendingLogs: string[];
   pendingFloats: FloatingText[];
   lastDecision: BrainDecision;
@@ -166,12 +171,21 @@ export class Brain {
   private wonderObserveLeft = 0;
   /** Springs that already got their one-shot observe reaction. */
   private readonly wonderedSprings = new Set<string>();
+  /** God emptied the pack — stand idle while the thought bubble shows. */
+  private confuseLeft = 0;
   private readonly rng: Rng;
   pendingLogs: string[] = [];
   /** Chronicle lines for god-spring wonder (flushed as gold events). */
   private pendingGodSpringLogs: string[] = [];
+  /** Chronicle lines for god empty-inventory (flushed as gold events). */
+  private pendingGodEmptyLogs: string[] = [];
   pendingFloats: FloatingText[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
+
+  /** True while searching the ground after a god empty. */
+  get isConfused(): boolean {
+    return this.confuseLeft > 0;
+  }
 
   constructor(seed: number) {
     this.rng = createRng(seed ^ 0xc0ffee11);
@@ -213,6 +227,7 @@ export class Brain {
       wonderPhase: this.wonderPhase,
       wonderObserveLeft: this.wonderObserveLeft,
       wonderedSprings: [...this.wonderedSprings].sort(),
+      confuseLeft: this.confuseLeft,
       pendingLogs: this.pendingLogs.slice(),
       pendingFloats: this.pendingFloats.map((f) => ({
         text: f.text,
@@ -263,6 +278,7 @@ export class Brain {
     this.wonderObserveLeft = data.wonderObserveLeft ?? 0;
     this.wonderedSprings.clear();
     for (const k of data.wonderedSprings ?? []) this.wonderedSprings.add(k);
+    this.confuseLeft = data.confuseLeft ?? 0;
     this.pendingLogs = data.pendingLogs.slice();
     this.pendingFloats = data.pendingFloats.map((f) => ({
       text: f.text,
@@ -362,10 +378,12 @@ export class Brain {
 
     if (thirstCrit) {
       this.abortWonder();
+      this.abortConfusion(man);
       return this.surviveDrink(man, world);
     }
     if (hungerCrit) {
       this.abortWonder();
+      this.abortConfusion(man);
       return this.surviveFood(man, world);
     }
 
@@ -376,6 +394,7 @@ export class Brain {
       !this.moveLocked
     ) {
       this.abortWonder();
+      this.abortConfusion(man);
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'tired — sleeping' };
@@ -388,11 +407,16 @@ export class Brain {
       !this.moveLocked
     ) {
       this.abortWonder();
+      this.abortConfusion(man);
       this.sleeping = true;
       man.startSleep();
       this.lastDecision = { urgency: 'energy', detail: 'collapsing to rest' };
       return this.lastDecision;
     }
+
+    // ——— God empty: confused search after inventory wipe ———
+    const confused = this.reactConfusion(man);
+    if (confused) return confused;
 
     // ——— God ping: unnatural spring — drop low-priority work once per spring ———
     const wonder = this.reactToGodSpring(man, world);
@@ -490,6 +514,19 @@ export class Brain {
     const logs = this.pendingGodSpringLogs;
     this.pendingGodSpringLogs = [];
     return logs;
+  }
+
+  takePendingGodEmptyLogs(): string[] {
+    const logs = this.pendingGodEmptyLogs;
+    this.pendingGodEmptyLogs = [];
+    return logs;
+  }
+
+  /**
+   * God wiped the pack: cancel the current task and search the ground ~10 min.
+   */
+  onInventoryEmptied(man: Man): void {
+    this.beginConfusion(man);
   }
 
   takePendingFloats(): FloatingText[] {
@@ -894,6 +931,59 @@ export class Brain {
     this.wonderSpring = null;
     this.wonderPhase = null;
     this.wonderObserveLeft = 0;
+  }
+
+  private beginConfusion(man: Man): void {
+    this.abortWonder();
+    this.sleeping = false;
+    this.exploreGoal = null;
+    this.exploreLegLeft = 0;
+    this.explorePauseLeft = 0;
+    this.exploreLastStep = null;
+    this.craftAccHours = 0;
+    this.seekItem = null;
+    man.gatherHoldHours = 0;
+    man.cancelMove();
+    man.action = 'idle';
+    this.confuseLeft = GOD_CONFUSE_MINUTES;
+
+    this.pendingFloats.push({ text: GOD_CONFUSE_THOUGHT, life: 14 });
+    this.pendingGodEmptyLogs.push(
+      'everything he carried vanished. He searched the ground for a long time.',
+    );
+    if (readDebugGodFlag()) {
+      console.info('[godEmpty] confusion-start');
+    }
+  }
+
+  private abortConfusion(_man: Man): void {
+    if (this.confuseLeft > 0 && readDebugGodFlag()) {
+      console.info('[godEmpty] confusion-end (interrupted)');
+    }
+    this.confuseLeft = 0;
+  }
+
+  private reactConfusion(man: Man): BrainDecision | null {
+    if (this.confuseLeft <= 0) return null;
+
+    if (this.moveLocked) {
+      man.action = 'idle';
+      this.lastDecision = { urgency: 'none', detail: 'confused' };
+      return this.lastDecision;
+    }
+
+    this.confuseLeft -= 1;
+    if (this.confuseLeft <= 0 && readDebugGodFlag()) {
+      console.info('[godEmpty] confusion-end');
+    }
+    // Keep the thought bubble alive while he stands idle.
+    if (this.confuseLeft === Math.floor(GOD_CONFUSE_MINUTES / 2)) {
+      this.pendingFloats.push({ text: GOD_CONFUSE_THOUGHT, life: 8 });
+    }
+
+    man.action = 'idle';
+    this.lastDecision = { urgency: 'none', detail: 'confused' };
+    return this.lastDecision;
   }
 
   private wonderApproach(

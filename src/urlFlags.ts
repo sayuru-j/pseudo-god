@@ -46,6 +46,16 @@ export function readDebugPingFlag(): boolean {
   }
 }
 
+/** `?debugGod=1` — console logs for god empty / confusion. */
+export function readDebugGodFlag(): boolean {
+  try {
+    const v = new URLSearchParams(window.location.search).get('debugGod');
+    return v === '1' || v === 'true';
+  } catch {
+    return false;
+  }
+}
+
 const SPEED_KEYS: Record<string, number> = {
   '1': 1,
   '2': 2,

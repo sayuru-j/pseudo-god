@@ -11,6 +11,7 @@ import {
   writeAutosave,
   type GameState,
 } from '../save';
+import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
 import { queueGodPing } from '../godPing';
 import type { SimStepEvent } from '../simCore';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../simCore';
 import { GOD_MODE, Ui } from '../ui';
 import {
+  readDebugGodFlag,
   readDebugPingFlag,
   readFastFlag,
   readRecFlag,
@@ -108,6 +110,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let strikeMode = false;
   let pingMode = false;
   const debugPing = readDebugPingFlag();
+  const debugGod = readDebugGodFlag();
   let pendingTilesDirty = false;
   let recording = readRecFlag();
   let lastAutosaveHour = -1;
@@ -267,6 +270,27 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       onPingToggle: GOD_MODE
         ? () => {
             setPingMode(!pingMode);
+          }
+        : undefined,
+      onEmptyInventory: GOD_MODE
+        ? () => {
+            if (
+              !queueGodEmpty(
+                sim.pendingGodEmpties,
+                sim.man,
+                sim.gameHours,
+              )
+            ) {
+              return;
+            }
+            if (debugGod) {
+              console.info(
+                `[godEmpty] queued tick=${sim.gameHours.toFixed(4)} items=${sim.man.inventory.length}`,
+              );
+            }
+            ui.setEmptyEnabled(
+              canQueueGodEmpty(sim.man, sim.pendingGodEmpties),
+            );
           }
         : undefined,
       onSave: () => exportSave(),
@@ -477,6 +501,22 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         e.preventDefault();
         setStrikeMode(!strikeMode);
       }
+      if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault();
+        if (
+          !queueGodEmpty(sim.pendingGodEmpties, sim.man, sim.gameHours)
+        ) {
+          return;
+        }
+        if (debugGod) {
+          console.info(
+            `[godEmpty] queued tick=${sim.gameHours.toFixed(4)} items=${sim.man.inventory.length}`,
+          );
+        }
+        ui.setEmptyEnabled(
+          canQueueGodEmpty(sim.man, sim.pendingGodEmpties),
+        );
+      }
     });
   }
 
@@ -662,7 +702,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
             view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
           }
         }
-        sim.brain.takePendingFloats();
+        const floats = sim.brain.takePendingFloats();
+        for (const f of floats) {
+          if (f.text.startsWith('...')) ui.setThought(f.text);
+        }
       }
       if (lockedClockHours() !== null) applyTimeLock();
 
@@ -716,6 +759,15 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     const stats = view.getStats();
     video.tick(dt, stats.fps);
 
+    // Sticky thought bubble: update every frame so pan/zoom keeps it on his head.
+    if (sim.brain.isConfused) {
+      const screen = view.getManThoughtScreen();
+      if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
+      else ui.setThought('...where did it all go?');
+    } else {
+      ui.setThought(null);
+    }
+
     hudAcc += dt;
     if (hudAcc >= 0.25) {
       hudAcc = 0;
@@ -734,6 +786,9 @@ function pushHud(ui: Ui, sim: SimCore): void {
     sim.man.alive,
     sim.man.inventory,
     sim.man.foundRecipes.size,
+  );
+  ui.setEmptyEnabled(
+    canQueueGodEmpty(sim.man, sim.pendingGodEmpties),
   );
 }
 
@@ -754,6 +809,13 @@ function noteEvent(
     if (ev.message) {
       ui.logEvent(clock, ev.message);
       video?.noteEvent('godPing', clock, true);
+    }
+    return;
+  }
+  if (ev.kind === 'godEmpty') {
+    if (ev.message) {
+      ui.logEvent(clock, ev.message);
+      video?.noteEvent('godEmpty', clock, true);
     }
     return;
   }
