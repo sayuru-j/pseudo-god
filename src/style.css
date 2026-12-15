@@ -952,6 +952,10 @@ body:has(#app.app-menu, #pause-menu:not([hidden])) > #r3d-stats {
   box-shadow: 0 10px 36px rgb(0 0 0 / 55%);
 }
 
+#main-menu > .menu-card {
+  width: min(740px, calc(100vw - 36px), calc((100vh - 32px) * 0.712));
+}
+
 /* PNG as-is — natural aspect, no stretch / 9-slice. */
 .menu-frame-art {
   display: block;
@@ -985,7 +989,7 @@ body:has(#app.app-menu, #pause-menu:not([hidden])) > #r3d-stats {
 
 .menu-title-art {
   display: block;
-  width: min(100%, 260px);
+  width: min(100%, 520px);
   height: auto;
   margin: 0 auto;
   pointer-events: none;
@@ -1008,6 +1012,11 @@ body:has(#app.app-menu, #pause-menu:not([hidden])) > #r3d-stats {
   flex-direction: column;
   gap: 10px;
   width: 100%;
+}
+
+#main-menu .menu-nav {
+  max-width: 302px;
+  margin-inline: auto;
 }
 
 /* Button frame PNG as-is (no 9-slice — that stretched corner gold into top/bottom bars). */
