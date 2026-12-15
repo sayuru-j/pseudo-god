@@ -115,6 +115,8 @@ const WALK_CLIP_NATIVE_SPEED = 1.77;
 const RUN_CLIP_NATIVE_SPEED = 5.79;
 /** Extra walk-clip playback rate at any ground speed (1 = plant-matched, 2 = twice as fast). */
 const WALK_ANIM_PLAYBACK = 2;
+/** Extra run-clip playback rate (1 = plant-matched). */
+const RUN_ANIM_PLAYBACK = 3;
 /** 50× walk needs ~20 (0.7×50/1.77). Headroom covers cadence jitter. */
 const LOCO_TIMESCALE_MIN = 0.25;
 const LOCO_TIMESCALE_MAX = 28;
@@ -591,7 +593,10 @@ export class Renderer3D {
     const moving = this.emptyPlayDir.lengthSq() > 1e-6;
     if (moving) this.emptyPlayDir.normalize();
 
-    const rate = this.emptyPlaySprint ? RUN_TILES_PER_SEC : WALK_TILES_PER_SEC;
+    // Sprint covers a bit more ground than Adventure scare-run (anim paced separately).
+    const rate = this.emptyPlaySprint
+      ? RUN_TILES_PER_SEC * 1.35
+      : WALK_TILES_PER_SEC;
     const step = rate * safeDt;
     if (moving) {
       this.emptyPlayTileX += this.emptyPlayDir.x * step;
@@ -619,8 +624,10 @@ export class Renderer3D {
     this.displayReady = true;
     const locoSpeed = moving ? rate : 0;
     const manFeet = this.manCtrl.feetWorld;
+    // `scared` selects the run clip in resolveManAnimKey (same as fright sprint).
+    const sprinting = moving && this.emptyPlaySprint;
 
-    this.applyManAnim(man, locoSpeed, false, !moving, safeDt);
+    this.applyManAnim(man, locoSpeed, sprinting, !moving, safeDt);
     this.mixer?.update(safeDt);
     this.manCtrl.endFrame(safeDt);
     this.animateLowPoly(locoSpeed > 0.05, safeDt);
@@ -2204,8 +2211,9 @@ export class Renderer3D {
       // Run vs walk follows the active clip (run only while scared, the faster gait).
       const native = key === 'run' ? RUN_CLIP_NATIVE_SPEED : WALK_CLIP_NATIVE_SPEED;
       if (locoSpeed > 0.04) {
-        const paced =
-          (locoSpeed / native) * (key === 'walk' ? WALK_ANIM_PLAYBACK : 1);
+        const playback =
+          key === 'run' ? RUN_ANIM_PLAYBACK : key === 'walk' ? WALK_ANIM_PLAYBACK : 1;
+        const paced = (locoSpeed / native) * playback;
         const target = THREE.MathUtils.clamp(
           paced,
           LOCO_TIMESCALE_MIN,
