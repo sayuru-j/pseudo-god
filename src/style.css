@@ -945,49 +945,62 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
 }
 
-/* Empty Play: top-center 24h clock + skip. */
+/* Empty Play: time dead-center; Skip icon floats to its right. */
 #play-clock {
   position: absolute;
   top: 14px;
   left: 50%;
   z-index: 40;
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin: 0;
-  padding: 4px 6px 4px 14px;
+  padding: 0;
+  transform: translateX(-50%);
+  user-select: none;
+  pointer-events: none;
+}
+
+#play-clock .play-clock-face {
+  padding: 6px 14px;
   border: 1px solid #2e3a46;
   border-radius: 6px;
   background: rgb(12 16 20 / 78%);
   color: #e6edf3;
-  transform: translateX(-50%);
-  user-select: none;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 #play-clock .play-clock-time {
   font: 600 15px/1.2 var(--font-mono);
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  pointer-events: none;
 }
 
 #play-clock .play-clock-skip {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 10px);
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
   margin: 0;
-  padding: 4px 8px;
+  padding: 0;
   border: 1px solid #3d4d5c;
-  border-radius: 4px;
-  background: rgb(28 36 44 / 90%);
-  color: #c5d4a4;
-  font: 600 12px/1 var(--font-mono);
-  letter-spacing: 0.02em;
+  border-radius: 6px;
+  background: rgb(16 22 28 / 88%);
+  color: #e6edf3;
   cursor: pointer;
+  pointer-events: auto;
+  transform: translateY(-50%);
 }
 
 #play-clock .play-clock-skip:hover {
   border-color: #6a8f4a;
-  background: rgb(36 48 36 / 92%);
-  color: #e6edf3;
+  background: rgb(28 40 28 / 92%);
+}
+
+#play-clock .play-clock-skip-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */
@@ -1203,14 +1216,14 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: block;
 }
 
-/* Empty Play: inventory (top-left). */
+/* Empty Play: inventory (bottom-left icon; panel opens upward). */
 #play-inventory {
   position: absolute;
-  top: 12px;
+  bottom: 12px;
   left: 12px;
   z-index: 40;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   align-items: flex-start;
   gap: 8px;
   pointer-events: auto;

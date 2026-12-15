@@ -794,22 +794,29 @@ export class Renderer3D {
     const el = document.createElement('div');
     el.id = 'play-clock';
 
+    const face = document.createElement('div');
+    face.className = 'play-clock-face';
     const time = document.createElement('span');
     time.className = 'play-clock-time';
     time.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+    face.appendChild(time);
 
     const skip = document.createElement('button');
     skip.type = 'button';
     skip.className = 'play-clock-skip';
-    skip.textContent = '+30s';
     skip.title = 'Skip 30 seconds (30 game minutes)';
+    skip.setAttribute('aria-label', 'Skip 30 seconds');
+    skip.innerHTML =
+      '<svg class="play-clock-skip-icon" viewBox="0 0 16 16" aria-hidden="true">' +
+      '<path fill="currentColor" d="M2.2 3.1v9.8l6.2-4.9zm6.4 0v9.8L14.8 8z"/>' +
+      '</svg>';
     skip.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.skipEmptyPlayTime();
     });
 
-    el.append(time, skip);
+    el.append(face, skip);
     parent.appendChild(el);
     this.emptyPlayClockEl = el;
     this.emptyPlayClockTimeEl = time;
