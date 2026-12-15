@@ -11,6 +11,9 @@ import {
   writeAutosave,
   type GameState,
 } from '../save';
+import { CinematicPanel } from '../cinematic/cinematicPanel';
+import { runOfflineCapture } from '../cinematic/offlineCapture';
+import type { CineRecordOptions } from '../cinematic/types';
 import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
 import { queueGodPing } from '../godPing';
 import type { SimStepEvent } from '../simCore';
@@ -116,9 +119,13 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let lastAutosaveHour = -1;
   /** Previous man render position (tiles), for velocity (grass push, foliage). */
   let prevPos: { x: number; y: number } | null = null;
+  /** Offline cinematic / still capture owns the sim+renderer while true. */
+  let cineBusy = false;
+  let cineCancel = false;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
+  let cinePanel!: CinematicPanel;
 
   let pendingContinue: GameState | null = null;
   const autosave = readAutosave();
@@ -375,6 +382,89 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
   });
 
+  const startCinematicCapture = async (opts: CineRecordOptions): Promise<void> => {
+    if (cineBusy) return;
+    if (video.isRecording) {
+      ui.logMessage(clockLabel(sim), 'Stop live video capture first');
+      return;
+    }
+    cineBusy = true;
+    cineCancel = false;
+    cinePanel.setRecording(true);
+    const wasPaused = paused;
+    paused = true;
+    try {
+      const result = await runOfflineCapture(opts, {
+        view,
+        sim,
+        simSpeed: 1,
+        beginCleanOutput: () => {
+          appRoot.classList.add('cine-capturing');
+          view.setCaptureOverlaysVisible(false);
+          ui.setThought(null);
+          ui.setHoverLabel(null);
+        },
+        endCleanOutput: () => {
+          appRoot.classList.remove('cine-capturing');
+          view.setCaptureOverlaysVisible(true);
+        },
+        onProgress: (p) => {
+          cinePanel.setProgress(
+            p.ratio,
+            `Frame ${p.frame} / ${p.totalFrames}`,
+          );
+        },
+        isCancelled: () => cineCancel,
+        afterSimStep: (events) => {
+          for (const ev of events) noteEvent(ui, sim, ev, video);
+          const floats = sim.brain.takePendingFloats();
+          for (const f of floats) {
+            if (f.text.startsWith('...')) {
+              // Thought bubble is hidden during capture; still drain the queue.
+              void f;
+            }
+          }
+        },
+      });
+      cinePanel.setProgress(1, `Saved ${result.filename} (${result.frames} frames)`);
+      ui.logEvent(
+        clockLabel(sim),
+        result.kind === 'still'
+          ? `Still saved: ${result.filename}`
+          : `Cinematic saved: ${result.filename} (${result.frames} frames${result.codec ? `, ${result.codec}` : ''})`,
+      );
+    } catch (err) {
+      const cancelled =
+        err instanceof DOMException && err.name === 'AbortError';
+      if (cancelled) {
+        cinePanel.setStatus('Cancelled');
+        ui.logMessage(clockLabel(sim), 'Cinematic capture cancelled');
+      } else {
+        const msg = formatCineError(err);
+        cinePanel.setStatus(`Failed: ${msg}`);
+        ui.logMessage(clockLabel(sim), `Cinematic capture failed: ${msg}`);
+        console.error('[cinematic]', err);
+      }
+    } finally {
+      cineBusy = false;
+      paused = wasPaused;
+      cinePanel.setRecording(false);
+      prevPos = null;
+      ui.setFollowing(view.isFollowing());
+    }
+  };
+
+  cinePanel = new CinematicPanel(appRoot, {
+    getSeed: () => sim.seed,
+    onStart: (opts) => {
+      void startCinematicCapture(opts);
+    },
+    onCancel: () => {
+      cineCancel = true;
+      cinePanel.setStatus('Cancelling…');
+    },
+  });
+
   view.setOnFollowChange((following) => {
     ui.setFollowing(following);
   });
@@ -593,14 +683,13 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
     if (e.key === 'r' || e.key === 'R') {
       e.preventDefault();
-      if (video.isRecording) {
-        ui.logMessage(
-          clockLabel(sim),
-          'Stop video capture before leaving Recording Mode',
-        );
-        return;
-      }
-      applyRecordingMode(!recording);
+      if (cineBusy) return;
+      cinePanel.toggle();
+      return;
+    }
+    if (e.key === 'Escape' && cinePanel.isOpen() && !cineBusy) {
+      e.preventDefault();
+      cinePanel.setOpen(false);
       return;
     }
     if (e.key === 'p' || e.key === 'P') {
@@ -678,6 +767,13 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let last = performance.now();
   let hudAcc = 1;
   const frame = (now: number): void => {
+    // Offline capture owns stepping + rendering; keep rAF alive for later.
+    if (cineBusy) {
+      last = now;
+      requestAnimationFrame(frame);
+      return;
+    }
+
     const dtMs = Math.min(250, now - last);
     last = now;
     const dt = dtMs / 1000;
@@ -826,6 +922,23 @@ function noteEvent(
     return;
   }
   if (ev.message) ui.logMessage(clock, ev.message);
+}
+
+function formatCineError(err: unknown): string {
+  if (err instanceof Error) {
+    const msg = err.message?.trim();
+    if (msg) return msg;
+    return err.name || 'unknown error';
+  }
+  if (typeof err === 'string' && err.trim()) return err;
+  if (err == null) return 'unknown error';
+  try {
+    const s = JSON.stringify(err);
+    if (s && s !== '{}' && s !== 'null') return s;
+  } catch {
+    /* ignore */
+  }
+  return String(err);
 }
 
 function deathLine(cause: string | null): string {

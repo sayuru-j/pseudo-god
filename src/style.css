@@ -565,6 +565,113 @@ body {
   color: #e8c547;
 }
 
+/* ── Cinematic recorder panel (DOM only — not in canvas encode) ─── */
+
+#cine-panel {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 45;
+  width: min(320px, calc(100vw - 28px));
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+#cine-panel .cine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+#cine-panel .cine-head button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+#cine-panel .cine-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#cine-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+#cine-panel select,
+#cine-panel input {
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+#cine-panel .cine-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#cine-panel .cine-actions button {
+  flex: 1;
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+#cine-panel .cine-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#cine-panel .cine-actions [data-cine-start] {
+  background: color-mix(in srgb, var(--accent) 35%, #141a20);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--panel-border));
+}
+
+#cine-panel progress {
+  width: 100%;
+  height: 8px;
+  margin-bottom: 6px;
+}
+
+#cine-panel .cine-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+#cine-panel.cine-capturing {
+  /* Stay visible during encode (not painted into the canvas). */
+  opacity: 1;
+}
+
 /* ── Recording mode ─────────────────────────────────────────────── */
 
 #hud.rec-hidden {
@@ -742,6 +849,17 @@ body {
 #app.photo-capturing #vid-toolbar,
 #app.photo-capturing #vid-rec-badge,
 #app.photo-capturing #r3d-stats {
+  visibility: hidden !important;
+}
+
+/* Hide chrome during offline cinematic encode (panel stays visible). */
+#app.cine-capturing #hud,
+#app.cine-capturing #minimap,
+#app.cine-capturing #hover-label,
+#app.cine-capturing #vid-toolbar,
+#app.cine-capturing #vid-rec-badge,
+#app.cine-capturing #r3d-stats,
+#app.cine-capturing #thought-bubble {
   visibility: hidden !important;
 }
 

@@ -132,6 +132,85 @@ export class Camera3D {
     if (on) this.orbitAngle = this.spherical.theta
   }
 
+  /** Current spherical framing (for cinematic save/restore). */
+  getFraming(): { phi: number; theta: number; baseRatio: number } {
+    return {
+      phi: this.spherical.phi,
+      theta: this.spherical.theta,
+      baseRatio: this.baseRatio,
+    }
+  }
+
+  /**
+   * Apply cinematic framing. When `immediate`, snap radius/angles;
+   * otherwise angles apply now and zoom still eases via `update`.
+   */
+  setFraming(opts: {
+    phi?: number
+    theta?: number
+    baseRatio?: number
+    immediate?: boolean
+  }): void {
+    if (opts.phi !== undefined) {
+      this.spherical.phi = Math.min(Math.PI * 0.48, Math.max(0.05, opts.phi))
+    }
+    if (opts.theta !== undefined) {
+      this.spherical.theta = opts.theta
+      this.orbitAngle = opts.theta
+    }
+    if (opts.baseRatio !== undefined) {
+      this.baseRatio = Math.min(1, Math.max(0, opts.baseRatio))
+      if (opts.immediate) {
+        this.smoothedRatio = this.baseRatio
+        this.spherical.radius = ratioToRadius(this.baseRatio)
+      }
+    }
+    this.applySpherical()
+  }
+
+  /** Snapshot + restore helpers for leaving cinematic capture. */
+  captureState(): {
+    phi: number
+    theta: number
+    baseRatio: number
+    smoothedRatio: number
+    following: boolean
+    orbit: boolean
+    overview: boolean
+    focus: { x: number; y: number; z: number }
+    dofStrength: number
+  } {
+    return {
+      phi: this.spherical.phi,
+      theta: this.spherical.theta,
+      baseRatio: this.baseRatio,
+      smoothedRatio: this.smoothedRatio,
+      following: this.following,
+      orbit: this.orbit,
+      overview: this.overview,
+      focus: { x: this.focus.x, y: this.focus.y, z: this.focus.z },
+      dofStrength: this.dofStrength,
+    }
+  }
+
+  restoreState(state: ReturnType<Camera3D['captureState']>): void {
+    this.overviewTween?.kill()
+    this.overviewTween = null
+    this.overview = state.overview
+    this.following = state.following
+    this.orbit = state.orbit
+    this.orbitAngle = state.theta
+    this.baseRatio = state.baseRatio
+    this.smoothedRatio = state.smoothedRatio
+    this.spherical.phi = state.phi
+    this.spherical.theta = state.theta
+    this.spherical.radius = ratioToRadius(state.smoothedRatio)
+    this.dofStrength = state.dofStrength
+    this.focus.set(state.focus.x, state.focus.y, state.focus.z)
+    this.focused = true
+    this.applySpherical()
+  }
+
   setOverview(on: boolean): void {
     if (this.overview === on) return
     this.overview = on

@@ -23,7 +23,9 @@
   },
   "dependencies": {
     "gsap": "^3.15.1",
+    "mp4-muxer": "^5.2.2",
     "simplex-noise": "^4.0.3",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "webm-muxer": "^5.1.4"
   }
 }

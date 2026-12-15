@@ -849,7 +849,273 @@ export class Renderer3D {
     this.cam.onWheel(ev.deltaY);
   };
 
+  private captureSize: { width: number; height: number } | null = null;
+  private savedPixelRatio: number | null = null;
+  /** Persistent canvas-capture track for offline frame snapshots. */
+  private captureStream: MediaStream | null = null;
+  private captureTrack: CanvasCaptureMediaStreamTrack | null = null;
+  private imageCapture: ImageCapture | null = null;
+  /** Alternating 2D scratch canvases so encode can hold one while we draw the next. */
+  private readonly captureScratch: [
+    HTMLCanvasElement,
+    HTMLCanvasElement,
+  ] = [document.createElement('canvas'), document.createElement('canvas')];
+  private readonly captureScratchCtx: [
+    CanvasRenderingContext2D | null,
+    CanvasRenderingContext2D | null,
+  ] = [null, null];
+  private captureScratchI = 0;
+
+  /**
+   * Lock the backbuffer to a fixed resolution for offline cinematic capture.
+   * ResizeObserver is ignored until `endCaptureSize()`.
+   */
+  beginCaptureSize(width: number, height: number): void {
+    const w = Math.max(16, Math.floor(width));
+    const h = Math.max(16, Math.floor(height));
+    this.captureSize = { width: w, height: h };
+    if (this.savedPixelRatio === null) {
+      this.savedPixelRatio = this.renderer.getPixelRatio();
+    }
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    this.cam.resize(w / h);
+    this.releaseCaptureTrack();
+  }
+
+  /** Restore window-sized rendering after a capture session. */
+  endCaptureSize(): void {
+    this.releaseCaptureTrack();
+    this.captureSize = null;
+    if (this.savedPixelRatio !== null) {
+      this.renderer.setPixelRatio(this.savedPixelRatio);
+      this.savedPixelRatio = null;
+    }
+    this.resize();
+  }
+
+  isCaptureSizeActive(): boolean {
+    return this.captureSize !== null;
+  }
+
+  /**
+   * Hide canvas-side debug overlays (collision/sight/ping) and the FPS badge
+   * during cinematic capture. Does not change shader materials.
+   */
+  setCaptureOverlaysVisible(on: boolean): void {
+    if (!on) {
+      this.collisionDebugRoot.visible = false;
+      this.sightDebugRoot.visible = false;
+      this.pingDebugRoot.visible = false;
+      if (this.statsEl) this.statsEl.style.display = 'none';
+      return;
+    }
+    this.collisionDebugRoot.visible = this.debugCollision;
+    this.sightDebugRoot.visible = this.debugSight;
+    this.pingDebugRoot.visible = this.debugPing;
+    if (this.statsEl) this.statsEl.style.display = '';
+  }
+
+  /** Camera framing for cinematic director / restore. */
+  getCameraFraming(): { phi: number; theta: number; baseRatio: number } {
+    return this.cam.getFraming();
+  }
+
+  setCameraFraming(opts: {
+    phi?: number;
+    theta?: number;
+    baseRatio?: number;
+    immediate?: boolean;
+  }): void {
+    this.cam.setFraming(opts);
+  }
+
+  captureCameraState(): ReturnType<Camera3D['captureState']> {
+    return this.cam.captureState();
+  }
+
+  restoreCameraState(state: ReturnType<Camera3D['captureState']>): void {
+    this.cam.restoreState(state);
+    const grass = this.env.grass;
+    if (grass?.mesh) grass.mesh.visible = !state.overview;
+  }
+
+  getManYaw(): number {
+    return this.manCtrl.yawRad;
+  }
+
+  private ensureCaptureTrack(): void {
+    const source = this.renderer.domElement;
+    if (this.captureTrack && this.captureTrack.readyState === 'live') return;
+    this.releaseCaptureTrack();
+    if (typeof source.captureStream !== 'function') {
+      throw new Error('canvas.captureStream is not available');
+    }
+    this.captureStream = source.captureStream(0);
+    const track = this.captureStream.getVideoTracks()[0] as
+      | CanvasCaptureMediaStreamTrack
+      | undefined;
+    if (!track) throw new Error('No canvas capture track');
+    this.captureTrack = track;
+    if (typeof ImageCapture === 'undefined') {
+      throw new Error('ImageCapture is not available');
+    }
+    this.imageCapture = new ImageCapture(track);
+  }
+
+  private releaseCaptureTrack(): void {
+    try {
+      this.captureTrack?.stop();
+    } catch {
+      /* ignore */
+    }
+    this.captureStream?.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        /* ignore */
+      }
+    });
+    this.captureStream = null;
+    this.captureTrack = null;
+    this.imageCapture = null;
+  }
+
+  private sampleHasColor(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+  ): boolean {
+    const pts = [
+      [0.5, 0.5],
+      [0.25, 0.35],
+      [0.75, 0.4],
+      [0.4, 0.7],
+      [0.1, 0.1],
+      [0.9, 0.9],
+    ] as const;
+    for (const [nx, ny] of pts) {
+      const x = Math.min(w - 1, Math.max(0, Math.floor(w * nx)));
+      const y = Math.min(h - 1, Math.max(0, Math.floor(h * ny)));
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      if ((d[0] ?? 0) + (d[1] ?? 0) + (d[2] ?? 0) > 12) return true;
+    }
+    return false;
+  }
+
+  private scratchCtx(index: 0 | 1, dest: HTMLCanvasElement): CanvasRenderingContext2D {
+    let ctx = this.captureScratchCtx[index];
+    if (!ctx) {
+      // Default alpha — do not pass { alpha:false } or a later getContext can return null.
+      ctx = dest.getContext('2d');
+      if (!ctx) throw new Error('2d context unavailable for capture scratch');
+      this.captureScratchCtx[index] = ctx;
+    }
+    return ctx;
+  }
+
+  /**
+   * Copy the WebGPU/WebGL canvas into a 2D scratch (opaque RGB).
+   * Prefer captureStream + requestFrame on WebGPU; drawImage is often blank there.
+   */
+  private async copySourceTo2d(
+    source: HTMLCanvasElement,
+    dest: HTMLCanvasElement,
+    scratchIndex: 0 | 1,
+  ): Promise<void> {
+    const w = Math.max(1, source.width);
+    const h = Math.max(1, source.height);
+    if (w < 2 || h < 2) {
+      throw new Error(`capture source too small (${w}x${h})`);
+    }
+    if (dest.width !== w || dest.height !== h) {
+      dest.width = w;
+      dest.height = h;
+      // Resizing clears the context binding on some browsers — reacquire.
+      this.captureScratchCtx[scratchIndex] = null;
+    }
+    const ctx = this.scratchCtx(scratchIndex, dest);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+
+    const isWebGpu = this.backendLabel === 'WebGPU';
+    let lastErr: unknown = null;
+
+    // WebGPU: ImageCapture is the reliable path. WebGL2: try drawImage first.
+    if (!isWebGpu) {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      try {
+        ctx.drawImage(source, 0, 0);
+        if (this.sampleHasColor(ctx, w, h)) return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    try {
+      this.ensureCaptureTrack();
+      const track = this.captureTrack!;
+      if (typeof track.requestFrame === 'function') track.requestFrame();
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const bitmap = await this.imageCapture!.grabFrame();
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(bitmap, 0, 0, w, h);
+      } finally {
+        bitmap.close();
+      }
+      return;
+    } catch (e) {
+      lastErr = e;
+    }
+
+    // Last resort: direct blit (may be black on WebGPU, but better than throwing undefined).
+    try {
+      ctx.drawImage(source, 0, 0);
+      return;
+    } catch (e) {
+      lastErr = e;
+    }
+
+    const detail =
+      lastErr instanceof Error
+        ? lastErr.message || lastErr.name
+        : lastErr != null
+          ? String(lastErr)
+          : 'no frame';
+    throw new Error(`Frame capture failed (${this.backendLabel}): ${detail}`);
+  }
+
+  /**
+   * Render one frame into an alternating 2D scratch canvas (safe for VideoEncoder).
+   */
+  async captureFrameCanvas(): Promise<HTMLCanvasElement> {
+    this.render();
+    const index = this.captureScratchI as 0 | 1;
+    const dest = this.captureScratch[index]!;
+    this.captureScratchI = 1 - this.captureScratchI;
+    await this.copySourceTo2d(this.renderer.domElement, dest, index);
+    return dest;
+  }
+
+  /**
+   * Detached bitmap from the 2D scratch (not the live WebGPU canvas).
+   */
+  async captureFrameBitmap(): Promise<ImageBitmap> {
+    const canvas = await this.captureFrameCanvas();
+    return createImageBitmap(canvas);
+  }
+
   private resize(): void {
+    if (this.captureSize) {
+      const { width: w, height: h } = this.captureSize;
+      this.renderer.setSize(w, h, false);
+      this.cam.resize(w / Math.max(1, h));
+      return;
+    }
     const canvas = this.renderer.domElement;
     const host = canvas.parentElement;
     const w = host?.clientWidth || window.innerWidth;
