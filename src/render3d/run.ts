@@ -202,6 +202,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let editorPainting = false;
   let editorStrokeDirty = false;
   let editorSpacePan = false;
+  /** When set, next edit-mode click places a timeline ping tile. */
+  let editorAwaitingPing:
+    | { tick: number; editIndex: number | null }
+    | null = null;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
@@ -559,6 +563,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     pauseMenu.setOpen(false);
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
+    view.setEditorPingMarkers([]);
+    editorAwaitingPing = null;
     appRoot.classList.add('app-menu');
     setStrikeMode(false);
     setPingMode(false);
@@ -585,6 +591,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     editorReturnDoc = null;
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
+    view.setEditorPingMarkers([]);
+    editorAwaitingPing = null;
     appMode = 'play';
     appRoot.classList.remove('app-menu');
     mainMenu.setOpen(false);
@@ -611,6 +619,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       view.setManVisible(true);
       view.setOrbit(false);
       view.setEditorStartMarker(null);
+      view.setEditorPingMarkers([]);
+      editorAwaitingPing = null;
       loadFromStory(story, storyTitles.get(name));
       paused = false;
       view.setPanningEnabled(!recording && !strikeMode && !pingMode);
@@ -623,6 +633,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
   };
 
+  const syncEditorMarkers = (): void => {
+    if (!editorDoc || appMode !== 'edit') {
+      view.setEditorStartMarker(null);
+      view.setEditorPingMarkers([]);
+      return;
+    }
+    view.setEditorStartMarker(editorDoc.start);
+    view.setEditorPingMarkers(editorDoc.pingMarkers());
+  };
+
   const applyEditorWorld = (): void => {
     if (!editorDoc) return;
     sim = createEditorSim(editorDoc.toStoryMap());
@@ -631,7 +651,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setWorld(sim.world);
     view.setFollow(false);
     view.setManVisible(false);
-    view.setEditorStartMarker(editorDoc.start);
+    syncEditorMarkers();
     ui.setStoryTitle('Map editor');
     prevPos = null;
   };
@@ -641,6 +661,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     editorReturnDoc = null;
     editorPainting = false;
     editorStrokeDirty = false;
+    editorAwaitingPing = null;
     appMode = 'edit';
     paused = true;
     activeStory = null;
@@ -654,6 +675,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     clearSeedParam();
     clearStoryParam();
     applyEditorWorld();
+    editorPanel.setTimeline(doc.sortedTimeline());
     view.setOrbit(false);
     view.setPanningEnabled(false);
     view.focusAt(doc.size * 0.5, doc.size * 0.5);
@@ -663,15 +685,17 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       immediate: true,
     });
     editorPanel.setStatus(
-      `${doc.size}×${doc.size} · start (${doc.start.x},${doc.start.y})`,
+      `${doc.size}×${doc.size} · start (${doc.start.x},${doc.start.y}) · ${doc.timeline.length} events`,
     );
   };
 
   const exitEditorToMenu = (): void => {
     editorDoc = null;
     editorReturnDoc = null;
+    editorAwaitingPing = null;
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
+    view.setEditorPingMarkers([]);
     load(DEFAULT_SEED, { persistUrl: false });
     enterMenuBackdrop();
   };
@@ -682,14 +706,24 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   const openEditorStory = async (id: string): Promise<void> => {
     try {
-      const res = await fetch(`/stories/${id}/map.json`);
-      if (!res.ok) {
+      const mapRes = await fetch(`/stories/${id}/map.json`);
+      if (!mapRes.ok) {
         throw new StoryLoadError(
-          `Failed to load /stories/${id}/map.json (HTTP ${res.status})`,
+          `Failed to load /stories/${id}/map.json (HTTP ${mapRes.status})`,
         );
       }
-      const raw: unknown = await res.json();
-      enterEditorMode(EditorDocument.fromJson(raw, id));
+      const mapRaw: unknown = await mapRes.json();
+      const doc = EditorDocument.fromJson(mapRaw, id);
+      try {
+        const tlRes = await fetch(`/stories/${id}/timeline.json`);
+        if (tlRes.ok) {
+          const tlRaw: unknown = await tlRes.json();
+          doc.setTimelineFromJson(tlRaw, id);
+        }
+      } catch {
+        // Missing / invalid timeline → empty list (map still opens).
+      }
+      enterEditorMode(doc);
     } catch (err) {
       const message =
         err instanceof StoryLoadError || err instanceof Error
@@ -702,16 +736,38 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   const refreshEditorAfterEdit = (): void => {
     if (!editorDoc || appMode !== 'edit') return;
     applyEditorWorld();
+    editorPanel.setTimeline(editorDoc.sortedTimeline());
     editorPanel.setStatus(
-      `${editorDoc.size}×${editorDoc.size} · start (${editorDoc.start.x},${editorDoc.start.y})`,
+      `${editorDoc.size}×${editorDoc.size} · start (${editorDoc.start.x},${editorDoc.start.y}) · ${editorDoc.timeline.length} events`,
+    );
+  };
+
+  const applyTimelinePanelPending = (): void => {
+    if (!editorDoc) return;
+    const pending = editorPanel.takePendingComplete();
+    if (!pending) return;
+    if (pending.mode === 'delete') {
+      editorDoc.removeEvent(pending.index);
+    } else if (pending.mode === 'add') {
+      editorDoc.addEvent(pending.ev);
+    } else if (pending.mode === 'edit' && pending.editIndex !== null) {
+      editorDoc.updateEvent(pending.editIndex, pending.ev);
+    }
+    editorAwaitingPing = null;
+    editorPanel.setTimeline(editorDoc.sortedTimeline());
+    syncEditorMarkers();
+    editorPanel.setStatus(
+      `${editorDoc.size}×${editorDoc.size} · ${editorDoc.timeline.length} events`,
     );
   };
 
   const runEditorTest = (): void => {
     if (!editorDoc) return;
     let map: StoryMap;
+    let timeline;
     try {
       map = editorDoc.validate();
+      timeline = editorDoc.validateTimeline();
     } catch (err) {
       const message =
         err instanceof StoryLoadError || err instanceof Error
@@ -721,13 +777,15 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       return;
     }
     editorReturnDoc = editorDoc;
+    editorAwaitingPing = null;
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
+    view.setEditorPingMarkers([]);
     const story: LoadedStory = {
       name: '__editor_test__',
       seed: EDITOR_WORLD_SEED,
       map,
-      timeline: [],
+      timeline,
     };
     appMode = 'play';
     appRoot.classList.remove('app-menu');
@@ -736,7 +794,6 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setManVisible(true);
     view.setOrbit(false);
     loadFromStory(story, 'Editor test');
-    // Keep editorReturnDoc; loadFromStory clears activeStory paths but we set return doc above.
     editorDoc = null;
     paused = false;
     view.setPanningEnabled(!recording && !strikeMode && !pingMode);
@@ -779,6 +836,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   editorPanel = new MapEditorPanel(appRoot, {
     onToolChange: () => {
+      editorAwaitingPing = null;
       editorPanel.setStatus(`Tool: ${editorPanel.getTool()}`);
     },
     onTileTypeChange: () => {},
@@ -820,7 +878,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         try {
           const text = await file.text();
           const raw: unknown = JSON.parse(text);
-          enterEditorMode(EditorDocument.fromJson(raw, file.name || 'import'));
+          const prevTl = editorDoc?.timeline ?? [];
+          const doc = EditorDocument.fromJson(raw, file.name || 'import');
+          doc.timeline = [...prevTl];
+          enterEditorMode(doc);
         } catch (err) {
           const message =
             err instanceof StoryLoadError || err instanceof Error
@@ -829,6 +890,58 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
           editorPanel.setStatus(message, 'error');
         }
       })();
+    },
+    onExportTimeline: () => {
+      if (!editorDoc) return;
+      try {
+        editorDoc.validateTimeline();
+        const blob = new Blob(
+          [JSON.stringify(editorDoc.toTimelineJson(), null, 2) + '\n'],
+          { type: 'application/json' },
+        );
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'timeline.json';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        editorPanel.setStatus(
+          `Exported timeline.json (${editorDoc.timeline.length} events)`,
+        );
+      } catch (err) {
+        const message =
+          err instanceof StoryLoadError || err instanceof Error
+            ? err.message
+            : String(err);
+        editorPanel.setStatus(message, 'error');
+      }
+    },
+    onImportTimelineFile: (file) => {
+      void (async () => {
+        if (!editorDoc) return;
+        try {
+          const text = await file.text();
+          const raw: unknown = JSON.parse(text);
+          editorDoc.setTimelineFromJson(raw, file.name || 'timeline');
+          editorPanel.setTimeline(editorDoc.sortedTimeline());
+          syncEditorMarkers();
+          editorPanel.setStatus(
+            `Imported timeline (${editorDoc.timeline.length} events)`,
+          );
+        } catch (err) {
+          const message =
+            err instanceof StoryLoadError || err instanceof Error
+              ? err.message
+              : String(err);
+          editorPanel.setStatus(message, 'error');
+        }
+      })();
+    },
+    onTimelineChanged: () => applyTimelinePanelPending(),
+    onRequestPingTile: (draft) => {
+      editorAwaitingPing = draft;
+    },
+    onCancelPingTile: () => {
+      editorAwaitingPing = null;
     },
     onTest: () => runEditorTest(),
     onBack: () => exitEditorToMenu(),
@@ -1029,6 +1142,19 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     if (!tile) return;
     e.preventDefault();
     e.stopPropagation();
+
+    if (editorAwaitingPing || editorPanel.isAwaitingPing()) {
+      if (!editorDoc.isPingWalkable(tile.x, tile.y)) {
+        editorPanel.setStatus(
+          `Tile (${tile.x},${tile.y}) is not walkable for a ping`,
+          'error',
+        );
+        return;
+      }
+      editorPanel.completePingPlacement(tile);
+      return;
+    }
+
     editorDoc.beginStroke();
     editorPainting = true;
     editorStrokeDirty = applyEditorPaintAt(tile);

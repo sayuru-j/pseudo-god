@@ -1,6 +1,10 @@
-import { parseStoryMap } from '../story/loadStory';
-import type { StoryMap, StoryMapJson } from '../story/types';
-import type { TileType } from '../world';
+import { parseStoryMap, parseStoryTimeline } from '../story/loadStory';
+import type {
+  StoryMap,
+  StoryMapJson,
+  StoryTimelineEvent,
+} from '../story/types';
+import { isSolidBlocker, isWaterTile, type TileType } from '../world';
 
 export const EDITOR_TILE_TYPES: readonly TileType[] = [
   'sea',
@@ -36,11 +40,27 @@ function blankSea(size: number): TileType[][] {
   );
 }
 
-/** In-memory story map with undo/redo for the editor. */
+function cloneTimeline(
+  events: readonly StoryTimelineEvent[],
+): StoryTimelineEvent[] {
+  return events.map((e) =>
+    e.type === 'ping' && e.tile
+      ? { tick: e.tick, type: 'ping' as const, tile: { ...e.tile } }
+      : { tick: e.tick, type: 'empty' as const },
+  );
+}
+
+function sortTimeline(events: StoryTimelineEvent[]): void {
+  events.sort((a, b) => a.tick - b.tick || (a.type < b.type ? -1 : 1));
+}
+
+/** In-memory story map + timeline with undo/redo for terrain strokes. */
 export class EditorDocument {
   size: number;
   tiles: TileType[][];
   start: { x: number; y: number };
+  /** God events for Story Test / timeline.json (not in terrain undo). */
+  timeline: StoryTimelineEvent[] = [];
   private readonly undoStack: EditorSnapshot[] = [];
   private readonly redoStack: EditorSnapshot[] = [];
   private readonly maxHistory = 80;
@@ -49,23 +69,30 @@ export class EditorDocument {
     size: number,
     tiles: TileType[][],
     start: { x: number; y: number },
+    timeline: StoryTimelineEvent[] = [],
   ) {
     this.size = size;
     this.tiles = tiles;
     this.start = { ...start };
+    this.timeline = cloneTimeline(timeline);
+    sortTimeline(this.timeline);
   }
 
   static createBlank(size: number): EditorDocument {
     const s = Math.min(128, Math.max(16, Math.floor(size)));
     const cx = Math.floor(s / 2);
-    return new EditorDocument(s, blankSea(s), { x: cx, y: cx });
+    return new EditorDocument(s, blankSea(s), { x: cx, y: cx }, []);
   }
 
-  static fromStoryMap(map: StoryMap): EditorDocument {
+  static fromStoryMap(
+    map: StoryMap,
+    timeline: readonly StoryTimelineEvent[] = [],
+  ): EditorDocument {
     return new EditorDocument(
       map.size,
       cloneTiles(map.tiles),
       { x: map.start.x, y: map.start.y },
+      [...timeline],
     );
   }
 
@@ -195,5 +222,76 @@ export class EditorDocument {
       start: { ...this.start },
       tiles: cloneTiles(this.tiles),
     };
+  }
+
+  /** Same walkability the story loader uses for ping tiles (pre-rocks). */
+  isPingWalkable(x: number, y: number): boolean {
+    if (!this.inBounds(x, y)) return false;
+    if (x === this.start.x && y === this.start.y) return false;
+    const t = this.tiles[y]![x]!;
+    if (isWaterTile(t) || isSolidBlocker(t)) return false;
+    return true;
+  }
+
+  sortedTimeline(): StoryTimelineEvent[] {
+    sortTimeline(this.timeline);
+    return this.timeline;
+  }
+
+  /** Loader-shaped timeline.json array. */
+  toTimelineJson(): unknown[] {
+    return this.sortedTimeline().map((e) => {
+      if (e.type === 'ping' && e.tile) {
+        return { tick: e.tick, type: 'ping', tile: [e.tile.x, e.tile.y] };
+      }
+      return { tick: e.tick, type: 'empty' };
+    });
+  }
+
+  /** Validate timeline against the current map via the story loader parser. */
+  validateTimeline(): StoryTimelineEvent[] {
+    const map = this.validate();
+    return parseStoryTimeline(this.toTimelineJson(), 'editor', map);
+  }
+
+  setTimelineFromJson(raw: unknown, label = 'timeline'): void {
+    const map = this.toStoryMap();
+    this.timeline = parseStoryTimeline(raw, label, map);
+  }
+
+  addEvent(ev: StoryTimelineEvent): void {
+    this.timeline.push(
+      ev.type === 'ping' && ev.tile
+        ? { tick: ev.tick, type: 'ping', tile: { ...ev.tile } }
+        : { tick: ev.tick, type: 'empty' },
+    );
+    sortTimeline(this.timeline);
+  }
+
+  updateEvent(index: number, ev: StoryTimelineEvent): boolean {
+    if (index < 0 || index >= this.timeline.length) return false;
+    this.timeline[index] =
+      ev.type === 'ping' && ev.tile
+        ? { tick: ev.tick, type: 'ping', tile: { ...ev.tile } }
+        : { tick: ev.tick, type: 'empty' };
+    sortTimeline(this.timeline);
+    return true;
+  }
+
+  removeEvent(index: number): boolean {
+    if (index < 0 || index >= this.timeline.length) return false;
+    this.timeline.splice(index, 1);
+    return true;
+  }
+
+  /** Ping markers for the 3D view, numbered in sorted list order (1-based). */
+  pingMarkers(): { x: number; y: number; index: number }[] {
+    const out: { x: number; y: number; index: number }[] = [];
+    this.sortedTimeline().forEach((e, i) => {
+      if (e.type === 'ping' && e.tile) {
+        out.push({ x: e.tile.x, y: e.tile.y, index: i + 1 });
+      }
+    });
+    return out;
   }
 }

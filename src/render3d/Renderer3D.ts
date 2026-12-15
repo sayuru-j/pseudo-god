@@ -235,6 +235,9 @@ export class Renderer3D {
   /** Story map editor start-tile marker (hidden outside the editor). */
   private readonly editorStartRoot = new THREE.Group();
   private editorStartMesh: THREE.Mesh | null = null;
+  /** Numbered ping markers for the Story map editor timeline. */
+  private readonly editorPingRoot = new THREE.Group();
+  private readonly editorPingMeshes: THREE.Mesh[] = [];
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -367,6 +370,7 @@ export class Renderer3D {
     this.sightDebugRoot.visible = false;
     this.pingDebugRoot.visible = false;
     this.editorStartRoot.visible = false;
+    this.editorPingRoot.visible = false;
     this.scene.add(
       this.propRoot,
       this.manGroup,
@@ -374,6 +378,7 @@ export class Renderer3D {
       this.sightDebugRoot,
       this.pingDebugRoot,
       this.editorStartRoot,
+      this.editorPingRoot,
     );
     this.manGroup.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -455,6 +460,76 @@ export class Renderer3D {
     const wy = this.env.sampleSurfaceY(wx, wz);
     this.editorStartRoot.position.set(wx, wy, wz);
     this.editorStartRoot.visible = true;
+  }
+
+  /**
+   * Numbered ping markers for the Story editor timeline (1-based indices).
+   * Pass `[]` to hide. Does not affect sim or terrain.
+   */
+  setEditorPingMarkers(
+    markers: readonly { x: number; y: number; index: number }[],
+  ): void {
+    while (this.editorPingMeshes.length > markers.length) {
+      const mesh = this.editorPingMeshes.pop()!;
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      const mat = mesh.material;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else (mat as THREE.Material).dispose();
+    }
+    for (let i = 0; i < markers.length; i++) {
+      const m = markers[i]!;
+      let mesh = this.editorPingMeshes[i];
+      if (!mesh) {
+        const geo = new THREE.CircleGeometry(0.42, 24);
+        geo.rotateX(-Math.PI * 0.5);
+        const mat = new THREE.MeshBasicMaterial({
+          map: this.makePingNumberTexture(m.index),
+          transparent: true,
+          depthTest: true,
+          side: THREE.DoubleSide,
+        });
+        mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        this.editorPingRoot.add(mesh);
+        this.editorPingMeshes.push(mesh);
+      } else {
+        const mat = mesh.material as THREE.MeshBasicMaterial;
+        mat.map?.dispose();
+        mat.map = this.makePingNumberTexture(m.index);
+        mat.needsUpdate = true;
+      }
+      const wx = m.x + 0.5;
+      const wz = m.y + 0.5;
+      const wy = this.env.sampleSurfaceY(wx, wz) + 0.2;
+      mesh.position.set(wx, wy, wz);
+    }
+    this.editorPingRoot.visible = markers.length > 0;
+  }
+
+  private makePingNumberTexture(index: number): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 64, 64);
+    ctx.fillStyle = '#1a3a5c';
+    ctx.beginPath();
+    ctx.arc(32, 32, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#7ec8ff';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = '#f3f8ff';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(index), 32, 34);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   /** Stop tracking the man (e.g. after a pan). */

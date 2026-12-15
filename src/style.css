@@ -1156,6 +1156,80 @@ body {
   color: #e8a0a0;
 }
 
+#map-editor .editor-timeline {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-border);
+}
+
+#map-editor .editor-timeline-title {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  color: #f3e6c8;
+  font-weight: 600;
+}
+
+#map-editor .editor-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(28vh, 180px);
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+#map-editor .editor-timeline-empty {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-style: italic;
+}
+
+#map-editor .editor-timeline-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: #141a20;
+}
+
+#map-editor .editor-timeline-item.editing {
+  border-color: #c4a35a;
+}
+
+#map-editor .editor-timeline-label {
+  flex: 1 1 auto;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+#map-editor .editor-timeline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#map-editor .editor-timeline-actions .editor-btn {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+}
+
+#map-editor .editor-timeline-form .editor-field input {
+  width: 3.2rem;
+  padding: 6px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: #141a20;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+}
+
 .menu-story-list {
   display: flex;
   flex-direction: column;
