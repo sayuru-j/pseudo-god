@@ -1227,7 +1227,7 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: block;
 }
 
-/* Empty Play: sick icon above the man (screen-projected). */
+/* Empty Play: sick icon — overhead 5s, then docked by Energy. */
 #play-sick-icon {
   position: absolute;
   z-index: 42;
@@ -1235,10 +1235,19 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   height: 28px;
   margin: 0;
   padding: 0;
-  transform: translate(-50%, -230%);
   pointer-events: auto;
   cursor: help;
   filter: drop-shadow(0 1px 2px rgb(0 0 0 / 45%));
+  transition: left 0.35s ease, top 0.35s ease, transform 0.35s ease;
+}
+
+#play-sick-icon.is-overhead {
+  transform: translate(-50%, -230%);
+}
+
+#play-sick-icon.is-docked {
+  /* left/top set in JS beside #play-stats (Energy row) */
+  transform: none;
 }
 
 #play-sick-icon[hidden] {

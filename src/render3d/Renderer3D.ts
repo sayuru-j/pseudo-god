@@ -76,6 +76,8 @@ const EMPTY_PLAY_POISON_ENERGY_DRAIN = 35;
 const EMPTY_PLAY_POISON_THIRST_HIT = 25;
 /** Poison sickness length (Adventure sickDurationHours → real seconds). */
 const EMPTY_PLAY_SICK_DURATION_S = 6 * REAL_SECONDS_PER_GAME_HOUR;
+/** How long the sick icon stays above the man before docking to stats. */
+const EMPTY_PLAY_SICK_ICON_OVERHEAD_S = 5;
 /** Extra awake energy drain while sick: 20% of max per game hour. */
 const EMPTY_PLAY_SICK_ENERGY_DRAIN_PER_S =
   (EMPTY_PLAY_ENERGY_MAX * 0.2) / REAL_SECONDS_PER_GAME_HOUR;
@@ -383,6 +385,8 @@ export class Renderer3D {
   private emptyPlayPendingEat: EmptyPlayInvEntry['id'] | null = null;
   /** Remaining real seconds of poison sickness (0 = healthy). */
   private emptyPlaySickRemainS = 0;
+  /** >0: sick icon follows the man; then docks beside Energy. */
+  private emptyPlaySickIconOverheadS = 0;
   private emptyPlaySickIconEl: HTMLDivElement | null = null;
   private emptyPlayToastEl: HTMLDivElement | null = null;
   private emptyPlayToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -714,6 +718,7 @@ export class Renderer3D {
       this.emptyPlayHunger = 0;
       this.emptyPlayPendingEat = null;
       this.emptyPlaySickRemainS = 0;
+      this.emptyPlaySickIconOverheadS = 0;
       this.setManSickTint(false);
       this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
@@ -742,6 +747,7 @@ export class Renderer3D {
       this.emptyPlayAnimKind = null;
       this.emptyPlaySleepTotalS = 0;
       this.emptyPlaySickRemainS = 0;
+      this.emptyPlaySickIconOverheadS = 0;
       this.setManSickTint(false);
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
@@ -1222,6 +1228,7 @@ export class Renderer3D {
   /** Begin / refresh poison sickness after eating a red berry. */
   private startEmptyPlaySick(): void {
     this.emptyPlaySickRemainS = EMPTY_PLAY_SICK_DURATION_S;
+    this.emptyPlaySickIconOverheadS = EMPTY_PLAY_SICK_ICON_OVERHEAD_S;
     this.setManSickTint(true);
     this.showEmptyPlayToast(
       EMPTY_PLAY_POISON_TOASTS[
@@ -1232,8 +1239,11 @@ export class Renderer3D {
   }
 
   private clearEmptyPlaySick(): void {
-    if (this.emptyPlaySickRemainS <= 0) return;
+    if (this.emptyPlaySickRemainS <= 0 && this.emptyPlaySickIconOverheadS <= 0) {
+      return;
+    }
     this.emptyPlaySickRemainS = 0;
+    this.emptyPlaySickIconOverheadS = 0;
     this.setManSickTint(false);
     this.updateEmptyPlaySickIconUi();
   }
@@ -1246,6 +1256,12 @@ export class Renderer3D {
       return;
     }
     this.emptyPlaySickRemainS = Math.max(0, this.emptyPlaySickRemainS - dt);
+    if (this.emptyPlaySickIconOverheadS > 0) {
+      this.emptyPlaySickIconOverheadS = Math.max(
+        0,
+        this.emptyPlaySickIconOverheadS - dt,
+      );
+    }
     if (!sleeping) {
       this.emptyPlayEnergy = Math.max(
         0,
@@ -1253,6 +1269,7 @@ export class Renderer3D {
       );
     }
     if (this.emptyPlaySickRemainS <= 0) {
+      this.emptyPlaySickIconOverheadS = 0;
       this.setManSickTint(false);
     }
     this.updateEmptyPlaySickIconUi();
@@ -1289,18 +1306,49 @@ export class Renderer3D {
       this.emptyPlayMan?.alive === true &&
       this.emptyPlaySickRemainS > 0;
     el.hidden = !sick;
-    if (!sick) return;
-    const screen = this.getManThoughtScreen();
-    if (!screen) {
-      el.hidden = true;
+    if (!sick) {
+      el.classList.remove('is-docked', 'is-overhead');
+      el.style.left = '';
+      el.style.top = '';
       return;
     }
+
+    const overhead = this.emptyPlaySickIconOverheadS > 0;
+    el.classList.toggle('is-overhead', overhead);
+    el.classList.toggle('is-docked', !overhead);
+
+    if (overhead) {
+      const screen = this.getManThoughtScreen();
+      if (!screen) {
+        // Fall back to stats dock until the man is on-screen.
+        el.classList.remove('is-overhead');
+        el.classList.add('is-docked');
+        this.positionEmptyPlaySickIconDocked(el);
+        return;
+      }
+      const parent = el.offsetParent as HTMLElement | null;
+      const prect = parent?.getBoundingClientRect();
+      el.style.left = `${screen.x - (prect?.left ?? 0)}px`;
+      el.style.top = `${screen.y - (prect?.top ?? 0)}px`;
+      return;
+    }
+
+    this.positionEmptyPlaySickIconDocked(el);
+  }
+
+  /** Place sick icon just right of the Energy / needs panel. */
+  private positionEmptyPlaySickIconDocked(el: HTMLDivElement): void {
+    const stats = this.emptyPlayStatsEl;
     const parent = el.offsetParent as HTMLElement | null;
     const prect = parent?.getBoundingClientRect();
-    const x = screen.x - (prect?.left ?? 0);
-    const y = screen.y - (prect?.top ?? 0);
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
+    if (stats && prect) {
+      const srect = stats.getBoundingClientRect();
+      el.style.left = `${srect.right - prect.left + 10}px`;
+      el.style.top = `${srect.top - prect.top + 10}px`;
+      return;
+    }
+    el.style.left = '14.5rem';
+    el.style.top = '14px';
   }
 
   private showEmptyPlayToast(text: string): void {
