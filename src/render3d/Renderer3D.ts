@@ -27,6 +27,8 @@ const EMPTY_PLAY_PICK_RANGE = 1.35;
 const EMPTY_PLAY_PICK_DURATION_S = 2;
 /** Real-time eat hold in empty Play (clip is paced to fit). */
 const EMPTY_PLAY_EAT_DURATION_S = 2;
+/** Real-time drink hold in empty Play (clip is paced to fit). */
+const EMPTY_PLAY_DRINK_DURATION_S = 2;
 /**
  * Default sleep length in empty Play (real seconds).
  * Game clock is 1 min real = 1 hour; 8h sleep → 8 real minutes.
@@ -47,6 +49,18 @@ const EMPTY_PLAY_ENERGY_SLEEP_PER_S =
 /** Metabolic multipliers on awake drain. */
 const EMPTY_PLAY_ENERGY_WALK_MULT = 3;
 const EMPTY_PLAY_ENERGY_RUN_MULT = 8;
+/**
+ * Thirst is a deficit meter (0 = quenched, 100 = desperate).
+ * Adventure-aligned: 0→100 over 24 game hours at idle (a full day without water).
+ */
+const EMPTY_PLAY_THIRST_MAX = 100;
+const EMPTY_PLAY_THIRST_PER_S =
+  EMPTY_PLAY_THIRST_MAX / 24 / REAL_SECONDS_PER_GAME_HOUR;
+/** Milder sweat than energy — active day gets thirsty, not empty in minutes. */
+const EMPTY_PLAY_THIRST_WALK_MULT = 2;
+const EMPTY_PLAY_THIRST_RUN_MULT = 4;
+/** How close (tiles) to freshwater to show Drink. */
+const EMPTY_PLAY_DRINK_RANGE = 1.35;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
 /** Berries taken per Pick (also the inventory stack unit). */
@@ -320,10 +334,13 @@ export class Renderer3D {
     frozen: boolean;
     manualProgress: number | null;
   } | null = null;
-  /** Empty Play needs (energy first). */
+  /** Empty Play needs (energy + thirst). */
   private emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
+  /** Deficit: 0 quenched → {@link EMPTY_PLAY_THIRST_MAX} desperate. */
+  private emptyPlayThirst = 0;
   private emptyPlayStatsEl: HTMLDivElement | null = null;
   private emptyPlayEnergyFill: HTMLDivElement | null = null;
+  private emptyPlayThirstFill: HTMLDivElement | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -341,11 +358,15 @@ export class Renderer3D {
   }[] = [];
   /** Nearest berry bush in pick range (tile coords), or null. */
   private emptyPlayNearBerry: { x: number; y: number } | null = null;
+  /** Nearest freshwater tile in drink range, or null. */
+  private emptyPlayNearWater: { x: number; y: number } | null = null;
   /** Bush to harvest when the pick clip finishes. */
   private emptyPlayPendingEmpty: { x: number; y: number } | null = null;
-  /** Remaining real seconds of pick/eat/sleep pose (0 = free to move). */
+  /** Remaining real seconds of pick/eat/drink/sleep pose (0 = free to move). */
   private emptyPlayAnimRemainS = 0;
-  private emptyPlayAnimKind: 'pick' | 'eat' | 'sleep' | null = null;
+  private emptyPlayAnimKind: 'pick' | 'eat' | 'drink' | 'sleep' | null = null;
+  private emptyPlayDrinkBtn: HTMLButtonElement | null = null;
+  private emptyPlayDrinkLabel: HTMLSpanElement | null = null;
   /** Total sleep length for the active nap (progress UI). */
   private emptyPlaySleepTotalS = 0;
   private emptyPlayActionEl: HTMLDivElement | null = null;
@@ -633,6 +654,7 @@ export class Renderer3D {
       this.emptyPlayDistTrackX = this.emptyPlayTileX;
       this.emptyPlayDistTrackY = this.emptyPlayTileY;
       this.emptyPlayNearBerry = null;
+      this.emptyPlayNearWater = null;
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
@@ -640,6 +662,7 @@ export class Renderer3D {
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
       this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
+      this.emptyPlayThirst = 0;
       this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
       this.updateEmptyPlayClockUi();
@@ -658,6 +681,7 @@ export class Renderer3D {
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
       this.emptyPlayNearBerry = null;
+      this.emptyPlayNearWater = null;
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
@@ -666,6 +690,7 @@ export class Renderer3D {
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
       this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
+      this.emptyPlayThirst = 0;
       this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
       this.removeEmptyPlayStatsUi();
@@ -723,7 +748,7 @@ export class Renderer3D {
     this.emptyPlaySprint = sprint;
   }
 
-  /** 32×32 grass meadow used only by empty Play (scattered red/blue berry bushes). */
+  /** 32×32 grass meadow used only by empty Play (berries + a freshwater pond). */
   private ensureEmptyPlayWorld(): World {
     if (this.emptyPlayWorld) return this.emptyPlayWorld;
     const size = 32;
@@ -731,6 +756,18 @@ export class Renderer3D {
     const tiles: TileType[][] = Array.from({ length: size }, () =>
       Array.from({ length: size }, () => 'grass' as TileType),
     );
+    // Small pond SE of spawn (not walkable — drink from the bank).
+    const pondCx = start.x + 6;
+    const pondCy = start.y + 5;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 2) continue;
+        const x = pondCx + dx;
+        const y = pondCy + dy;
+        if (x < 1 || y < 1 || x >= size - 1 || y >= size - 1) continue;
+        tiles[y]![x] = 'freshwater';
+      }
+    }
     this.emptyPlayBushStock.clear();
     const rng = createRng(0xec01a7 ^ 0xb01d);
     const target = 14 + Math.floor(rng() * 8);
@@ -863,42 +900,69 @@ export class Renderer3D {
     el.id = 'play-stats';
     el.setAttribute('aria-label', 'Needs');
 
-    const row = document.createElement('div');
-    row.className = 'play-stat';
-    const label = document.createElement('label');
-    label.textContent = 'Energy';
-    const bar = document.createElement('div');
-    bar.className = 'play-stat-bar';
-    const fill = document.createElement('div');
-    fill.className = 'play-stat-fill energy';
-    fill.style.width = '100%';
-    bar.appendChild(fill);
-    row.append(label, bar);
-    el.appendChild(row);
+    const energyRow = document.createElement('div');
+    energyRow.className = 'play-stat';
+    const energyLabel = document.createElement('label');
+    energyLabel.textContent = 'Energy';
+    const energyBar = document.createElement('div');
+    energyBar.className = 'play-stat-bar';
+    const energyFill = document.createElement('div');
+    energyFill.className = 'play-stat-fill energy';
+    energyFill.style.width = '100%';
+    energyBar.appendChild(energyFill);
+    energyRow.append(energyLabel, energyBar);
 
+    const thirstRow = document.createElement('div');
+    thirstRow.className = 'play-stat';
+    const thirstLabel = document.createElement('label');
+    thirstLabel.textContent = 'Thirst';
+    const thirstBar = document.createElement('div');
+    thirstBar.className = 'play-stat-bar';
+    const thirstFill = document.createElement('div');
+    thirstFill.className = 'play-stat-fill thirst';
+    thirstFill.style.width = '0%';
+    thirstBar.appendChild(thirstFill);
+    thirstRow.append(thirstLabel, thirstBar);
+
+    el.append(energyRow, thirstRow);
     parent.appendChild(el);
     this.emptyPlayStatsEl = el;
-    this.emptyPlayEnergyFill = fill;
+    this.emptyPlayEnergyFill = energyFill;
+    this.emptyPlayThirstFill = thirstFill;
   }
 
   private removeEmptyPlayStatsUi(): void {
     this.emptyPlayStatsEl?.remove();
     this.emptyPlayStatsEl = null;
     this.emptyPlayEnergyFill = null;
+    this.emptyPlayThirstFill = null;
   }
 
   private updateEmptyPlayStatsUi(): void {
-    const fill = this.emptyPlayEnergyFill;
-    if (!fill) return;
-    const pct = Math.min(
-      100,
-      Math.max(0, (this.emptyPlayEnergy / EMPTY_PLAY_ENERGY_MAX) * 100),
-    );
-    fill.style.width = `${pct}%`;
-    fill.parentElement?.parentElement?.setAttribute(
-      'title',
-      `Energy ${Math.round(this.emptyPlayEnergy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
-    );
+    const energyFill = this.emptyPlayEnergyFill;
+    if (energyFill) {
+      const pct = Math.min(
+        100,
+        Math.max(0, (this.emptyPlayEnergy / EMPTY_PLAY_ENERGY_MAX) * 100),
+      );
+      energyFill.style.width = `${pct}%`;
+      energyFill.parentElement?.parentElement?.setAttribute(
+        'title',
+        `Energy ${Math.round(this.emptyPlayEnergy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
+      );
+    }
+    const thirstFill = this.emptyPlayThirstFill;
+    if (thirstFill) {
+      const pct = Math.min(
+        100,
+        Math.max(0, (this.emptyPlayThirst / EMPTY_PLAY_THIRST_MAX) * 100),
+      );
+      thirstFill.style.width = `${pct}%`;
+      thirstFill.parentElement?.parentElement?.setAttribute(
+        'title',
+        `Thirst ${Math.round(this.emptyPlayThirst)} / ${EMPTY_PLAY_THIRST_MAX}`,
+      );
+    }
   }
 
   /**
@@ -928,6 +992,26 @@ export class Renderer3D {
     );
   }
 
+  /**
+   * Tick thirst (deficit). Rises while awake *and* asleep; walk/run sweat harder.
+   */
+  private tickEmptyPlayThirst(
+    dt: number,
+    mode: 'idle' | 'walk' | 'run',
+  ): void {
+    if (dt <= 0) return;
+    const mult =
+      mode === 'run'
+        ? EMPTY_PLAY_THIRST_RUN_MULT
+        : mode === 'walk'
+          ? EMPTY_PLAY_THIRST_WALK_MULT
+          : 1;
+    this.emptyPlayThirst = Math.min(
+      EMPTY_PLAY_THIRST_MAX,
+      Math.max(0, this.emptyPlayThirst + EMPTY_PLAY_THIRST_PER_S * mult * dt),
+    );
+  }
+
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
   private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
     if (realSeconds <= 0) return;
@@ -935,6 +1019,7 @@ export class Renderer3D {
     const sleeping =
       this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
     this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
+    this.tickEmptyPlayThirst(realSeconds, 'idle');
     if (this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
       if (this.emptyPlayAnimRemainS <= 0) {
@@ -942,6 +1027,7 @@ export class Renderer3D {
         this.emptyPlayAnimKind = null;
         if (kind === 'sleep') this.wakeEmptyPlaySleep();
         else if (kind === 'pick') this.finishEmptyPlayPick();
+        else if (kind === 'drink') this.finishEmptyPlayDrink();
         else if (kind === 'eat') {
           const eat = this.manActions.get('eat');
           if (eat) eat.timeScale = 1;
@@ -1063,27 +1149,45 @@ export class Renderer3D {
     el.id = 'play-action-bar';
     el.hidden = true;
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'play-action-btn';
-    const label = document.createElement('span');
-    label.className = 'play-action-label';
-    label.textContent = 'Pick';
-    const loader = document.createElement('span');
-    loader.className = 'play-action-loader';
-    loader.setAttribute('aria-hidden', 'true');
-    btn.append(label, loader);
-    btn.addEventListener('click', (e) => {
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.className = 'play-action-btn';
+    const pickLabel = document.createElement('span');
+    pickLabel.className = 'play-action-label';
+    pickLabel.textContent = 'Pick';
+    const pickLoader = document.createElement('span');
+    pickLoader.className = 'play-action-loader';
+    pickLoader.setAttribute('aria-hidden', 'true');
+    pickBtn.append(pickLabel, pickLoader);
+    pickBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.triggerEmptyPlayPick();
     });
-    el.appendChild(btn);
 
+    const drinkBtn = document.createElement('button');
+    drinkBtn.type = 'button';
+    drinkBtn.className = 'play-action-btn';
+    const drinkLabel = document.createElement('span');
+    drinkLabel.className = 'play-action-label';
+    drinkLabel.textContent = 'Drink';
+    const drinkLoader = document.createElement('span');
+    drinkLoader.className = 'play-action-loader';
+    drinkLoader.setAttribute('aria-hidden', 'true');
+    drinkBtn.append(drinkLabel, drinkLoader);
+    drinkBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.triggerEmptyPlayDrink();
+    });
+
+    el.append(pickBtn, drinkBtn);
     parent.appendChild(el);
     this.emptyPlayActionEl = el;
-    this.emptyPlayPickBtn = btn;
-    this.emptyPlayPickLabel = label;
+    this.emptyPlayPickBtn = pickBtn;
+    this.emptyPlayPickLabel = pickLabel;
+    this.emptyPlayDrinkBtn = drinkBtn;
+    this.emptyPlayDrinkLabel = drinkLabel;
   }
 
   private removeEmptyPlayActionUi(): void {
@@ -1091,6 +1195,8 @@ export class Renderer3D {
     this.emptyPlayActionEl = null;
     this.emptyPlayPickBtn = null;
     this.emptyPlayPickLabel = null;
+    this.emptyPlayDrinkBtn = null;
+    this.emptyPlayDrinkLabel = null;
   }
 
   private emptyPlayIsBusy(): boolean {
@@ -1100,14 +1206,19 @@ export class Renderer3D {
 
   private updateEmptyPlayActionUi(): void {
     const el = this.emptyPlayActionEl;
-    const btn = this.emptyPlayPickBtn;
-    const label = this.emptyPlayPickLabel;
-    if (!el || !btn || !label) return;
+    const pickBtn = this.emptyPlayPickBtn;
+    const pickLabel = this.emptyPlayPickLabel;
+    const drinkBtn = this.emptyPlayDrinkBtn;
+    const drinkLabel = this.emptyPlayDrinkLabel;
+    if (!el || !pickBtn || !pickLabel || !drinkBtn || !drinkLabel) return;
     const picking = this.emptyPlayAnimKind === 'pick' && this.emptyPlayAnimRemainS > 0;
+    const drinking =
+      this.emptyPlayAnimKind === 'drink' && this.emptyPlayAnimRemainS > 0;
     const busy = this.emptyPlayIsBusy();
-    const near = this.emptyPlayNearBerry;
-    const nearFull = near !== null;
+    const nearBerry = this.emptyPlayNearBerry !== null;
+    const nearWater = this.emptyPlayNearWater !== null;
     const world = this.world;
+    const near = this.emptyPlayNearBerry;
     const stowId: EmptyPlayInvEntry['id'] | null =
       near && world
         ? world.get(near.x, near.y) === 'poisonBerry'
@@ -1115,13 +1226,22 @@ export class Renderer3D {
           : 'berry'
         : null;
     const packFull = stowId ? !this.emptyPlayCanStow(stowId) : false;
-    // Stay visible while picking so the loader can finish in place.
-    el.hidden = !nearFull && !picking;
-    btn.disabled = busy || !nearFull || packFull;
-    btn.classList.toggle('is-picking', picking);
-    btn.setAttribute('aria-busy', picking ? 'true' : 'false');
-    label.textContent = picking ? 'Picking' : 'Pick';
-    btn.title = packFull && !busy ? 'Inventory full' : '';
+    // Stay visible while an action loader runs in place.
+    el.hidden = !nearBerry && !nearWater && !picking && !drinking;
+
+    pickBtn.hidden = !nearBerry && !picking;
+    pickBtn.disabled = busy || !nearBerry || packFull;
+    pickBtn.classList.toggle('is-picking', picking);
+    pickBtn.setAttribute('aria-busy', picking ? 'true' : 'false');
+    pickLabel.textContent = picking ? 'Picking' : 'Pick';
+    pickBtn.title = packFull && !busy ? 'Inventory full' : '';
+
+    drinkBtn.hidden = !nearWater && !drinking;
+    drinkBtn.disabled = busy || !nearWater;
+    drinkBtn.classList.toggle('is-picking', drinking);
+    drinkBtn.setAttribute('aria-busy', drinking ? 'true' : 'false');
+    drinkLabel.textContent = drinking ? 'Drinking' : 'Drink';
+    drinkBtn.title = 'Drink freshwater';
   }
 
   /** Format remaining sleep as m:ss for the Wake label. */
@@ -1416,6 +1536,47 @@ export class Renderer3D {
     this.updateEmptyPlayDefaultActionsUi();
   }
 
+  /** Start the drink clip while next to freshwater. */
+  private triggerEmptyPlayDrink(): void {
+    const water = this.emptyPlayNearWater;
+    const man = this.emptyPlayMan;
+    if (!water || !man || this.emptyPlayIsBusy()) return;
+
+    const drink = this.manActions.get('drink');
+    const clipDur = drink?.getClip().duration ?? EMPTY_PLAY_DRINK_DURATION_S;
+    this.emptyPlayAnimRemainS = EMPTY_PLAY_DRINK_DURATION_S;
+    this.emptyPlayAnimKind = 'drink';
+    this.emptyPlayPendingEmpty = null;
+    man.action = 'drink';
+    man.moveT = 1;
+    const dx = water.x + 0.5 - (this.emptyPlayTileX + 0.5);
+    const dz = water.y + 0.5 - (this.emptyPlayTileY + 0.5);
+    if (dx * dx + dz * dz > 1e-6) {
+      this.emptyPlayYaw = Math.atan2(dx, dz);
+    }
+    if (drink) {
+      drink.reset();
+      drink.timeScale = clipDur / EMPTY_PLAY_DRINK_DURATION_S;
+      drink.setEffectiveWeight(1);
+      drink.play();
+    }
+    this.animKey = null;
+    this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
+  }
+
+  /** After the drink clip: clear thirst (Adventure drinkRelief). */
+  private finishEmptyPlayDrink(): void {
+    const drink = this.manActions.get('drink');
+    if (drink) drink.timeScale = 1;
+    this.emptyPlayAnimKind = null;
+    this.emptyPlayThirst = 0;
+    if (this.emptyPlayMan) this.emptyPlayMan.action = 'idle';
+    this.updateEmptyPlayStatsUi();
+    this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
+  }
+
   /** After the pick clip: take 5 berries; empty bush mesh only when stock hits 0. */
   private finishEmptyPlayPick(): void {
     const bush = this.emptyPlayPendingEmpty;
@@ -1478,6 +1639,31 @@ export class Renderer3D {
     return best;
   }
 
+  /** Nearest freshwater tile in drink range (stand on the bank), or null. */
+  private findEmptyPlayNearWater(): { x: number; y: number } | null {
+    const world = this.world;
+    if (!world) return null;
+    const cx = this.emptyPlayTileX;
+    const cy = this.emptyPlayTileY;
+    const r = EMPTY_PLAY_DRINK_RANGE;
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const x1 = Math.min(world.size - 1, Math.ceil(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const y1 = Math.min(world.size - 1, Math.ceil(cy + r));
+    let best: { x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (world.get(x, y) !== 'freshwater') continue;
+        const d = Math.hypot(x + 0.5 - (cx + 0.5), y + 0.5 - (cy + 0.5));
+        if (d > r || d >= bestD) continue;
+        bestD = d;
+        best = { x, y };
+      }
+    }
+    return best;
+  }
+
   /** Scene objects that stay visible in empty Play. */
   private emptyPlayKeepObjects(): Set<THREE.Object3D> {
     const keep = new Set<THREE.Object3D>();
@@ -1506,6 +1692,11 @@ export class Renderer3D {
       bushMesh.visible = true;
       keep.add(bushMesh);
     }
+    const waterMesh = this.env.water?.surface.mesh;
+    if (waterMesh) {
+      waterMesh.visible = true;
+      keep.add(waterMesh);
+    }
     return keep;
   }
 
@@ -1521,6 +1712,7 @@ export class Renderer3D {
     if (!this.emptyPlay || !this.world) return null;
     if (!this.world.inBounds(tileX, tileY)) return null;
     const type = this.world.get(tileX, tileY);
+    if (type === 'freshwater') return 'Fresh water';
     if (!isBerryTile(type)) return null;
     const count = this.emptyPlayBushRemaining(tileX, tileY);
     if (type === 'poisonBerry') return `Red berry (${count})`;
@@ -1553,6 +1745,8 @@ export class Renderer3D {
         } else if (kind === 'pick') {
           this.finishEmptyPlayPick();
           this.updateEmptyPlayDefaultActionsUi();
+        } else if (kind === 'drink') {
+          this.finishEmptyPlayDrink();
         } else if (kind === 'eat') {
           const eat = this.manActions.get('eat');
           if (eat) eat.timeScale = 1;
@@ -1565,6 +1759,8 @@ export class Renderer3D {
         this.updateEmptyPlayDefaultActionsUi();
       } else if (this.emptyPlayAnimKind === 'pick') {
         man.action = 'gather';
+      } else if (this.emptyPlayAnimKind === 'drink') {
+        man.action = 'drink';
       } else if (this.emptyPlayAnimKind === 'eat') {
         man.action = 'eat';
       }
@@ -1583,7 +1779,10 @@ export class Renderer3D {
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
     const hasInput = this.emptyPlayDir.lengthSq() > 1e-6;
-    const canMove = !busy && this.emptyPlayEnergy > 0;
+    const canMove =
+      !busy &&
+      this.emptyPlayEnergy > 0 &&
+      this.emptyPlayThirst < EMPTY_PLAY_THIRST_MAX;
     const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
 
@@ -1594,12 +1793,21 @@ export class Renderer3D {
       : WALK_TILES_PER_SEC;
     const step = rate * safeDt;
     if (wantMove) {
-      this.emptyPlayTileX += this.emptyPlayDir.x * step;
-      this.emptyPlayTileY += this.emptyPlayDir.z * step;
+      const nextX = this.emptyPlayTileX + this.emptyPlayDir.x * step;
+      const nextY = this.emptyPlayTileY + this.emptyPlayDir.z * step;
       const margin = 0.55;
       const max = world.size - 1.55;
-      this.emptyPlayTileX = Math.max(margin, Math.min(max, this.emptyPlayTileX));
-      this.emptyPlayTileY = Math.max(margin, Math.min(max, this.emptyPlayTileY));
+      const clampedX = Math.max(margin, Math.min(max, nextX));
+      const clampedY = Math.max(margin, Math.min(max, nextY));
+      // Stay on land banks — freshwater / sea are not walkable.
+      if (world.isWalkable(Math.floor(clampedX), Math.floor(clampedY))) {
+        this.emptyPlayTileX = clampedX;
+        this.emptyPlayTileY = clampedY;
+      } else if (world.isWalkable(Math.floor(clampedX), Math.floor(this.emptyPlayTileY))) {
+        this.emptyPlayTileX = clampedX;
+      } else if (world.isWalkable(Math.floor(this.emptyPlayTileX), Math.floor(clampedY))) {
+        this.emptyPlayTileY = clampedY;
+      }
       this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
     }
 
@@ -1614,6 +1822,9 @@ export class Renderer3D {
           ? 'walk'
           : 'idle';
     this.tickEmptyPlayEnergy(safeDt, energyMode);
+    // Thirst rises awake and asleep; walk/run sweat (×2 / ×4).
+    const thirstMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
+    this.tickEmptyPlayThirst(safeDt, thirstMode);
     this.updateEmptyPlayStatsUi();
 
     const movedTiles = Math.hypot(
@@ -1638,6 +1849,7 @@ export class Renderer3D {
     this.updateEmptyPlayDistOverlay();
 
     this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
+    this.emptyPlayNearWater = this.findEmptyPlayNearWater();
     this.updateEmptyPlayActionUi();
 
     man.x = Math.floor(this.emptyPlayTileX);
