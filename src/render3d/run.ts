@@ -19,6 +19,7 @@ import { queueGodPing } from '../godPing';
 import { MainMenu, PauseMenu } from '../mainMenu';
 import type { SimStepEvent } from '../simCore';
 import {
+  applyGodStrike,
   clockLabel,
   createSimCore,
   revealStartCore,
@@ -1060,7 +1061,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     setStrikeMode(false);
     applyTimeLock();
     const events = revealStartCore(sim);
-    storyDirector.onStart(sim);
+    const opening = storyDirector.onStart(sim);
     view.setWorld(sim.world);
     view.setFollow(true);
     prevPos = null;
@@ -1072,8 +1073,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       `Story “${activeStoryTitle}” · ${story.name}`,
     );
     for (const ev of events) noteEvent(ui, sim, ev, video);
+    for (const ev of opening.events) publishSimEvent(ev);
     pushHud(ui, sim);
     lastAutosaveHour = Math.floor(sim.gameHours);
+  };
+
+  const publishSimEvent = (ev: SimStepEvent): void => {
+    noteEvent(ui, sim, ev, video);
+    if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
+      view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
+    }
   };
 
   if (pendingContinue) {
@@ -1198,10 +1207,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
           if (sim.world.get(tile.x, tile.y) !== 'tree') return;
           e.preventDefault();
           e.stopPropagation();
-          if (!sim.world.igniteTree(tile.x, tile.y, sim.gameHours)) return;
-          view.strikeLightning(tile.x + 0.5, tile.y + 0.5);
+          const strike = applyGodStrike(sim, tile);
+          if (!strike.tilesDirty) return;
           pendingTilesDirty = true;
-          ui.logEvent(clockLabel(sim), 'The god struck a tree.');
+          for (const ev of strike.events) publishSimEvent(ev);
           setStrikeMode(false);
           return;
         }
@@ -1544,14 +1553,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         hourAcc -= GAME_MINUTE_HOURS;
         steps += 1;
         const result = stepSimMinute(sim);
-        storyDirector?.afterSimMinute(sim);
-        if (result.tilesDirty) tilesDirty = true;
-        for (const ev of result.events) {
-          noteEvent(ui, sim, ev, video);
-          if (ev.kind === 'lightning' && ev.x !== undefined && ev.y !== undefined) {
-            view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
-          }
-        }
+        const storyResult = storyDirector?.afterSimMinute(sim);
+        if (result.tilesDirty || storyResult?.tilesDirty) tilesDirty = true;
+        for (const ev of result.events) publishSimEvent(ev);
+        if (storyResult) for (const ev of storyResult.events) publishSimEvent(ev);
         const floats = sim.brain.takePendingFloats();
         for (const f of floats) {
           if (f.text.startsWith('...')) ui.setThought(f.text);
@@ -1649,10 +1654,14 @@ function noteEvent(
   ev: SimStepEvent,
   video?: VideoCapture,
 ): void {
-  const clock = clockLabel(sim);
+  const clock = ev.atHour === undefined ? clockLabel(sim) : formatGameClock(ev.atHour);
   if (ev.kind === 'lightning') {
     ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
     video?.noteEvent('lightning', clock, true);
+    return;
+  }
+  if (ev.kind === 'godStrike') {
+    ui.logEvent(clock, ev.message ?? 'The god struck.');
     return;
   }
   if (ev.kind === 'godPing') {

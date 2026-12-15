@@ -10,15 +10,26 @@ export interface StoryMapJson {
   tiles: string[][];
 }
 
-export type StoryEventType = 'ping' | 'empty';
+export type StoryEventType = 'ping' | 'empty' | 'strike';
+
+export interface StoryThirstTrigger {
+  thirstAbove: number;
+}
 
 /** Authoring format for `/stories/<name>/timeline.json` entries. */
 export interface StoryTimelineEventJson {
   /** Minutes since story start (after that many sim minutes). */
-  tick: number;
+  tick?: number;
+  /** Fixed time on the story clock, e.g. "Day 2 05:00". */
+  at?: string;
   type: StoryEventType;
-  /** Required for `ping`: target tile `[x, y]`. */
-  tile?: [number, number];
+  /** Required for ping and strike. */
+  tile?: [number, number] | 'nearMan';
+  /** Orthogonal tile distance for a nearMan target. */
+  distance?: number;
+  trigger?: StoryThirstTrigger;
+  notBefore?: string;
+  latest?: string;
 }
 
 export interface StoryMap {
@@ -31,6 +42,9 @@ export interface StoryTimelineEvent {
   tick: number;
   type: StoryEventType;
   tile?: GridPos;
+  nearManDistance?: number;
+  at?: string;
+  trigger?: StoryThirstTrigger & { notBefore: string; latest: string; latestTick: number };
 }
 
 export interface LoadedStory {

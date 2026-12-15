@@ -3,5 +3,10 @@
     "id": "example",
     "title": "Example",
     "description": "A small island — a ping on day 1, an empty on day 2."
+  },
+  {
+    "id": "episode-1",
+    "title": "Episode 1: The First Miracle",
+    "description": "A man discovers God. Then God betrays him."
   }
 ]

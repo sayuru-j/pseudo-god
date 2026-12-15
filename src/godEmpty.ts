@@ -58,18 +58,20 @@ export interface AppliedGodEmpty {
 }
 
 /**
- * Apply empties queued strictly before the current `gameHours`
- * (scheduled on a prior tick). Items are destroyed, not dropped.
+ * Apply queued empties. An isolated Story queue can include actions
+ * scheduled for the current minute.
  */
 export function applyDueGodEmpties(
   pending: PendingGodEmpty[],
   man: Man,
   gameHours: number,
+  includeCurrentMinute = false,
 ): AppliedGodEmpty[] {
   const applied: AppliedGodEmpty[] = [];
   const keep: PendingGodEmpty[] = [];
+  const cutoff = includeCurrentMinute ? gameHours : gameHours - GAME_MINUTE_HOURS;
   for (const ev of pending) {
-    if (ev.queuedAtHour > gameHours - GAME_MINUTE_HOURS + 1e-9) {
+    if (ev.queuedAtHour > cutoff + 1e-9) {
       keep.push(ev);
       continue;
     }

@@ -84,20 +84,21 @@ export interface AppliedGodPing {
 }
 
 /**
- * Apply every ping queued strictly before the current `gameHours`
- * (i.e. scheduled on a prior tick). Returns successfully placed springs.
+ * Apply queued pings and return the springs placed. An isolated Story queue
+ * can include actions scheduled for the current minute.
  */
 export function applyDueGodPings(
   pending: PendingGodPing[],
   world: World,
   man: Man,
   gameHours: number,
+  includeCurrentMinute = false,
 ): AppliedGodPing[] {
   const applied: AppliedGodPing[] = [];
   const keep: PendingGodPing[] = [];
+  const cutoff = includeCurrentMinute ? gameHours : gameHours - GAME_MINUTE_HOURS;
   for (const ping of pending) {
-    // Next tick after queue: gameHours has advanced by one minute.
-    if (ping.queuedAtHour > gameHours - GAME_MINUTE_HOURS + 1e-9) {
+    if (ping.queuedAtHour > cutoff + 1e-9) {
       keep.push(ping);
       continue;
     }

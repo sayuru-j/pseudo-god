@@ -1,0 +1,22 @@
+[
+  {
+    "type": "ping",
+    "tile": "nearMan",
+    "distance": 3,
+    "trigger": {
+      "thirstAbove": 0.8
+    },
+    "notBefore": "Day 1 12:00",
+    "latest": "Day 1 17:00"
+  },
+  {
+    "type": "empty",
+    "at": "Day 2 05:00"
+  },
+  {
+    "type": "strike",
+    "tile": "nearMan",
+    "distance": 2,
+    "at": "Day 2 19:00"
+  }
+]

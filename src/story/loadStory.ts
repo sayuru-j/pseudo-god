@@ -1,5 +1,6 @@
 import type { TileType } from '../world';
-import { isSolidBlocker, isWaterTile } from '../world';
+import { isSolidBlocker, isWaterTile, SIGHT_RADIUS } from '../world';
+import { START_GAME_HOURS } from '../simCore';
 import {
   StoryLoadError,
   type LoadedStory,
@@ -52,6 +53,48 @@ function parseTilePair(value: unknown, label: string): [number, number] {
   const x = assertFiniteInt(value[0], `${label}[0]`);
   const y = assertFiniteInt(value[1], `${label}[1]`);
   return [x, y];
+}
+
+function parseStoryClock(value: unknown, label: string): number {
+  const match = typeof value === 'string' && /^Day ([1-9]\d*) (\d{2}):(\d{2})$/.exec(value);
+  if (!match) throw new StoryLoadError(`${label} must be "Day N HH:MM"`);
+  const day = Number(match[1]);
+  const hours = Number(match[2]);
+  const minutes = Number(match[3]);
+  const tick = ((day - 1) * 24 + hours - START_GAME_HOURS) * 60 + minutes;
+  if (hours > 23 || minutes > 59 || !Number.isSafeInteger(tick) || tick < 0) {
+    throw new StoryLoadError(`${label} must be a valid time on or after story start`);
+  }
+  return tick;
+}
+
+function parseEventSchedule(
+  entry: StoryTimelineEventJson,
+  label: string,
+): Pick<StoryTimelineEvent, 'tick' | 'at' | 'trigger'> {
+  if (entry.trigger !== undefined) {
+    if (entry.tick !== undefined || entry.at !== undefined) {
+      throw new StoryLoadError(`${label}: use notBefore and latest for a triggered event`);
+    }
+    const thirstAbove = entry.trigger?.thirstAbove;
+    if (typeof thirstAbove !== 'number' || !Number.isFinite(thirstAbove) || thirstAbove < 0 || thirstAbove > 1) {
+      throw new StoryLoadError(`${label}.trigger.thirstAbove must be between 0 and 1`);
+    }
+    const tick = parseStoryClock(entry.notBefore, `${label}.notBefore`);
+    const latestTick = parseStoryClock(entry.latest, `${label}.latest`);
+    if (latestTick < tick) throw new StoryLoadError(`${label}.latest is before notBefore`);
+    return { tick, trigger: { thirstAbove, notBefore: entry.notBefore!, latest: entry.latest!, latestTick } };
+  }
+  if (entry.notBefore !== undefined || entry.latest !== undefined) {
+    throw new StoryLoadError(`${label}: notBefore and latest require a trigger`);
+  }
+  if (entry.at !== undefined) {
+    if (entry.tick !== undefined) throw new StoryLoadError(`${label}: specify either at or tick`);
+    return { tick: parseStoryClock(entry.at, `${label}.at`), at: entry.at };
+  }
+  const tick = assertFiniteInt(entry.tick, `${label}.tick`);
+  if (tick < 0) throw new StoryLoadError(`${label}.tick must be nonnegative`);
+  return { tick };
 }
 
 /** Tile walkable before rock footprints (same blockers as World.isWalkable sans rocks). */
@@ -129,24 +172,30 @@ export function parseStoryTimeline(
     if (!entry || typeof entry !== 'object') {
       throw new StoryLoadError(`timeline[${i}]: expected an object`);
     }
-    const tick = assertFiniteInt(entry.tick, `timeline[${i}].tick`);
-    if (tick < 0) {
-      throw new StoryLoadError(`timeline[${i}].tick must be ≥ 0`);
-    }
+    const label = `timeline[${i}]`;
+    const schedule = parseEventSchedule(entry, label);
     const type = entry.type;
-    if (type !== 'ping' && type !== 'empty') {
+    if (type !== 'ping' && type !== 'empty' && type !== 'strike') {
       throw new StoryLoadError(
-        `timeline[${i}].type must be "ping" or "empty" (got ${JSON.stringify(type)})`,
+        `${label}.type must be "ping", "empty" or "strike" (got ${JSON.stringify(type)})`,
       );
     }
-    if (type === 'ping') {
-      const [tx, ty] = parseTilePair(entry.tile, `timeline[${i}].tile`);
+    if (type !== 'empty') {
+      if (entry.tile === 'nearMan') {
+        const distance = assertFiniteInt(entry.distance, `${label}.distance`);
+        if (distance < 1 || distance > SIGHT_RADIUS) {
+          throw new StoryLoadError(`${label}.distance must be between 1 and ${SIGHT_RADIUS}`);
+        }
+        events.push({ ...schedule, type, nearManDistance: distance });
+        continue;
+      }
+      const [tx, ty] = parseTilePair(entry.tile, `${label}.tile`);
       if (tx < 0 || ty < 0 || tx >= map.size || ty >= map.size) {
         throw new StoryLoadError(
           `timeline[${i}].tile (${tx},${ty}) is out of bounds`,
         );
       }
-      if (!isMapWalkable(map.tiles, tx, ty, map.size)) {
+      if (type === 'ping' && !isMapWalkable(map.tiles, tx, ty, map.size)) {
         throw new StoryLoadError(
           `timeline[${i}].tile (${tx},${ty}) is not walkable (${map.tiles[ty]![tx]})`,
         );
@@ -156,12 +205,12 @@ export function parseStoryTimeline(
           `timeline[${i}].tile cannot be the man's start tile`,
         );
       }
-      events.push({ tick, type, tile: { x: tx, y: ty } });
+      events.push({ ...schedule, type, tile: { x: tx, y: ty } });
     } else {
-      events.push({ tick, type: 'empty' });
+      events.push({ ...schedule, type });
     }
   }
-  events.sort((a, b) => a.tick - b.tick || (a.type < b.type ? -1 : 1));
+  events.sort((a, b) => a.tick - b.tick || a.type.localeCompare(b.type));
   return events;
 }
 

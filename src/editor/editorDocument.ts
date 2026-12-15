@@ -3,6 +3,7 @@ import type {
   StoryMap,
   StoryMapJson,
   StoryTimelineEvent,
+  StoryTimelineEventJson,
 } from '../story/types';
 import { isSolidBlocker, isWaterTile, type TileType } from '../world';
 
@@ -43,11 +44,7 @@ function blankSea(size: number): TileType[][] {
 function cloneTimeline(
   events: readonly StoryTimelineEvent[],
 ): StoryTimelineEvent[] {
-  return events.map((e) =>
-    e.type === 'ping' && e.tile
-      ? { tick: e.tick, type: 'ping' as const, tile: { ...e.tile } }
-      : { tick: e.tick, type: 'empty' as const },
-  );
+  return events.map((e) => structuredClone(e));
 }
 
 function sortTimeline(events: StoryTimelineEvent[]): void {
@@ -239,12 +236,19 @@ export class EditorDocument {
   }
 
   /** Loader-shaped timeline.json array. */
-  toTimelineJson(): unknown[] {
+  toTimelineJson(): StoryTimelineEventJson[] {
     return this.sortedTimeline().map((e) => {
-      if (e.type === 'ping' && e.tile) {
-        return { tick: e.tick, type: 'ping', tile: [e.tile.x, e.tile.y] };
+      const schedule = e.trigger
+        ? { trigger: { thirstAbove: e.trigger.thirstAbove }, notBefore: e.trigger.notBefore, latest: e.trigger.latest }
+        : e.at ? { at: e.at } : { tick: e.tick };
+      const entry: StoryTimelineEventJson = { ...schedule, type: e.type };
+      if (e.nearManDistance !== undefined) {
+        entry.tile = 'nearMan';
+        entry.distance = e.nearManDistance;
+      } else if (e.tile) {
+        entry.tile = [e.tile.x, e.tile.y];
       }
-      return { tick: e.tick, type: 'empty' };
+      return entry;
     });
   }
 

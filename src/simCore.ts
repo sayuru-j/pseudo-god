@@ -9,6 +9,7 @@ import {
 } from './godPing';
 import {
   formatGameClock,
+  type GridPos,
   GAME_MINUTE_HOURS,
   WALK_PER_GAME_MINUTE,
 } from './iso';
@@ -36,7 +37,8 @@ export interface SimCore {
 }
 
 export interface SimStepEvent {
-  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing' | 'godEmpty';
+  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing' | 'godEmpty' | 'godStrike';
+  atHour?: number;
   message?: string;
   type?: TileType;
   x?: number;
@@ -81,6 +83,78 @@ export interface SimStepResult {
   tilesDirty: boolean;
 }
 
+/** Apply player queues, or an isolated batch of actions due on the Story clock. */
+export function applyGodQueues(
+  sim: SimCore,
+  pings = sim.pendingGodPings,
+  empties = sim.pendingGodEmpties,
+  includeCurrentMinute = false,
+): SimStepResult {
+  const events: SimStepEvent[] = [];
+  let tilesDirty = false;
+  // God pings queued last frame apply on this tick (seed + queue → replay).
+  for (const ping of applyDueGodPings(
+    pings,
+    sim.world,
+    sim.man,
+    sim.gameHours,
+    includeCurrentMinute,
+  )) {
+    tilesDirty = true;
+    events.push({
+      kind: 'godPing',
+      x: ping.x,
+      y: ping.y,
+    });
+    if (readDebugPingFlag()) {
+      console.info(
+        `[godPing] applied tick=${sim.gameHours.toFixed(4)} tile=(${ping.x},${ping.y})`,
+      );
+    }
+  }
+
+  // God empty-inventory: wipe pack, then brain enters confusion.
+  for (const empty of applyDueGodEmpties(
+    empties,
+    sim.man,
+    sim.gameHours,
+    includeCurrentMinute,
+  )) {
+    sim.brain.onInventoryEmptied(sim.man);
+    events.push({
+      kind: 'godEmpty',
+      label: String(empty.cleared),
+    });
+    if (readDebugGodFlag()) {
+      console.info(
+        `[godEmpty] applied tick=${sim.gameHours.toFixed(4)} cleared=${empty.cleared}`,
+      );
+    }
+  }
+
+  return { events, tilesDirty };
+}
+
+/** Player strikes ignite trees. A directed strike may also land on empty ground. */
+export function applyGodStrike(
+  sim: SimCore,
+  tile: GridPos,
+  allowGround = false,
+): SimStepResult {
+  const { man, world } = sim;
+  const { x, y } = tile;
+  if (!world.inBounds(x, y) || (x === man.x && y === man.y) ||
+      (man.moving && x === man.fromX && y === man.fromY)) {
+    return { events: [], tilesDirty: false };
+  }
+  const ignited = world.igniteTree(x, y, sim.gameHours);
+  if (!ignited && !(allowGround && world.isWalkable(x, y))) {
+    return { events: [], tilesDirty: false };
+  }
+  const message = ignited ? 'The god struck a tree.' : `The god struck the ground at (${x}, ${y}).`;
+  return { events: [{ kind: 'godStrike', x, y, message }], tilesDirty: ignited };
+}
+
 /**
  * One fixed in-game minute of pure simulation (no rendering).
  * Returns events for optional UI wiring.
@@ -106,43 +180,9 @@ export function stepSimMinute(sim: SimCore): SimStepResult {
     }
   }
 
-  // God pings queued last frame apply on this tick (seed + queue → replay).
-  for (const ping of applyDueGodPings(
-    sim.pendingGodPings,
-    sim.world,
-    sim.man,
-    sim.gameHours,
-  )) {
-    tilesDirty = true;
-    events.push({
-      kind: 'godPing',
-      x: ping.x,
-      y: ping.y,
-    });
-    if (readDebugPingFlag()) {
-      console.info(
-        `[godPing] applied tick=${sim.gameHours.toFixed(4)} tile=(${ping.x},${ping.y})`,
-      );
-    }
-  }
-
-  // God empty-inventory: wipe pack, then brain enters confusion.
-  for (const empty of applyDueGodEmpties(
-    sim.pendingGodEmpties,
-    sim.man,
-    sim.gameHours,
-  )) {
-    sim.brain.onInventoryEmptied(sim.man);
-    events.push({
-      kind: 'godEmpty',
-      label: String(empty.cleared),
-    });
-    if (readDebugGodFlag()) {
-      console.info(
-        `[godEmpty] applied tick=${sim.gameHours.toFixed(4)} cleared=${empty.cleared}`,
-      );
-    }
-  }
+  const godActions = applyGodQueues(sim);
+  if (godActions.tilesDirty) tilesDirty = true;
+  events.push(...godActions.events);
 
   sim.man.tickCalendar(sim.gameHours);
   sim.brain.tickCraftDay(sim.man.calendarDay);
