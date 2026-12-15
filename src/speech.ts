@@ -152,26 +152,11 @@ export function cancelDialogueSpeech(): void {
 }
 
 /**
- * Speak a short dialogue line.
- * Prefer calling this directly inside a click/key handler when possible.
+ * Speak a short dialogue line (Web Speech TTS).
+ * Disabled for now — the browser voice misreads lines; authored MP3s later.
  */
-export function speakDialogue(text: string): void {
-  const line = text.trim();
-  if (!line || !canSpeak()) return;
-  if (gameAudio.muted) return;
-
-  const token = ++speakToken;
-  // If something is already speaking, cancel then speak on next task.
-  // Otherwise speak synchronously (keeps Chromium user-activation happy).
-  if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
-    window.speechSynthesis.cancel();
-    window.setTimeout(() => {
-      if (token !== speakToken || gameAudio.muted) return;
-      speakNow(line);
-    }, 0);
-    return;
-  }
-  speakNow(line);
+export function speakDialogue(_text: string): void {
+  /* TTS off */
 }
 
 ensureVoicesHook();

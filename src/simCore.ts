@@ -351,6 +351,10 @@ function flushLogs(sim: SimCore, events: SimStepEvent[]): void {
   for (const msg of sim.brain.takePendingLogs()) {
     events.push({ kind: 'log', message: msg });
   }
+  for (const phase of sim.brain.takePendingPingReactions()) {
+    // label distinguishes VO cues from apply-time {x,y} and chronicle messages.
+    events.push({ kind: 'godPing', label: phase });
+  }
   for (const msg of sim.brain.takePendingGodSpringLogs()) {
     events.push({ kind: 'godPing', message: msg });
   }

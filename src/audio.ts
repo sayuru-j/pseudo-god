@@ -5,6 +5,68 @@
 
 const AUDIO_STORAGE_KEY = 'totpg.audio.v1';
 
+/** Effort / reaction clips under `public/sounds/the_man/`. */
+export type ManVoiceKind =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'drink'
+  | 'eat'
+  | 'pick'
+  | 'sleep'
+  | 'die';
+
+const MAN_VOICE_FILES: Record<ManVoiceKind, readonly string[]> = {
+  idle: ['man idle - mmm.mp3', 'man idle - mmm 2.mp3'],
+  /** Only the long-walk sigh — played when a sustained walk ends. */
+  walk: ['the man - walking - hfff.mp3'],
+  run: ['the man - running - hhh.mp3', 'the man - running - hhh2.mp3'],
+  drink: [
+    'the man - drinking - ahhh.mp3',
+    'the man - drinking - ahhh (2).mp3',
+  ],
+  eat: ['the man - eating - hmmm.mp3', 'the man - eating - hmmm (2).mp3'],
+  pick: ['the man - picking - hmmm.mp3', 'the man - picking - hmmm 2.mp3'],
+  sleep: [
+    'the man - sleeping - yawn.mp3',
+    'the man - sleeping - yawn (2).mp3',
+  ],
+  die: ['the man - dying - aaah.mp3', 'the man - dying - aaah (2).mp3'],
+};
+
+/** Min gap between plays of the same kind (ms). */
+const MAN_VOICE_GAP_MS: Record<ManVoiceKind, number> = {
+  idle: 9000,
+  walk: 1500,
+  run: 1500,
+  drink: 800,
+  eat: 800,
+  pick: 700,
+  sleep: 4000,
+  die: 2500,
+};
+
+function manVoiceUrl(file: string): string {
+  return `/sounds/the_man/${encodeURIComponent(file)}`;
+}
+
+export type PingReactionPhase = 'notice' | 'observe';
+
+/** VO when the man first notices / arrives at a god spring. */
+const PING_REACTION_FILES: Record<PingReactionPhase, readonly string[]> = {
+  notice: [
+    'the man - Wh-what was that.mp3',
+    'the man - what.mp3',
+    'the man - huh.mp3',
+    'the man -  Did you... hear that.mp3',
+  ],
+  observe: ['the man - hello.mp3', "the man - who's there.mp3"],
+};
+
+function manPingReactionUrl(file: string): string {
+  return `/sounds/the_man/ping-reactions/${encodeURIComponent(file)}`;
+}
+
 interface AudioPrefs {
   volume: number;
   muted: boolean;
@@ -50,6 +112,8 @@ export class GameAudio {
   private readonly lastAt = new Map<string, number>();
   /** Active story/character dialogue buffer source (for cancel). */
   private dialogueSrc: AudioBufferSourceNode | null = null;
+  /** Separate from dialogue so man SFX don't cut VO (and vice versa). */
+  private manVoiceSrc: AudioBufferSourceNode | null = null;
   private readonly dialogueCache = new Map<string, AudioBuffer>();
   userVolume = 0.7;
   muted = false;
@@ -109,6 +173,7 @@ export class GameAudio {
     saveAudioPrefs(this.userVolume, this.muted);
     if (this.muted) {
       this.stopDialogueClip();
+      this.stopManVoice();
       void import('./speech').then((m) => m.cancelDialogueSpeech());
     }
     return this.muted;
@@ -120,6 +185,7 @@ export class GameAudio {
     saveAudioPrefs(this.userVolume, this.muted);
     if (this.muted) {
       this.stopDialogueClip();
+      this.stopManVoice();
       void import('./speech').then((m) => m.cancelDialogueSpeech());
     }
   }
@@ -148,6 +214,100 @@ export class GameAudio {
       await this.playDialogueUrl('/sounds/narrator/narrator_audio_on.mp3');
     } catch (err) {
       console.warn('[audio] audio-on cue failed', err);
+    }
+  }
+
+  /** Stop any in-flight man effort/reaction clip. */
+  stopManVoice(): void {
+    const src = this.manVoiceSrc;
+    this.manVoiceSrc = null;
+    if (!src) return;
+    try {
+      src.onended = null;
+      src.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      src.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * Play a random variant for a man action/locomotion cue.
+   * Fire-and-forget; respects mute and does not interrupt dialogue.
+   */
+  playManVoice(kind: ManVoiceKind): void {
+    const files = MAN_VOICE_FILES[kind];
+    const file = files[Math.floor(Math.random() * files.length)]!;
+    void this.playManSfxUrl(manVoiceUrl(file), {
+      gateId: `manVoice:${kind}`,
+      gapMs: MAN_VOICE_GAP_MS[kind],
+      gain: kind === 'die' ? 1.05 : 0.85,
+    });
+  }
+
+  /**
+   * Reaction VO when the man notices a god ping spring (`notice`)
+   * or arrives beside it to stare (`observe`).
+   */
+  playPingReaction(phase: PingReactionPhase): void {
+    const files = PING_REACTION_FILES[phase];
+    const file = files[Math.floor(Math.random() * files.length)]!;
+    void this.playManSfxUrl(manPingReactionUrl(file), {
+      gateId: `pingReact:${phase}`,
+      gapMs: phase === 'notice' ? 5000 : 4000,
+      gain: 1.05,
+    });
+  }
+
+  private async playManSfxUrl(
+    url: string,
+    opts: { gateId: string; gapMs: number; gain: number },
+  ): Promise<void> {
+    if (!this.gated(opts.gateId, opts.gapMs)) return;
+
+    await this.unlock();
+    if (this.muted || !this.ctx || !this.master) return;
+    if (this.ctx.state !== 'running') {
+      await this.waitUntilRunning(6000);
+      await this.unlock();
+    }
+    const ctxReady = this.ctx;
+    const masterReady = this.master;
+    if (this.muted || !ctxReady || !masterReady || ctxReady.state !== 'running') {
+      return;
+    }
+
+    try {
+      let buffer = this.dialogueCache.get(url);
+      if (!buffer) {
+        const res = await fetch(url);
+        if (!res.ok) {
+          console.warn(`[audio] man sfx HTTP ${res.status}: ${url}`);
+          return;
+        }
+        const raw = await res.arrayBuffer();
+        buffer = await ctxReady.decodeAudioData(raw.slice(0));
+        this.dialogueCache.set(url, buffer);
+      }
+
+      this.stopManVoice();
+      const src = ctxReady.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctxReady.createGain();
+      gain.gain.value = opts.gain;
+      src.connect(gain);
+      gain.connect(masterReady);
+      this.manVoiceSrc = src;
+      src.onended = () => {
+        if (this.manVoiceSrc === src) this.manVoiceSrc = null;
+      };
+      src.start(0);
+    } catch (err) {
+      console.warn('[audio] man sfx failed', url, err);
     }
   }
 

@@ -179,6 +179,8 @@ export class Brain {
   private pendingGodSpringLogs: string[] = [];
   /** Chronicle lines for god empty-inventory (flushed as gold events). */
   private pendingGodEmptyLogs: string[] = [];
+  /** Ping-reaction cues: notice / observe VO, or cancel stare anim. */
+  private pendingPingReactions: Array<'notice' | 'observe' | 'cancel'> = [];
   pendingFloats: FloatingText[] = [];
   lastDecision: BrainDecision = { urgency: 'none', detail: 'idle' };
 
@@ -520,6 +522,12 @@ export class Brain {
     const logs = this.pendingGodEmptyLogs;
     this.pendingGodEmptyLogs = [];
     return logs;
+  }
+
+  takePendingPingReactions(): Array<'notice' | 'observe' | 'cancel'> {
+    const cues = this.pendingPingReactions;
+    this.pendingPingReactions = [];
+    return cues;
   }
 
   /**
@@ -920,6 +928,7 @@ export class Brain {
     this.explorePauseLeft = 0;
     this.craftAccHours = 0;
     this.sleeping = false;
+    this.pendingPingReactions.push('notice');
     if (readDebugPingFlag()) {
       console.info(
         `[godPing] observe-start spring=(${spring.x},${spring.y})`,
@@ -928,6 +937,9 @@ export class Brain {
   }
 
   private abortWonder(): void {
+    if (this.wonderPhase === 'observe') {
+      this.pendingPingReactions.push('cancel');
+    }
     this.wonderSpring = null;
     this.wonderPhase = null;
     this.wonderObserveLeft = 0;
@@ -1068,6 +1080,7 @@ export class Brain {
     this.wonderPhase = 'observe';
     this.wonderObserveLeft = GOD_SPRING_OBSERVE_MINUTES;
     man.action = 'idle';
+    this.pendingPingReactions.push('observe');
     if (readDebugPingFlag()) {
       console.info(`[godPing] observe spring=(${spring.x},${spring.y})`);
     }

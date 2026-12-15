@@ -7,7 +7,8 @@
     "anim": "wakeLook",
     "animFor": 3.5,
     "loop": false,
-    "pauseAfter": 2.4
+    "pauseAfter": 2.4,
+    "wait_until_dialogue_says": 1
   },
   {
     "type": "say",
@@ -15,7 +16,7 @@
     "text": "Who... am I?",
     "audio": "dialogues/who am I.mp3",
     "anim": "wakeStand",
-    "animFor": 5,
+    "animFor": 4,
     "loop": false,
     "wait_until_dialogue_says": 1.5,
     "pauseAfter": 2.0
@@ -26,7 +27,7 @@
     "text": "It's so cold... and so dark.",
     "audio": "dialogues/It's so cold... and so dark..mp3",
     "anim": "feelCold",
-    "animFor": 4.5,
+    "animFor": 3.5,
     "loop": true,
     "pauseAfter": 2.8
   },

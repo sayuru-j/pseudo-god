@@ -163,7 +163,7 @@ function debugPingEnabled(): boolean {
     return false;
   }
 }
-import { gameAudio } from '../audio';
+import { gameAudio, type ManVoiceKind } from '../audio';
 import { loadPlaySettings, savePlaySettings } from '../playSettings';
 import {
   cancelDialogueSpeech,
@@ -267,6 +267,35 @@ const MAN_PACK: { key: ManAnimKey; url: string; prefer: RegExp }[] = [
 ];
 
 const LOCO_KEYS: ReadonlySet<ManAnimKey> = new Set(['walk', 'sickWalk', 'run']);
+
+/** Continuous walk/sickWalk seconds before the end-of-walk `hfff` can fire. */
+const LONG_WALK_VOICE_SEC = 4;
+
+/** Map mixer keys → `public/sounds/the_man` effort clips (walk is end-of-bout only). */
+function manVoiceForAnim(key: ManAnimKey): ManVoiceKind | null {
+  switch (key) {
+    case 'idle':
+      return 'idle';
+    case 'run':
+      return 'run';
+    case 'drink':
+      return 'drink';
+    case 'eat':
+      return 'eat';
+    case 'pick':
+      return 'pick';
+    case 'sleep':
+      return 'sleep';
+    case 'die':
+      return 'die';
+    default:
+      return null;
+  }
+}
+
+function isWalkAnim(key: ManAnimKey | null): boolean {
+  return key === 'walk' || key === 'sickWalk';
+}
 
 /**
  * Native stance-foot ground speed (world units / second) at mixer timeScale 1.
@@ -566,6 +595,8 @@ export class Renderer3D {
   private animKey: ManAnimKey | null = null;
   /** Story / dialogue override — wins over sim `man.action` while set. */
   private forcedAnimKey: ManAnimKey | null = null;
+  /** When true, skip `the_man` SFX for the current forced clip (intro sleep). */
+  private suppressManVoice = false;
   private limbs: LowPolyLimbs | null = null;
   private walkPhase = 0;
   private walkBlend = 0;
@@ -578,6 +609,10 @@ export class Renderer3D {
   private displayReady = false;
   /** Accumulator for once-per-second anim diagnostics while moving. */
   private animLogAcc = 0;
+  /** Re-fire run effort SFX while sprint holds. */
+  private manVoiceAcc = 0;
+  /** Seconds spent in the current walk/sickWalk bout (for end `hfff`). */
+  private walkBoutSec = 0;
   /** Smoothed locomotion mixer.timeScale (groundSpeed / clip native speed). */
   private locoTimeScale = 1;
   /** False until the first real step of a walk/run bout, so we snap instead of gliding in. */
@@ -840,13 +875,15 @@ export class Renderer3D {
   /**
    * Force a mixer clip (story intro, etc.). Pass null to return to sim-driven anim.
    * Unknown names are ignored. `loop: true` repeats for authored `animFor` beats.
+   * `silent: true` skips man SFX for this forced clip (opening sleep only).
    */
   setForcedManAnim(
     key: string | null,
-    opts?: { loop?: boolean },
+    opts?: { loop?: boolean; silent?: boolean },
   ): void {
     if (key == null) {
       this.forcedAnimKey = null;
+      this.suppressManVoice = false;
       return;
     }
     if (!STORY_ANIM_KEYS.has(key)) {
@@ -860,6 +897,7 @@ export class Renderer3D {
       return;
     }
     this.forcedAnimKey = anim;
+    this.suppressManVoice = opts?.silent === true;
     if (opts?.loop === true) {
       action.setLoop(THREE.LoopRepeat, Infinity);
       action.clampWhenFinished = false;
@@ -4702,11 +4740,30 @@ export class Renderer3D {
         next.setEffectiveWeight(1);
         if (!next.isRunning()) next.play();
       }
+      if (isWalkAnim(key) && locoSpeed > 0.04) {
+        this.walkBoutSec += Math.max(0, dt);
+      }
+      // Periodic effort breaths while running only (walk `hfff` is end-of-bout).
+      if (key === 'run' && locoSpeed > 0.04) {
+        this.manVoiceAcc += Math.max(0, dt);
+        if (this.manVoiceAcc >= 1.55) {
+          this.manVoiceAcc = 0;
+          this.cueManVoice(key);
+        }
+      }
       return;
     }
     const prevKey = this.animKey;
     const prev = prevKey ? this.manActions.get(prevKey) : undefined;
+    // Long walk ending → single `hfff` sigh (not during the stride).
+    if (isWalkAnim(prevKey) && !isWalkAnim(key) && this.walkBoutSec >= LONG_WALK_VOICE_SEC) {
+      gameAudio.playManVoice('walk');
+    }
     this.animKey = key;
+    this.manVoiceAcc = 0;
+    if (!isWalkAnim(key)) this.walkBoutSec = 0;
+    else if (!isWalkAnim(prevKey)) this.walkBoutSec = 0;
+    this.cueManVoice(key);
 
     next.enabled = true;
     if (prev && prev !== next) {
@@ -4719,6 +4776,16 @@ export class Renderer3D {
       }
       next.reset().setEffectiveWeight(1).fadeIn(LOCO_FADE).play();
     }
+  }
+
+  /** Play matching `the_man` SFX for the active clip (gated inside gameAudio). */
+  private cueManVoice(key: ManAnimKey): void {
+    if (this.suppressManVoice) return;
+    const kind = manVoiceForAnim(key);
+    if (!kind) return;
+    // Idle mmm only sometimes so stands aren't chatty.
+    if (kind === 'idle' && Math.random() > 0.35) return;
+    gameAudio.playManVoice(kind);
   }
 
   /** Once per second while moving: clip names, active action, weight. */

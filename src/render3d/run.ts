@@ -188,7 +188,7 @@ export async function runRenderer3D(
     if (sim?.man?.alive) {
       sim.man.action = 'sleep';
     }
-    view.setForcedManAnim('sleep');
+    view.setForcedManAnim('sleep', { silent: true });
   };
 
   const endStoryIntroHold = (): void => {
@@ -1341,6 +1341,20 @@ export async function runRenderer3D(
         waitUntilDialogueSaysMs: ev.waitUntilDialogueSaysMs,
         pauseAfterMs: ev.pauseAfterMs,
       });
+      return;
+    }
+    if (ev.kind === 'godPing') {
+      if (ev.label === 'notice' || ev.label === 'observe') {
+        gameAudio.playPingReaction(ev.label);
+        if (ev.label === 'observe') {
+          view.setForcedManAnim('alertLook', { loop: true });
+        }
+        return;
+      }
+      if (ev.label === 'cancel' || ev.message) {
+        // Aborted stare, or wonder finished (chronicle).
+        view.setForcedManAnim(null);
+      }
       return;
     }
     if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
