@@ -77,17 +77,18 @@ function tileElevation(world: World, x: number, y: number, type: TileType): numb
     const smooth = t * t * (3 - 2 * t)
     return SEA_LEVEL - (SEA_SHELF + (POND_DEEP - SEA_SHELF) * smooth)
   }
-  const span = Math.max(1e-4, world.landHMax - world.landHMin)
-  const t = (world.heightAt(x, y) - world.landHMin) / span
-  const clamped = t < 0 ? 0 : t > 1 ? 1 : t
-  return 0.22 + clamped * 2.15
+  return 0.22 + landT(world, x, y, type) * 2.15
 }
 
 /** 0..1 normalised land height of a tile (0 for water). */
 function landT(world: World, x: number, y: number, type: TileType): number {
   if (type === 'sea' || type === 'freshwater') return 0
-  const span = Math.max(1e-4, world.landHMax - world.landHMin)
-  const t = (world.heightAt(x, y) - world.landHMin) / span
+  // Use a fixed scale for authored heights so a uniform meadow still has relief
+  // above the beach band, even on maps with no low or high tiles.
+  const min = world.isCustomMap ? 0.05 : world.landHMin
+  const max = world.isCustomMap ? 0.75 : world.landHMax
+  const span = Math.max(1e-4, max - min)
+  const t = (world.heightAt(x, y) - min) / span
   return t < 0 ? 0 : t > 1 ? 1 : t
 }
 
@@ -546,9 +547,11 @@ export class IslandTerrain {
     this.tileElev = new Float32Array(size * size)
     this.depth = new Float32Array(size * size)
 
-    // Keep the same DataTexture objects (shaders close over them). Swap the
-    // CPU image and flag needsUpdate — do not dispose (that left a 1×1 GPU
-    // upload so elevationNode read ~0 and the island shaded as seabed).
+    // Release the old GPU allocation without replacing the DataTexture objects
+    // the materials reference. needsUpdate alone only uploads to the old size.
+    this.dataTexture.dispose()
+    this.biomeTexture.dispose()
+    this.elevationTexture.dispose()
     this.dataTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
     this.dataTexture.needsUpdate = true
     this.biomeTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
@@ -565,8 +568,8 @@ export class IslandTerrain {
    * Continuous heightfield: tile samples → 4× bicubic upsample → 2 Gaussian
    * blurs → coast-only domain warp (~0.6 tiles) → slope clamp (~25°).
    * Mesh, water depth, beach band and grass all read this same field.
-   * Gameplay stays on the tile grid; at each tile centre, water tiles stay
-   * below sea level and land tiles stay above it (soft nudge, no cell clamp).
+   * The final shore follows the tile grid so water and traversable land remain
+   * visible, including narrow channels and paths in hand-authored maps.
    */
   private computeHeights(): void {
     const world = this.world
@@ -672,8 +675,12 @@ export class IslandTerrain {
         const n2 = valueNoise2D(warpSeed2, wx * 0.07 + 17.3, wz * 0.07 + 9.1)
         const sx = wx - 0.5 + (n1 - 0.5) * COAST_WARP * coastW
         const sz = wz - 0.5 + (n2 - 0.5) * COAST_WARP * coastW
-        const landness = Math.min(1, Math.max(0, sampleBicubic(softMask, sx, sz)))
         const landH = sampleBicubic(softElev, sx, sz)
+        if (world.isCustomMap) {
+          raw[gz * grid + gx] = landH
+          continue
+        }
+        const landness = Math.min(1, Math.max(0, sampleBicubic(softMask, sx, sz)))
         const edge = landness * landness * (3 - 2 * landness)
         // Bed from sampled elevation when already underwater, else deep shelf.
         const bed = landH < SEA_LEVEL ? landH : SEA_LEVEL - SEA_DEEP
@@ -689,46 +696,85 @@ export class IslandTerrain {
       if (!Number.isFinite(heights[i]!)) heights[i] = SEA_LEVEL - SEA_DEEP
     }
 
-    // Cap slope ≈ 25° so banks never read as vertical purple-shadow walls.
-    const cell = 1 / TERRAIN_RES
-    const maxDh = MAX_COAST_SLOPE * cell
-    for (let pass = 0; pass < 2; pass++) {
+    const maxDh = MAX_COAST_SLOPE / TERRAIN_RES
+    if (world.isCustomMap) {
+      // The blurred relief can swallow a narrow path or fill a small pond.
+      // Use the authored mask for the sign, including between tile centres.
+      // Reuse the raw buffer for heights relative to the waterline.
+      for (let gz = 0; gz < grid; gz++) {
+        for (let gx = 0; gx < grid; gx++) {
+          const mask = sampleBicubic(landMask, gx / TERRAIN_RES - 0.5, gz / TERRAIN_RES - 0.5)
+          const shore = Math.max(-1, Math.min(1, 2 * mask - 1))
+          const i = gz * grid + gx
+          const relief = Math.max(SEA_SHELF, Math.sign(shore) * (heights[i]! - SEA_LEVEL))
+          raw[i] = shore * relief
+        }
+      }
+
+      // Each end of an edge that crosses the waterline gets half the slope
+      // budget. Spread that limit inland and offshore without changing signs.
       for (let gz = 0; gz < grid; gz++) {
         for (let gx = 0; gx < grid; gx++) {
           const i = gz * grid + gx
-          let h = heights[i]!
-          if (gx > 0) {
-            const n = heights[i - 1]!
-            if (h - n > maxDh) h = n + maxDh
-            else if (n - h > maxDh) h = n - maxDh
-          }
-          if (gz > 0) {
-            const n = heights[i - grid]!
-            if (h - n > maxDh) h = n + maxDh
-            else if (n - h > maxDh) h = n - maxDh
-          }
-          heights[i] = h
+          const h = raw[i]!
+          const crossesWaterline =
+            (gx > 0 && h * raw[i - 1]! < 0) ||
+            (gx < grid - 1 && h * raw[i + 1]! < 0) ||
+            (gz > 0 && h * raw[i - grid]! < 0) ||
+            (gz < grid - 1 && h * raw[i + grid]! < 0)
+          heights[i] = crossesWaterline ? Math.min(Math.abs(h), maxDh / 2) : Math.abs(h)
         }
       }
-    }
-
-    // Soft tile-centre agreement with the sim (no whole-cell clamp = no stairs).
-    for (let ty = 0; ty < size; ty++) {
-      for (let tx = 0; tx < size; tx++) {
-        const type = world.get(tx, ty)
-        const cx = Math.round((tx + 0.5) * TERRAIN_RES)
-        const cz = Math.round((ty + 0.5) * TERRAIN_RES)
-        if (cx < 0 || cz < 0 || cx >= grid || cz >= grid) continue
-        const i = cz * grid + cx
-        const h = heights[i]!
-        if (type === 'sea' || type === 'freshwater') {
-          if (h >= SEA_LEVEL - 0.01) {
-            const bed =
-              type === 'freshwater' ? SEA_LEVEL - POND_DEEP * 0.45 : SEA_LEVEL - SEA_SHELF
-            heights[i] = Math.min(h, bed)
+      for (let i = 0; i < heights.length; i++) {
+        if (i % grid > 0) heights[i] = Math.min(heights[i]!, heights[i - 1]! + maxDh)
+        if (i >= grid) heights[i] = Math.min(heights[i]!, heights[i - grid]! + maxDh)
+      }
+      for (let i = heights.length - 1; i >= 0; i--) {
+        if (i % grid < grid - 1) heights[i] = Math.min(heights[i]!, heights[i + 1]! + maxDh)
+        if (i + grid < heights.length) heights[i] = Math.min(heights[i]!, heights[i + grid]! + maxDh)
+      }
+      for (let i = 0; i < heights.length; i++) {
+        heights[i] = SEA_LEVEL + Math.sign(raw[i]!) * heights[i]!
+      }
+    } else {
+      // Cap slope ≈ 25° so banks never read as vertical purple-shadow walls.
+      for (let pass = 0; pass < 2; pass++) {
+        for (let gz = 0; gz < grid; gz++) {
+          for (let gx = 0; gx < grid; gx++) {
+            const i = gz * grid + gx
+            let h = heights[i]!
+            if (gx > 0) {
+              const n = heights[i - 1]!
+              if (h - n > maxDh) h = n + maxDh
+              else if (n - h > maxDh) h = n - maxDh
+            }
+            if (gz > 0) {
+              const n = heights[i - grid]!
+              if (h - n > maxDh) h = n + maxDh
+              else if (n - h > maxDh) h = n - maxDh
+            }
+            heights[i] = h
           }
-        } else if (h < SEA_LEVEL + 0.03) {
-          heights[i] = SEA_LEVEL + 0.04
+        }
+      }
+      // Soft tile-centre agreement with the sim (no whole-cell clamp = no stairs).
+      for (let ty = 0; ty < size; ty++) {
+        for (let tx = 0; tx < size; tx++) {
+          const type = world.get(tx, ty)
+          const cx = Math.round((tx + 0.5) * TERRAIN_RES)
+          const cz = Math.round((ty + 0.5) * TERRAIN_RES)
+          if (cx < 0 || cz < 0 || cx >= grid || cz >= grid) continue
+          const i = cz * grid + cx
+          const h = heights[i]!
+          if (type === 'sea' || type === 'freshwater') {
+            if (h >= SEA_LEVEL - 0.01) {
+              const bed =
+                type === 'freshwater' ? SEA_LEVEL - POND_DEEP * 0.45 : SEA_LEVEL - SEA_SHELF
+              heights[i] = Math.min(h, bed)
+            }
+          } else if (h < SEA_LEVEL + 0.03) {
+            heights[i] = SEA_LEVEL + 0.04
+          }
         }
       }
     }

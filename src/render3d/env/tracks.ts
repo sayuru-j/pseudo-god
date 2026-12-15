@@ -123,7 +123,8 @@ export class Tracks {
     this.trampleSize = next
     this.trampleData = new Uint8Array(next * next)
     this.resetStampHistory()
-    // Mutate the existing DataTexture so grass/snow nodes keep sampling it.
+    // Release the old GPU allocation and keep the texture used by grass/snow.
+    this.trampleTexture.dispose()
     const image = this.trampleTexture.image as { data: Uint8Array; width: number; height: number }
     image.data = this.trampleData
     image.width = next

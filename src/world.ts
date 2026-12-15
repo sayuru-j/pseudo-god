@@ -231,7 +231,8 @@ export interface CustomWorldMap {
 export class World {
   readonly size: number;
   readonly tiles: TileType[][];
-  /** Height field from worldgen (lower = wetter). */
+  readonly isCustomMap: boolean;
+  /** Height field in generator units (lower = wetter). */
   readonly height: number[][];
   /** Min/max height among land tiles (for elevation shading). */
   readonly landHMin: number;
@@ -266,11 +267,12 @@ export class World {
   private readonly godSprings = new Set<string>();
 
   constructor(seed = 42, custom?: CustomWorldMap) {
+    this.isCustomMap = custom !== undefined;
     if (custom) {
       this.seed = seed >>> 0;
       this.size = custom.size;
       this.tiles = custom.tiles.map((row) => row.slice());
-      this.height = heightFromCustomTiles(this.tiles, this.seed);
+      this.height = heightFromCustomTiles(this.tiles);
       this.spawn = { x: custom.start.x, y: custom.start.y };
     } else {
       const generated = generateIsland(seed);
@@ -1177,28 +1179,36 @@ export class World {
   }
 }
 
-/** Synthetic height for story maps (sea low, land mid, freshwater slightly lower). */
-function heightFromCustomTiles(tiles: TileType[][], seed: number): number[][] {
+/** Base elevations on the generator's scale, with sea level at 0.05. */
+function heightFromCustomTiles(tiles: TileType[][]): number[][] {
   const size = tiles.length;
-  const rng = createRng(seed ^ 0xc0ffee);
-  const height: number[][] = [];
-  for (let y = 0; y < size; y++) {
-    const row: number[] = [];
-    for (let x = 0; x < size; x++) {
-      const t = tiles[y]![x]!;
-      if (t === 'sea') {
-        row.push(0.02 + rng() * 0.04);
-      } else if (t === 'freshwater') {
-        row.push(0.12 + rng() * 0.04);
-      } else if (t === 'sand') {
-        row.push(0.22 + rng() * 0.05);
-      } else if (t === 'stone') {
-        row.push(0.55 + rng() * 0.1);
-      } else {
-        row.push(0.32 + rng() * 0.12);
+  let height: number[][] = tiles.map((row) =>
+    row.map((type) => {
+      switch (type) {
+        case 'sea': return 0;
+        case 'freshwater': return 0.12;
+        case 'sand': return 0.14;
+        case 'stone': return 0.6;
+        default: return 0.42;
       }
-    }
-    height.push(row);
+    }),
+  );
+
+  // Three binomial blur passes, with the edge samples extended past the grid.
+  for (let pass = 0; pass < 3; pass++) {
+    height = height.map((row, y) => {
+      const above = height[Math.max(0, y - 1)]!;
+      const below = height[Math.min(size - 1, y + 1)]!;
+      return row.map((value, x) => {
+        const left = Math.max(0, x - 1);
+        const right = Math.min(size - 1, x + 1);
+        return (
+          above[left]! + 2 * above[x]! + above[right]! +
+          2 * row[left]! + 4 * value + 2 * row[right]! +
+          below[left]! + 2 * below[x]! + below[right]!
+        ) / 16;
+      });
+    });
   }
   return height;
 }
