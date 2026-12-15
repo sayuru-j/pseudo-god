@@ -1301,6 +1301,10 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   background: var(--thirst);
 }
 
+#play-stats .play-stat-fill.hunger {
+  background: var(--hunger);
+}
+
 /* Empty Play: inventory (bottom-left icon; panel opens upward). */
 #play-inventory {
   position: absolute;

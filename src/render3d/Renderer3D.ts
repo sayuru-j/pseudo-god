@@ -59,6 +59,21 @@ const EMPTY_PLAY_THIRST_PER_S =
 /** Milder sweat than energy — active day gets thirsty, not empty in minutes. */
 const EMPTY_PLAY_THIRST_WALK_MULT = 2;
 const EMPTY_PLAY_THIRST_RUN_MULT = 4;
+/**
+ * Hunger is a deficit meter (0 = full, 100 = starving).
+ * Adventure-aligned: 0→100 over 48 game hours at idle (~2 days without food).
+ */
+const EMPTY_PLAY_HUNGER_MAX = 100;
+const EMPTY_PLAY_HUNGER_PER_S =
+  EMPTY_PLAY_HUNGER_MAX / 48 / REAL_SECONDS_PER_GAME_HOUR;
+/** Activity burns a little appetite (milder than thirst sweat). */
+const EMPTY_PLAY_HUNGER_WALK_MULT = 1.5;
+const EMPTY_PLAY_HUNGER_RUN_MULT = 3;
+/** Blue berry Eat relief (Adventure berryHungerRelief). */
+const EMPTY_PLAY_BERRY_HUNGER_RELIEF = 30;
+/** Red berry Eat hits (Adventure poisonEnergyDrain / poisonThirstHit). */
+const EMPTY_PLAY_POISON_ENERGY_DRAIN = 35;
+const EMPTY_PLAY_POISON_THIRST_HIT = 25;
 /** How close (tiles) to freshwater to show Drink. */
 const EMPTY_PLAY_DRINK_RANGE = 1.35;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
@@ -339,10 +354,15 @@ export class Renderer3D {
   private emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
   /** Deficit: 0 quenched → {@link EMPTY_PLAY_THIRST_MAX} desperate. */
   private emptyPlayThirst = 0;
+  /** Deficit: 0 full → {@link EMPTY_PLAY_HUNGER_MAX} starving. */
+  private emptyPlayHunger = 0;
   private emptyPlayStatsEl: HTMLDivElement | null = null;
   private emptyPlayEnergyFill: HTMLDivElement | null = null;
   private emptyPlayThirstFill: HTMLDivElement | null = null;
+  private emptyPlayHungerFill: HTMLDivElement | null = null;
   private emptyPlayDeathEl: HTMLDivElement | null = null;
+  /** Berry kind being eaten (effects apply when the eat clip finishes). */
+  private emptyPlayPendingEat: EmptyPlayInvEntry['id'] | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -665,6 +685,8 @@ export class Renderer3D {
       this.emptyPlayInvOpen = false;
       this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
       this.emptyPlayThirst = 0;
+      this.emptyPlayHunger = 0;
+      this.emptyPlayPendingEat = null;
       this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
       this.updateEmptyPlayClockUi();
@@ -685,6 +707,7 @@ export class Renderer3D {
       this.emptyPlayNearBerry = null;
       this.emptyPlayNearWater = null;
       this.emptyPlayPendingEmpty = null;
+      this.emptyPlayPendingEat = null;
       this.emptyPlayAnimRemainS = 0;
       this.emptyPlayAnimKind = null;
       this.emptyPlaySleepTotalS = 0;
@@ -693,6 +716,7 @@ export class Renderer3D {
       this.emptyPlayInvOpen = false;
       this.emptyPlayEnergy = EMPTY_PLAY_ENERGY_MAX;
       this.emptyPlayThirst = 0;
+      this.emptyPlayHunger = 0;
       this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
       this.removeEmptyPlayStatsUi();
@@ -940,11 +964,24 @@ export class Renderer3D {
     thirstBar.appendChild(thirstFill);
     thirstRow.append(thirstLabel, thirstBar);
 
-    el.append(energyRow, thirstRow);
+    const hungerRow = document.createElement('div');
+    hungerRow.className = 'play-stat';
+    const hungerLabel = document.createElement('label');
+    hungerLabel.textContent = 'Hunger';
+    const hungerBar = document.createElement('div');
+    hungerBar.className = 'play-stat-bar';
+    const hungerFill = document.createElement('div');
+    hungerFill.className = 'play-stat-fill hunger';
+    hungerFill.style.width = '0%';
+    hungerBar.appendChild(hungerFill);
+    hungerRow.append(hungerLabel, hungerBar);
+
+    el.append(energyRow, thirstRow, hungerRow);
     parent.appendChild(el);
     this.emptyPlayStatsEl = el;
     this.emptyPlayEnergyFill = energyFill;
     this.emptyPlayThirstFill = thirstFill;
+    this.emptyPlayHungerFill = hungerFill;
   }
 
   private removeEmptyPlayStatsUi(): void {
@@ -952,6 +989,7 @@ export class Renderer3D {
     this.emptyPlayStatsEl = null;
     this.emptyPlayEnergyFill = null;
     this.emptyPlayThirstFill = null;
+    this.emptyPlayHungerFill = null;
   }
 
   private updateEmptyPlayStatsUi(): void {
@@ -977,6 +1015,18 @@ export class Renderer3D {
       thirstFill.parentElement?.parentElement?.setAttribute(
         'title',
         `Thirst ${Math.round(this.emptyPlayThirst)} / ${EMPTY_PLAY_THIRST_MAX}`,
+      );
+    }
+    const hungerFill = this.emptyPlayHungerFill;
+    if (hungerFill) {
+      const pct = Math.min(
+        100,
+        Math.max(0, (this.emptyPlayHunger / EMPTY_PLAY_HUNGER_MAX) * 100),
+      );
+      hungerFill.style.width = `${pct}%`;
+      hungerFill.parentElement?.parentElement?.setAttribute(
+        'title',
+        `Hunger ${Math.round(this.emptyPlayHunger)} / ${EMPTY_PLAY_HUNGER_MAX}`,
       );
     }
   }
@@ -1032,15 +1082,41 @@ export class Renderer3D {
     }
   }
 
-  /** Thirst (and later needs) death — play die clip and lock controls. */
-  private killEmptyPlay(cause: 'thirst'): void {
+  /**
+   * Tick hunger (deficit). Rises while awake *and* asleep; activity burns a bit more.
+   */
+  private tickEmptyPlayHunger(
+    dt: number,
+    mode: 'idle' | 'walk' | 'run',
+  ): void {
+    const man = this.emptyPlayMan;
+    if (!man?.alive || dt <= 0) return;
+    const mult =
+      mode === 'run'
+        ? EMPTY_PLAY_HUNGER_RUN_MULT
+        : mode === 'walk'
+          ? EMPTY_PLAY_HUNGER_WALK_MULT
+          : 1;
+    this.emptyPlayHunger = Math.min(
+      EMPTY_PLAY_HUNGER_MAX,
+      Math.max(0, this.emptyPlayHunger + EMPTY_PLAY_HUNGER_PER_S * mult * dt),
+    );
+    if (this.emptyPlayHunger >= EMPTY_PLAY_HUNGER_MAX) {
+      this.killEmptyPlay('hunger');
+    }
+  }
+
+  /** Needs death — play die clip and lock controls. */
+  private killEmptyPlay(cause: 'thirst' | 'hunger'): void {
     const man = this.emptyPlayMan;
     if (!man || !man.alive) return;
     this.emptyPlayAnimKind = null;
     this.emptyPlayAnimRemainS = 0;
     this.emptyPlaySleepTotalS = 0;
     this.emptyPlayPendingEmpty = null;
-    this.emptyPlayThirst = EMPTY_PLAY_THIRST_MAX;
+    this.emptyPlayPendingEat = null;
+    if (cause === 'thirst') this.emptyPlayThirst = EMPTY_PLAY_THIRST_MAX;
+    if (cause === 'hunger') this.emptyPlayHunger = EMPTY_PLAY_HUNGER_MAX;
     man.alive = false;
     man.action = 'dead';
     man.deathCause = cause;
@@ -1053,9 +1129,13 @@ export class Renderer3D {
       die.setEffectiveWeight(1);
       die.play();
     }
-    this.ensureEmptyPlayDeathUi(
-      cause === 'thirst' ? 'Died of thirst' : 'Died',
-    );
+    const message =
+      cause === 'hunger'
+        ? 'Died of hunger'
+        : cause === 'thirst'
+          ? 'Died of thirst'
+          : 'Died';
+    this.ensureEmptyPlayDeathUi(message);
     this.updateEmptyPlayStatsUi();
     this.updateEmptyPlayActionUi();
     this.updateEmptyPlayDefaultActionsUi();
@@ -1091,6 +1171,7 @@ export class Renderer3D {
     if (alive) {
       this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
       this.tickEmptyPlayThirst(realSeconds, 'idle');
+      this.tickEmptyPlayHunger(realSeconds, 'idle');
     }
     if (alive && this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
@@ -1100,11 +1181,8 @@ export class Renderer3D {
         if (kind === 'sleep') this.wakeEmptyPlaySleep();
         else if (kind === 'pick') this.finishEmptyPlayPick();
         else if (kind === 'drink') this.finishEmptyPlayDrink();
-        else if (kind === 'eat') {
-          const eat = this.manActions.get('eat');
-          if (eat) eat.timeScale = 1;
-          if (this.emptyPlayMan) this.emptyPlayMan.action = 'idle';
-        } else if (this.emptyPlayMan) {
+        else if (kind === 'eat') this.finishEmptyPlayEat();
+        else if (this.emptyPlayMan) {
           this.emptyPlayMan.action = 'idle';
         }
       }
@@ -1543,7 +1621,10 @@ export class Renderer3D {
 
   private emptyPlayEatAt(index: number): void {
     const man = this.emptyPlayMan;
-    if (!man || this.emptyPlayIsBusy()) return;
+    if (!man || !man.alive || this.emptyPlayIsBusy()) return;
+    const entry = this.emptyPlayInventory[index];
+    if (!entry) return;
+    const eatId = entry.id;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
 
@@ -1552,6 +1633,7 @@ export class Renderer3D {
     this.emptyPlayAnimRemainS = EMPTY_PLAY_EAT_DURATION_S;
     this.emptyPlayAnimKind = 'eat';
     this.emptyPlayPendingEmpty = null;
+    this.emptyPlayPendingEat = eatId;
     man.action = 'eat';
     man.moveT = 1;
     if (eat) {
@@ -1561,6 +1643,43 @@ export class Renderer3D {
       eat.play();
     }
     this.animKey = null;
+    this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
+  }
+
+  /** After eat clip: blue berry fills hunger; red berry poisons. */
+  private finishEmptyPlayEat(): void {
+    const eat = this.manActions.get('eat');
+    if (eat) eat.timeScale = 1;
+    this.emptyPlayAnimKind = null;
+    const id = this.emptyPlayPendingEat;
+    this.emptyPlayPendingEat = null;
+    if (this.emptyPlayMan) this.emptyPlayMan.action = 'idle';
+    if (!id || !this.emptyPlayMan?.alive) {
+      this.updateEmptyPlayActionUi();
+      this.updateEmptyPlayDefaultActionsUi();
+      return;
+    }
+    if (id === 'berry') {
+      this.emptyPlayHunger = Math.max(
+        0,
+        this.emptyPlayHunger - EMPTY_PLAY_BERRY_HUNGER_RELIEF,
+      );
+    } else if (id === 'red-berry') {
+      this.emptyPlayEnergy = Math.max(
+        0,
+        this.emptyPlayEnergy - EMPTY_PLAY_POISON_ENERGY_DRAIN,
+      );
+      this.emptyPlayThirst = Math.min(
+        EMPTY_PLAY_THIRST_MAX,
+        this.emptyPlayThirst + EMPTY_PLAY_POISON_THIRST_HIT,
+      );
+      if (this.emptyPlayThirst >= EMPTY_PLAY_THIRST_MAX) {
+        this.killEmptyPlay('thirst');
+        return;
+      }
+    }
+    this.updateEmptyPlayStatsUi();
     this.updateEmptyPlayActionUi();
     this.updateEmptyPlayDefaultActionsUi();
   }
@@ -1823,9 +1942,7 @@ export class Renderer3D {
         } else if (kind === 'drink') {
           this.finishEmptyPlayDrink();
         } else if (kind === 'eat') {
-          const eat = this.manActions.get('eat');
-          if (eat) eat.timeScale = 1;
-          this.updateEmptyPlayDefaultActionsUi();
+          this.finishEmptyPlayEat();
         } else {
           this.updateEmptyPlayDefaultActionsUi();
         }
@@ -1895,9 +2012,10 @@ export class Renderer3D {
             ? 'walk'
             : 'idle';
       this.tickEmptyPlayEnergy(safeDt, energyMode);
-      // Thirst rises awake and asleep; walk/run sweat (×2 / ×4).
-      const thirstMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
-      this.tickEmptyPlayThirst(safeDt, thirstMode);
+      // Thirst / hunger rise awake and asleep; activity burns more.
+      const needMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
+      this.tickEmptyPlayThirst(safeDt, needMode);
+      this.tickEmptyPlayHunger(safeDt, needMode);
     }
     this.updateEmptyPlayStatsUi();
 
