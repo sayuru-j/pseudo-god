@@ -10,6 +10,8 @@ export interface MainMenuCallbacks {
   onEditorNew: (size: number) => void;
   /** Open the map editor loading `/stories/<id>/map.json`. */
   onEditorOpen: (id: string) => void;
+  /** Open an empty Three.js environment. */
+  onPlay: () => void;
   onOpenRecorderSettings: () => void;
   rollSeed: () => number;
 }
@@ -68,6 +70,7 @@ export class MainMenu {
             />
           </h1>
           <nav class="menu-nav" aria-label="Main menu">
+            <button type="button" class="menu-btn" data-menu-play>Play</button>
             <button type="button" class="menu-btn" data-menu-adventure>Adventure</button>
             <button type="button" class="menu-btn" data-menu-story>Story</button>
             <button type="button" class="menu-btn" data-menu-editor>Editor</button>
@@ -120,6 +123,9 @@ export class MainMenu {
     this.mainNav = this.root.querySelector('[aria-label="Main menu"]')!;
     this.seedInput = this.root.querySelector('[data-adventure-seed]')!;
 
+    this.root.querySelector('[data-menu-play]')!.addEventListener('click', () => {
+      this.callbacks.onPlay();
+    });
     this.root.querySelector('[data-menu-adventure]')!.addEventListener('click', () => {
       this.setSubPanel('adventure');
       queueMicrotask(() => this.seedInput.focus());

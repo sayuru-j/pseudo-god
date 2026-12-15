@@ -916,12 +916,21 @@ body {
 #app.app-menu #hover-label,
 #app.app-menu #thought-bubble,
 #app.app-menu #vid-toolbar,
-#app.app-menu #vid-rec-badge {
+#app.app-menu #vid-rec-badge,
+#app.app-empty-play #hud,
+#app.app-empty-play #hover-label,
+#app.app-empty-play #thought-bubble,
+#app.app-empty-play #vid-toolbar,
+#app.app-empty-play #vid-rec-badge,
+#app.app-empty-play #map-editor,
+#app.app-empty-play #cine-panel,
+#app.app-empty-play #photo-overlay,
+#app.app-empty-play #photo-flash {
   visibility: hidden !important;
   pointer-events: none !important;
 }
 
-body:has(#app.app-menu, #pause-menu:not([hidden])) > #r3d-stats {
+body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-stats {
   display: none;
 }
 

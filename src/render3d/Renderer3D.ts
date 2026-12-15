@@ -230,6 +230,10 @@ export class Renderer3D {
   /** Numbered ping markers for the Story map editor timeline. */
   private readonly editorPingRoot = new THREE.Group();
   private readonly editorPingMeshes: THREE.Mesh[] = [];
+  /** Menu Play: hide world content for an empty Three.js view. */
+  private emptyPlay = false;
+  private readonly emptyPlayHidden: { obj: THREE.Object3D; visible: boolean }[] =
+    [];
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -426,8 +430,47 @@ export class Renderer3D {
 
   /** Show/hide the man (and outline ghosts) for menu backdrop. */
   setManVisible(on: boolean): void {
+    if (this.emptyPlay) return;
     this.manGroup.visible = on;
     this.manOutline.setEnabled(on);
+  }
+
+  /**
+   * Empty Play mode: hide all scene content except the ambient light so the
+   * canvas is a blank Three.js environment. Restores prior visibility on exit.
+   */
+  setEmptyPlay(on: boolean): void {
+    if (this.emptyPlay === on) return;
+    this.emptyPlay = on;
+    if (on) {
+      this.emptyPlayHidden.length = 0;
+      for (const child of this.scene.children) {
+        if (child === this.amb) continue;
+        this.emptyPlayHidden.push({ obj: child, visible: child.visible });
+        child.visible = false;
+      }
+      this.manOutline.setEnabled(false);
+      this.renderer.setClearColor(0x1a2332, 1);
+      this.cam.setFollow(false);
+      this.cam.setOrbit(false);
+      this.cam.focus.set(0, 0, 0);
+      this.cam.setFraming({
+        baseRatio: 0.55,
+        phi: Math.PI * 0.3,
+        theta: Math.PI * 0.25,
+        immediate: true,
+      });
+    } else {
+      for (const entry of this.emptyPlayHidden) {
+        entry.obj.visible = entry.visible;
+      }
+      this.emptyPlayHidden.length = 0;
+      this.renderer.setClearColor(PaletteHex.fog, 1);
+    }
+  }
+
+  isEmptyPlay(): boolean {
+    return this.emptyPlay;
   }
 
   /**

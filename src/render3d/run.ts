@@ -207,6 +207,8 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let editorAwaitingPing:
     | { tick: number; editIndex: number | null }
     | null = null;
+  /** Menu Play: empty Three.js environment (no sim). */
+  let emptyPlayActive = false;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
@@ -561,6 +563,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   const enterMenuBackdrop = (): void => {
     appMode = 'menu';
     paused = true;
+    emptyPlayActive = false;
+    view.setEmptyPlay(false);
+    appRoot.classList.remove('app-empty-play');
     pauseMenu.setOpen(false);
     editorPanel.setOpen(false);
     view.setEditorStartMarker(null);
@@ -588,6 +593,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   };
 
   const startAdventure = (seed: number): void => {
+    emptyPlayActive = false;
+    view.setEmptyPlay(false);
+    appRoot.classList.remove('app-empty-play');
     editorDoc = null;
     editorReturnDoc = null;
     editorPanel.setOpen(false);
@@ -607,10 +615,45 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setPanningEnabled(!recording && !strikeMode && !pingMode);
   };
 
+  const startEmptyPlay = (): void => {
+    emptyPlayActive = true;
+    editorDoc = null;
+    editorReturnDoc = null;
+    editorAwaitingPing = null;
+    editorPanel.setOpen(false);
+    activeStory = null;
+    activeStoryTitle = null;
+    storyDirector = null;
+    appMode = 'play';
+    paused = true;
+    appRoot.classList.remove('app-menu');
+    appRoot.classList.add('app-empty-play');
+    mainMenu.setOpen(false);
+    pauseMenu.setOpen(false);
+    cinePanel.setOpen(false);
+    photo.close();
+    if (recording) applyRecordingMode(false);
+    if (video.isRecording) {
+      void video.toggle();
+      ui.setVideoRecording(video.isRecording);
+    }
+    clearSeedParam();
+    clearStoryParam();
+    view.setEmptyPlay(true);
+    view.setPanningEnabled(true);
+    view.setOrbit(false);
+    view.setFollow(false);
+    ui.setThought(null);
+    ui.setHoverLabel(null);
+  };
+
   const startStory = async (name: string): Promise<void> => {
     try {
       await ensureStoryTitles();
       const story = await loadStory(name);
+      emptyPlayActive = false;
+      view.setEmptyPlay(false);
+      appRoot.classList.remove('app-empty-play');
       appMode = 'play';
       appRoot.classList.remove('app-menu');
       mainMenu.setOpen(false);
@@ -658,6 +701,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   };
 
   const enterEditorMode = (doc: EditorDocument): void => {
+    emptyPlayActive = false;
+    view.setEmptyPlay(false);
+    appRoot.classList.remove('app-empty-play');
     editorDoc = doc;
     editorReturnDoc = null;
     editorPainting = false;
@@ -808,7 +854,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   };
 
   const openPauseMenu = (): void => {
-    if (appMode !== 'play' || cineBusy || editorReturnDoc) return;
+    if (appMode !== 'play' || cineBusy || editorReturnDoc || emptyPlayActive) {
+      return;
+    }
     paused = true;
     pauseMenu.setOpen(true);
   };
@@ -827,6 +875,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     cinePanel.setOpen(false);
     photo.close();
     closePauseMenu(false);
+    emptyPlayActive = false;
+    view.setEmptyPlay(false);
+    appRoot.classList.remove('app-empty-play');
     editorDoc = null;
     editorReturnDoc = null;
     clearSeedParam();
@@ -957,6 +1008,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onEditorOpen: (id) => {
       void openEditorStory(id);
     },
+    onPlay: () => startEmptyPlay(),
     onOpenRecorderSettings: () => {
       cinePanel.setOpen(true);
     },
@@ -1338,6 +1390,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       }
       if (appMode === 'play' && editorReturnDoc) {
         returnToEditorFromTest();
+        return;
+      }
+      if (appMode === 'play' && emptyPlayActive) {
+        returnToMainMenu();
         return;
       }
       if (pauseMenu.isOpen()) closePauseMenu(true);
