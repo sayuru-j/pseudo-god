@@ -245,11 +245,13 @@ export class World {
   readonly rocks: readonly RockPlacement[];
   /** Extra blocked tiles under rock footprints (not tree/stone tile types). */
   private readonly rockBlocked: boolean[][];
-  /** Current LOS-visible tiles (cached until the man changes tile). */
+  /** Current LOS-visible tiles (cached until the man changes tile / radius). */
   private readonly visibleList: GridPos[] = [];
   private readonly visibleSet = new Set<number>();
   private sightCacheX = Number.NaN;
   private sightCacheY = Number.NaN;
+  /** Floored radius² used for the last sight compute. */
+  private sightCacheRadiusSquared = -1;
   /** In-game hour when an empty bush will regrow; -1 if full / not a bush. */
   private readonly regrowAt: number[][];
   /** Game-hour when a fire started; -1 if not burning. */
@@ -619,11 +621,14 @@ export class World {
 
   /**
    * Reveal every tile currently in sight of `pos` (circle + LOS).
-   * Recomputes the visible set only when the man's tile changes.
+   * Recomputes the visible set only when the man's tile or radius changes.
    * Returns newly discovered (pos, type) pairs for the Discoveries log.
    */
-  revealAround(pos: GridPos): { x: number; y: number; type: TileType }[] {
-    this.updateSight(pos);
+  revealAround(
+    pos: GridPos,
+    radius: number = SIGHT_RADIUS,
+  ): { x: number; y: number; type: TileType }[] {
+    this.updateSight(pos, radius);
     const found: { x: number; y: number; type: TileType }[] = [];
     for (const p of this.visibleList) {
       if (this.known[p.y]![p.x] !== null) continue;
@@ -635,7 +640,7 @@ export class World {
   }
 
   /**
-   * Tiles the man can currently see (circular SIGHT_RADIUS + Bresenham LOS).
+   * Tiles the man can currently see within the sight radius and line of sight.
    * Updated by `revealAround` / `updateSight`; empty before the first call.
    */
   getVisibleTiles(): readonly GridPos[] {
@@ -649,18 +654,28 @@ export class World {
   }
 
   /**
-   * Refresh the visible-tile cache when the viewer tile changes.
+   * Refresh the visible-tile cache when the viewer tile or radius changes.
    * Tree/rock solid tiles block sight beyond them; the blocker itself is seen.
+   * @returns true when the visible set was recomputed.
    */
-  updateSight(pos: GridPos): void {
-    if (pos.x === this.sightCacheX && pos.y === this.sightCacheY) return;
+  updateSight(pos: GridPos, radius: number = SIGHT_RADIUS): boolean {
+    // Tile-centre distances are squared integers. Recompute only when the
+    // radius crosses a squared-distance threshold or the viewer changes tile.
+    const r2 = Math.floor(radius * radius);
+    if (
+      pos.x === this.sightCacheX &&
+      pos.y === this.sightCacheY &&
+      r2 === this.sightCacheRadiusSquared
+    ) {
+      return false;
+    }
     this.sightCacheX = pos.x;
     this.sightCacheY = pos.y;
+    this.sightCacheRadiusSquared = r2;
     this.visibleList.length = 0;
     this.visibleSet.clear();
 
-    const r = SIGHT_RADIUS;
-    const r2 = r * r;
+    const r = Math.max(1, Math.ceil(radius));
     const ox = pos.x;
     const oy = pos.y;
     for (let dy = -r; dy <= r; dy++) {
@@ -675,6 +690,7 @@ export class World {
         this.visibleList.push({ x, y });
       }
     }
+    return true;
   }
 
   /**

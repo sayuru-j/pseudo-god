@@ -21,6 +21,10 @@ import { RUN_TILES_PER_SEC, WALK_TILES_PER_SEC } from './manDisplayLoco';
 
 /** Fixed seed for Play's island. */
 const PLAY_ISLAND_SEED = 0xec01a7;
+/** Empty Play logical sight radius at full day (tiles). */
+const EMPTY_PLAY_SIGHT_DAY = SIGHT_RADIUS;
+/** Empty Play logical sight radius at full night (tiles). */
+const EMPTY_PLAY_SIGHT_NIGHT = 2.5;
 /** How close (tiles) the man must be to show Pick. */
 const EMPTY_PLAY_PICK_RANGE = 1.35;
 /** Real-time pick hold in empty Play (clip is paced to fit). */
@@ -734,6 +738,8 @@ export class Renderer3D {
       this.updateEmptyPlayDefaultActionsUi();
       this.ensureEmptyPlayInventoryUi();
       this.updateEmptyPlayInventoryUi();
+      // Logical FoW only (no visual veil) — reveal spawn neighbourhood.
+      this.tickEmptyPlaySight(world);
     } else {
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
@@ -823,6 +829,23 @@ export class Renderer3D {
       }
     }
     return world;
+  }
+
+  /**
+   * Logical sight only: update LOS/FoW knowledge for empty Play.
+   * Day→night radius shrinks; no visual fog overlay (perf + aesthetics).
+   */
+  private tickEmptyPlaySight(world: World): void {
+    const night = this.env.dayCycles?.nightness ?? 0;
+    const radius =
+      EMPTY_PLAY_SIGHT_DAY * (1 - night) + EMPTY_PLAY_SIGHT_NIGHT * night;
+    const pos = {
+      x: Math.round(this.emptyPlayTileX),
+      y: Math.round(this.emptyPlayTileY),
+    };
+    if (world.updateSight(pos, radius)) {
+      world.revealAround(pos, radius);
+    }
   }
 
   private emptyPlayBushKey(x: number, y: number): string {
@@ -1433,6 +1456,7 @@ export class Renderer3D {
     this.updateEmptyPlayDefaultActionsUi();
     this.updateEmptyPlayActionUi();
     this.bindEmptyPlayDayCycle();
+    if (this.world) this.tickEmptyPlaySight(this.world);
   }
 
   private ensureEmptyPlayDistOverlay(): void {
@@ -2223,6 +2247,7 @@ export class Renderer3D {
     let bestD = Infinity;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
+        if (!world.isVisible(x, y)) continue;
         if (!isBerryTile(world.get(x, y))) continue;
         if (this.emptyPlayBushRemaining(x, y) < EMPTY_PLAY_PICK_YIELD) continue;
         const d = Math.hypot(x + 0.5 - (cx + 0.5), y + 0.5 - (cy + 0.5));
@@ -2249,6 +2274,7 @@ export class Renderer3D {
     let bestD = Infinity;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
+        if (!world.isVisible(x, y)) continue;
         if (world.get(x, y) !== 'freshwater') continue;
         const d = Math.hypot(x + 0.5 - (cx + 0.5), y + 0.5 - (cy + 0.5));
         if (d > r || d >= bestD) continue;
@@ -2270,6 +2296,8 @@ export class Renderer3D {
   getEmptyPlayHoverLabel(tileX: number, tileY: number): string | null {
     if (!this.emptyPlay || !this.world) return null;
     if (!this.world.inBounds(tileX, tileY)) return null;
+    // Logical sight: only label tiles currently in LOS.
+    if (!this.world.isVisible(tileX, tileY)) return null;
     const type = this.world.get(tileX, tileY);
     if (type === 'freshwater') return 'Fresh water';
     if (!isBerryTile(type)) return null;
@@ -2484,6 +2512,8 @@ export class Renderer3D {
 
     const cycles = this.env.ctx.dayCycles;
     if (cycles) this.amb.color.copy(cycles.lightColor);
+    // After day-cycle sync so nightness shrinks logical sight at night.
+    this.tickEmptyPlaySight(world);
 
     this.winTime += safeDt;
     this.winFrames += 1;
