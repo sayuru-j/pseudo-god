@@ -1245,8 +1245,12 @@ export class Renderer3D {
 
   /** Begin / refresh poison sickness after eating a red berry. */
   private startEmptyPlaySick(opts?: { announce?: boolean }): void {
+    const alreadySick = this.emptyPlaySickRemainS > 0;
     this.emptyPlaySickRemainS = EMPTY_PLAY_SICK_DURATION_S;
-    this.emptyPlaySickIconOverheadS = EMPTY_PLAY_SICK_ICON_OVERHEAD_S;
+    // Re-poison only refreshes the timer; don't replay the overhead icon.
+    if (!alreadySick) {
+      this.emptyPlaySickIconOverheadS = EMPTY_PLAY_SICK_ICON_OVERHEAD_S;
+    }
     this.setManSickTint(true);
     // Announce on the eat click (user gesture) so Web Speech is allowed in Chromium.
     if (opts?.announce !== false) {
@@ -1357,19 +1361,19 @@ export class Renderer3D {
     this.positionEmptyPlaySickIconDocked(el);
   }
 
-  /** Place sick icon just right of the Energy / needs panel. */
+  /** Place sick icon just under the Energy / needs panel. */
   private positionEmptyPlaySickIconDocked(el: HTMLDivElement): void {
     const stats = this.emptyPlayStatsEl;
     const parent = el.offsetParent as HTMLElement | null;
     const prect = parent?.getBoundingClientRect();
     if (stats && prect) {
       const srect = stats.getBoundingClientRect();
-      el.style.left = `${srect.right - prect.left + 10}px`;
-      el.style.top = `${srect.top - prect.top + 10}px`;
+      el.style.left = `${srect.left - prect.left}px`;
+      el.style.top = `${srect.bottom - prect.top + 8}px`;
       return;
     }
-    el.style.left = '14.5rem';
-    el.style.top = '14px';
+    el.style.left = '12px';
+    el.style.top = '7.5rem';
   }
 
   private showEmptyPlayToast(text: string): void {

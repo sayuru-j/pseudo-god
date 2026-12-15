@@ -1227,7 +1227,7 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: block;
 }
 
-/* Empty Play: sick icon — overhead 5s, then docked by Energy. */
+/* Empty Play: sick icon — overhead 5s, then docked under stats. */
 #play-sick-icon {
   position: absolute;
   z-index: 42;
@@ -1246,7 +1246,7 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-sick-icon.is-docked {
-  /* left/top set in JS beside #play-stats (Energy row) */
+  /* left/top set in JS under #play-stats */
   transform: none;
 }
 
