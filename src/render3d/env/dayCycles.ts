@@ -155,6 +155,10 @@ export class DayCycles {
     return p >= NIGHT_START && p < NIGHT_END
   }
 
+  /**
+   * Drive the cycle from display time. Pass interpolated hours
+   * (`sim.gameHours + hourAcc`) so the sun moves every frame, not once per tick.
+   */
   setGameHours(hours: number): void {
     if (!Number.isFinite(hours)) return
     this.gameHours = hours

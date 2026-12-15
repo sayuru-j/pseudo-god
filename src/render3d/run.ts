@@ -836,13 +836,14 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       weather === 'auto'
         ? simStorm
         : weather === 'rain' || weather === 'storm';
+    // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
     view.sync(
       sim.man,
       dt,
       tilesDirty,
       vel,
       {
-        gameHours: sim.gameHours,
+        gameHours: sim.gameHours + hourAcc,
         raining,
         storming,
         snowing: false,

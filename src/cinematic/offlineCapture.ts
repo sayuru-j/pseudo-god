@@ -172,7 +172,8 @@ async function captureCinematic(
         tilesDirty,
         vel,
         {
-          gameHours: sim.gameHours,
+          // Same interpolated clock as the live loop (tick + hourAcc).
+          gameHours: sim.gameHours + hourAcc,
           raining: simStorm,
           storming: simStorm,
           snowing: false,

@@ -47,6 +47,8 @@ export class EnvLighting {
   private readonly right = new THREE.Vector3()
   private readonly up = new THREE.Vector3()
   private readonly focus = new THREE.Vector3()
+  private readonly prevDirection = new THREE.Vector3(Number.NaN, 0, 0)
+  private readonly prevFocus = new THREE.Vector3(Number.NaN, 0, 0)
   private readonly onTick = (): void => this.update()
   private loggedLightness = false
 
@@ -105,7 +107,9 @@ export class EnvLighting {
     this.directionUniform.value.copy(this.direction)
 
     this.focus.set(this.ctx.focusXZ.x, 1, this.ctx.focusXZ.y)
-    const texel = (radius * 2) / this.mapSize
+    // Snap the shadow frustum centre to whole texels in light space so continuous
+    // sun motion (and camera follow) does not shimmer shadow edges.
+    const texel = (radius * 2) / Math.max(1, this.mapSize)
     this.right.crossVectors(this.direction, THREE.Object3D.DEFAULT_UP).normalize().negate()
     this.up.crossVectors(this.right, this.direction).normalize()
     const fx = this.focus.dot(this.right)
@@ -116,6 +120,17 @@ export class EnvLighting {
 
     this.light.position.copy(this.direction).multiplyScalar(radius + this.near).add(this.focus)
     this.light.target.position.copy(this.focus)
+    this.light.target.updateMatrixWorld()
+    this.light.shadow.autoUpdate = true
+    // Refresh the shadow map whenever sun direction or snapped focus moves.
+    if (
+      !this.prevDirection.equals(this.direction) ||
+      !this.prevFocus.equals(this.focus)
+    ) {
+      this.light.shadow.needsUpdate = true
+      this.prevDirection.copy(this.direction)
+      this.prevFocus.copy(this.focus)
+    }
   }
 
   private applyDayCycles(): void {
