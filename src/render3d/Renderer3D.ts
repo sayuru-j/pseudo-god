@@ -222,7 +222,6 @@ export class Renderer3D {
 
   private readonly propRoot = new THREE.Group();
   private readonly manGroup = new THREE.Group();
-  private readonly manShadow: THREE.Mesh;
   private readonly manOutline: ManOutline;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
@@ -348,34 +347,11 @@ export class Renderer3D {
     this.manOutline = new ManOutline(this.manGroup);
     this.mountLowPolyPerson();
 
-    // Soft dark contact blob (r=0.35 m, 25% black). Not coloured / additive —
-    // real drop shadow comes from the sun shadow map.
-    const shadowGeo = new THREE.CircleGeometry(0.35, 24);
-    shadowGeo.rotateX(-Math.PI / 2);
-    this.ownedGeos.push(shadowGeo);
-    const shadowMat = new THREE.MeshBasicNodeMaterial({
-      color: 0x000000,
-      opacity: 0.25,
-      transparent: true,
-      depthWrite: false,
-      depthTest: true,
-    });
-    // Normal blend of black @ 25% reads as a soft multiply-style darkening.
-    shadowMat.blending = THREE.NormalBlending;
-    this.manMaterials.push(shadowMat);
-    this.manShadow = new THREE.Mesh(shadowGeo, shadowMat);
-    this.manShadow.renderOrder = -1;
-    this.manShadow.scale.set(1, 1, 1);
-    this.manShadow.receiveShadow = false;
-    this.manShadow.castShadow = false;
-    this.manShadow.name = 'man-contact-shadow';
-
     this.collisionDebugRoot.visible = false;
     this.sightDebugRoot.visible = false;
     this.scene.add(
       this.propRoot,
       this.manGroup,
-      this.manShadow,
       this.collisionDebugRoot,
       this.sightDebugRoot,
     );
@@ -706,8 +682,6 @@ export class Renderer3D {
     this.manVel.lerp(this.rawVel, 1 - Math.exp(-14 * Math.max(0, dt)));
     this.prevFeet.copy(manFeet);
     this.hasPrevFeet = true;
-
-    this.manShadow.position.set(manFeet.x, manFeet.y + 0.02, manFeet.z);
 
     // Camera first: Environment projects the man through it.
     this.manFocus.set(manFeet.x, manFeet.y + 0.7, manFeet.z);

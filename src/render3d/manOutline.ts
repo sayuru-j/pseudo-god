@@ -123,7 +123,6 @@ export class ManOutline {
     this.root.traverse((obj) => {
       const mesh = obj as THREE.Mesh
       if (!mesh.isMesh) return
-      if (mesh.name === 'man-contact-shadow') return
       if (mesh.userData['manOutlineGhost']) return
       sources.push(mesh)
     })
