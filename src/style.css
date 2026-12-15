@@ -1227,6 +1227,25 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: block;
 }
 
+/* Empty Play: death banner (center). */
+#play-death {
+  position: absolute;
+  top: 28%;
+  left: 50%;
+  z-index: 45;
+  margin: 0;
+  padding: 14px 22px;
+  border: 1px solid #5c3d3d;
+  border-radius: 8px;
+  background: rgb(28 12 12 / 88%);
+  color: #f0d0d0;
+  font: 600 18px/1.3 var(--font-menu);
+  letter-spacing: 0.03em;
+  transform: translateX(-50%);
+  pointer-events: none;
+  user-select: none;
+}
+
 /* Empty Play: needs bars (top-left). */
 #play-stats {
   position: absolute;

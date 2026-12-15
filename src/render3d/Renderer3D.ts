@@ -342,6 +342,7 @@ export class Renderer3D {
   private emptyPlayStatsEl: HTMLDivElement | null = null;
   private emptyPlayEnergyFill: HTMLDivElement | null = null;
   private emptyPlayThirstFill: HTMLDivElement | null = null;
+  private emptyPlayDeathEl: HTMLDivElement | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -695,6 +696,7 @@ export class Renderer3D {
       this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
       this.removeEmptyPlayStatsUi();
+      this.removeEmptyPlayDeathUi();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
@@ -987,7 +989,7 @@ export class Renderer3D {
     dt: number,
     mode: 'sleep' | 'idle' | 'walk' | 'run',
   ): void {
-    if (dt <= 0) return;
+    if (!this.emptyPlayMan?.alive || dt <= 0) return;
     let delta = 0;
     if (mode === 'sleep') {
       delta = EMPTY_PLAY_ENERGY_SLEEP_PER_S * dt;
@@ -1013,7 +1015,8 @@ export class Renderer3D {
     dt: number,
     mode: 'idle' | 'walk' | 'run',
   ): void {
-    if (dt <= 0) return;
+    const man = this.emptyPlayMan;
+    if (!man?.alive || dt <= 0) return;
     const mult =
       mode === 'run'
         ? EMPTY_PLAY_THIRST_RUN_MULT
@@ -1024,17 +1027,72 @@ export class Renderer3D {
       EMPTY_PLAY_THIRST_MAX,
       Math.max(0, this.emptyPlayThirst + EMPTY_PLAY_THIRST_PER_S * mult * dt),
     );
+    if (this.emptyPlayThirst >= EMPTY_PLAY_THIRST_MAX) {
+      this.killEmptyPlay('thirst');
+    }
+  }
+
+  /** Thirst (and later needs) death — play die clip and lock controls. */
+  private killEmptyPlay(cause: 'thirst'): void {
+    const man = this.emptyPlayMan;
+    if (!man || !man.alive) return;
+    this.emptyPlayAnimKind = null;
+    this.emptyPlayAnimRemainS = 0;
+    this.emptyPlaySleepTotalS = 0;
+    this.emptyPlayPendingEmpty = null;
+    this.emptyPlayThirst = EMPTY_PLAY_THIRST_MAX;
+    man.alive = false;
+    man.action = 'dead';
+    man.deathCause = cause;
+    man.moveT = 1;
+    this.animKey = null;
+    const die = this.manActions.get('die');
+    if (die) {
+      die.reset();
+      die.timeScale = 1;
+      die.setEffectiveWeight(1);
+      die.play();
+    }
+    this.ensureEmptyPlayDeathUi(
+      cause === 'thirst' ? 'Died of thirst' : 'Died',
+    );
+    this.updateEmptyPlayStatsUi();
+    this.updateEmptyPlayActionUi();
+    this.updateEmptyPlayDefaultActionsUi();
+  }
+
+  private ensureEmptyPlayDeathUi(message: string): void {
+    if (this.emptyPlayDeathEl) {
+      this.emptyPlayDeathEl.textContent = message;
+      return;
+    }
+    const parent = this.host.parentElement ?? this.host;
+    const el = document.createElement('div');
+    el.id = 'play-death';
+    el.textContent = message;
+    parent.appendChild(el);
+    this.emptyPlayDeathEl = el;
+  }
+
+  private removeEmptyPlayDeathUi(): void {
+    this.emptyPlayDeathEl?.remove();
+    this.emptyPlayDeathEl = null;
   }
 
   /** Jump the Play clock (and any timed poses) forward by {@link EMPTY_PLAY_SKIP_S}. */
   private skipEmptyPlayTime(realSeconds = EMPTY_PLAY_SKIP_S): void {
     if (realSeconds <= 0) return;
     this.emptyPlayGameHours += realSeconds / REAL_SECONDS_PER_GAME_HOUR;
+    const alive = this.emptyPlayMan?.alive !== false;
     const sleeping =
-      this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
-    this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
-    this.tickEmptyPlayThirst(realSeconds, 'idle');
-    if (this.emptyPlayAnimRemainS > 0) {
+      alive &&
+      this.emptyPlayAnimKind === 'sleep' &&
+      this.emptyPlayAnimRemainS > 0;
+    if (alive) {
+      this.tickEmptyPlayEnergy(realSeconds, sleeping ? 'sleep' : 'idle');
+      this.tickEmptyPlayThirst(realSeconds, 'idle');
+    }
+    if (alive && this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - realSeconds);
       if (this.emptyPlayAnimRemainS <= 0) {
         const kind = this.emptyPlayAnimKind;
@@ -1214,6 +1272,7 @@ export class Renderer3D {
   }
 
   private emptyPlayIsBusy(): boolean {
+    if (this.emptyPlayMan && !this.emptyPlayMan.alive) return true;
     if (this.emptyPlayAnimKind === 'sleep') return true;
     return this.emptyPlayAnimRemainS > 0;
   }
@@ -1307,6 +1366,7 @@ export class Renderer3D {
     const btn = this.emptyPlaySleepBtn;
     const label = this.emptyPlaySleepLabel;
     if (!btn || !label) return;
+    const dead = this.emptyPlayMan !== null && !this.emptyPlayMan.alive;
     const sleeping =
       this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
     const busyOther =
@@ -1315,7 +1375,7 @@ export class Renderer3D {
     const remain = this.emptyPlayAnimRemainS;
     const remainFrac =
       sleeping && total > 0 ? Math.min(1, Math.max(0, remain / total)) : 0;
-    btn.disabled = busyOther;
+    btn.disabled = dead || busyOther;
     btn.classList.toggle('is-sleeping', sleeping);
     btn.classList.toggle('is-picking', sleeping);
     btn.setAttribute('aria-busy', sleeping ? 'true' : 'false');
@@ -1351,7 +1411,7 @@ export class Renderer3D {
   /** Toggle sleep / wake. Default nap is {@link EMPTY_PLAY_SLEEP_DURATION_S}. */
   private toggleEmptyPlaySleep(): void {
     const man = this.emptyPlayMan;
-    if (!man) return;
+    if (!man || !man.alive) return;
     if (this.emptyPlayAnimKind === 'sleep') {
       this.wakeEmptyPlaySleep();
       return;
@@ -1746,8 +1806,9 @@ export class Renderer3D {
     // Keep day-cycle live so View freeze / presets cannot pin the sun.
     this.bindEmptyPlayDayCycle();
 
+    const dead = !man.alive;
     let busy = this.emptyPlayIsBusy();
-    if (this.emptyPlayAnimRemainS > 0) {
+    if (!dead && this.emptyPlayAnimRemainS > 0) {
       this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - safeDt);
       if (this.emptyPlayAnimRemainS <= 0) {
         const kind = this.emptyPlayAnimKind;
@@ -1793,10 +1854,7 @@ export class Renderer3D {
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
     const hasInput = this.emptyPlayDir.lengthSq() > 1e-6;
-    const canMove =
-      !busy &&
-      this.emptyPlayEnergy > 0 &&
-      this.emptyPlayThirst < EMPTY_PLAY_THIRST_MAX;
+    const canMove = !dead && !busy && this.emptyPlayEnergy > 0;
     const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
 
@@ -1825,20 +1883,22 @@ export class Renderer3D {
       this.emptyPlayYaw = Math.atan2(this.emptyPlayDir.x, this.emptyPlayDir.z);
     }
 
-    // Calendar energy: sleep refills; awake drains (idle / walk×3 / run×8).
-    const sleeping =
-      this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
-    const energyMode = sleeping
-      ? 'sleep'
-      : sprinting
-        ? 'run'
-        : wantMove
-          ? 'walk'
-          : 'idle';
-    this.tickEmptyPlayEnergy(safeDt, energyMode);
-    // Thirst rises awake and asleep; walk/run sweat (×2 / ×4).
-    const thirstMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
-    this.tickEmptyPlayThirst(safeDt, thirstMode);
+    if (!dead) {
+      // Calendar energy: sleep refills; awake drains (idle / walk×3 / run×8).
+      const sleeping =
+        this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+      const energyMode = sleeping
+        ? 'sleep'
+        : sprinting
+          ? 'run'
+          : wantMove
+            ? 'walk'
+            : 'idle';
+      this.tickEmptyPlayEnergy(safeDt, energyMode);
+      // Thirst rises awake and asleep; walk/run sweat (×2 / ×4).
+      const thirstMode = sprinting ? 'run' : wantMove ? 'walk' : 'idle';
+      this.tickEmptyPlayThirst(safeDt, thirstMode);
+    }
     this.updateEmptyPlayStatsUi();
 
     const movedTiles = Math.hypot(
@@ -1862,8 +1922,13 @@ export class Renderer3D {
     }
     this.updateEmptyPlayDistOverlay();
 
-    this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
-    this.emptyPlayNearWater = this.findEmptyPlayNearWater();
+    if (!dead) {
+      this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
+      this.emptyPlayNearWater = this.findEmptyPlayNearWater();
+    } else {
+      this.emptyPlayNearBerry = null;
+      this.emptyPlayNearWater = null;
+    }
     this.updateEmptyPlayActionUi();
 
     man.x = Math.floor(this.emptyPlayTileX);
@@ -1871,7 +1936,9 @@ export class Renderer3D {
     man.fromX = man.x;
     man.fromY = man.y;
     man.moveT = wantMove ? 0.5 : 1;
-    if (!busy) {
+    if (dead) {
+      man.action = 'dead';
+    } else if (!busy) {
       man.action = wantMove ? 'walk' : 'idle';
     }
 
