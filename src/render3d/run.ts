@@ -16,6 +16,7 @@ import { runOfflineCapture } from '../cinematic/offlineCapture';
 import type { CineRecordOptions } from '../cinematic/types';
 import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
 import { queueGodPing } from '../godPing';
+import { MainMenu, PauseMenu } from '../mainMenu';
 import type { SimStepEvent } from '../simCore';
 import {
   clockLabel,
@@ -30,6 +31,7 @@ import {
   readDebugPingFlag,
   readFastFlag,
   readRecFlag,
+  shouldSkipMainMenu,
   speedFromKey,
 } from '../urlFlags';
 import { VideoCapture } from '../videoCapture';
@@ -78,6 +80,52 @@ declare global {
 }
 
 const MAX_STEPS_PER_FRAME = 12_000;
+/** Main-menu backdrop zoom loop (0 = far, 1 = near). */
+const MENU_ZOOM_FAR = 0.3;
+const MENU_ZOOM_NEAR = 0.5;
+const MENU_ZOOM_MID = (MENU_ZOOM_FAR + MENU_ZOOM_NEAR) * 0.5;
+
+/**
+ * Pick a local puddle-in-the-trees spot for the menu camera (not map centre).
+ */
+function findMenuScenicFocus(world: {
+  size: number;
+  get(x: number, y: number): string | null;
+}): { x: number; z: number; theta: number } {
+  const size = world.size;
+  let best: { x: number; z: number; score: number } | null = null;
+  for (let y = 3; y < size - 3; y++) {
+    for (let x = 3; x < size - 3; x++) {
+      if (world.get(x, y) !== 'freshwater') continue;
+      let trees = 0;
+      let water = 0;
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const t = world.get(x + dx, y + dy);
+          if (t === 'tree' || t === 'burningTree') trees += 1;
+          if (t === 'freshwater') water += 1;
+        }
+      }
+      // Small/medium puddle with trees — skip open lake interiors.
+      if (trees < 4 || water > 40) continue;
+      const score = trees * 4 + Math.min(water, 14);
+      if (!best || score > best.score) {
+        best = { x: x + 0.5, z: y + 0.5, score };
+      }
+    }
+  }
+  if (best) {
+    return { x: best.x, z: best.z, theta: Math.PI * 0.35 };
+  }
+  for (let y = 2; y < size - 2; y++) {
+    for (let x = 2; x < size - 2; x++) {
+      if (world.get(x, y) === 'freshwater') {
+        return { x: x + 0.5, z: y + 0.5, theta: Math.PI * 0.35 };
+      }
+    }
+  }
+  return { x: size * 0.5, z: size * 0.5, theta: Math.PI * 0.25 };
+}
 
 /**
  * Sole client: same sim (`createSimCore` / `stepSimMinute`), drawn with three.js.
@@ -104,6 +152,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   const view = new Renderer3D(canvasHost, quality);
   await view.init();
 
+  const skipMainMenu = shouldSkipMainMenu();
+  /** `menu` = title screen + orbiting backdrop; `play` = normal run. */
+  let appMode: 'menu' | 'play' = skipMainMenu ? 'play' : 'menu';
   let paused = false;
   let extrasOverride: EnvSyncExtras | null = null;
   let speed = readFastFlag() ? 10 : 1;
@@ -122,17 +173,24 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   /** Offline cinematic / still capture owns the sim+renderer while true. */
   let cineBusy = false;
   let cineCancel = false;
+  /** Menu backdrop: slow zoom-in / zoom-out loop phase (seconds). */
+  let menuZoomT = 0;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
   let cinePanel!: CinematicPanel;
+  let mainMenu!: MainMenu;
+  let pauseMenu!: PauseMenu;
 
   let pendingContinue: GameState | null = null;
-  const autosave = readAutosave();
-  if (autosave && !readRecFlag()) {
-    const choice = await offerContinue(appRoot, autosave);
-    if (choice === 'continue') pendingContinue = autosave;
-    else if (choice === 'new') clearAutosave();
+  // Autosave prompt only when skipping the menu (URL flags / direct test entry).
+  if (skipMainMenu) {
+    const autosave = readAutosave();
+    if (autosave && !readRecFlag()) {
+      const choice = await offerContinue(appRoot, autosave);
+      if (choice === 'continue') pendingContinue = autosave;
+      else if (choice === 'new') clearAutosave();
+    }
   }
 
   const setStrikeMode = (on: boolean): void => {
@@ -466,6 +524,87 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     },
   });
 
+  const enterMenuBackdrop = (): void => {
+    appMode = 'menu';
+    paused = true;
+    pauseMenu.setOpen(false);
+    appRoot.classList.add('app-menu');
+    setStrikeMode(false);
+    setPingMode(false);
+    view.setManVisible(false);
+    view.setFollow(false);
+    view.setOrbit(false);
+    view.setPanningEnabled(false);
+    const scenic = findMenuScenicFocus(sim.world);
+    view.focusAt(scenic.x, scenic.z);
+    menuZoomT = 0;
+    view.setCameraFraming({
+      baseRatio: MENU_ZOOM_MID,
+      phi: Math.PI * 0.3,
+      theta: scenic.theta,
+      immediate: true,
+    });
+    ui.setThought(null);
+    ui.setHoverLabel(null);
+    mainMenu.setOpen(true);
+  };
+
+  const startAdventure = (seed: number): void => {
+    appMode = 'play';
+    appRoot.classList.remove('app-menu');
+    mainMenu.setOpen(false);
+    pauseMenu.setOpen(false);
+    cinePanel.setOpen(false);
+    view.setManVisible(true);
+    view.setOrbit(false);
+    load(seed >>> 0);
+    paused = false;
+    view.setPanningEnabled(!recording && !strikeMode && !pingMode);
+  };
+
+  const openPauseMenu = (): void => {
+    if (appMode !== 'play' || cineBusy) return;
+    paused = true;
+    pauseMenu.setOpen(true);
+  };
+
+  const closePauseMenu = (resume: boolean): void => {
+    pauseMenu.setOpen(false);
+    if (resume) paused = false;
+  };
+
+  const returnToMainMenu = (): void => {
+    if (cineBusy) return;
+    if (video.isRecording) {
+      void video.toggle();
+      ui.setVideoRecording(video.isRecording);
+    }
+    cinePanel.setOpen(false);
+    photo.close();
+    closePauseMenu(false);
+    clearSeedParam();
+    load(DEFAULT_SEED, { persistUrl: false });
+    enterMenuBackdrop();
+  };
+
+  mainMenu = new MainMenu(appRoot, {
+    onAdventureStart: (seed) => startAdventure(seed),
+    onOpenRecorderSettings: () => {
+      cinePanel.setOpen(true);
+    },
+    rollSeed,
+  });
+
+  pauseMenu = new PauseMenu(appRoot, {
+    onResume: () => closePauseMenu(true),
+    onRestart: () => {
+      closePauseMenu(false);
+      load(sim.seed);
+      paused = false;
+    },
+    onMainMenu: () => returnToMainMenu(),
+  });
+
   view.setOnFollowChange((following) => {
     ui.setFollowing(following);
   });
@@ -497,7 +636,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
   };
 
-  const load = (seed: number): void => {
+  const load = (seed: number, opts?: { persistUrl?: boolean }): void => {
     sim = createSimCore(seed >>> 0);
     diedLogged = false;
     hourAcc = 0;
@@ -508,7 +647,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setFollow(true);
     prevPos = null;
     ui.setSeed(sim.seed);
-    writeSeed(sim.seed);
+    if (opts?.persistUrl !== false) writeSeed(sim.seed);
     ui.clearLog();
     ui.logMessage(clockLabel(sim), `Renderer: three.js · seed ${sim.seed}`);
     for (const ev of events) noteEvent(ui, sim, ev, video);
@@ -518,8 +657,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   if (pendingContinue) {
     applyLoadedState(pendingContinue);
-  } else {
+  } else if (skipMainMenu) {
     load(readSeed());
+  } else {
+    load(DEFAULT_SEED, { persistUrl: false });
   }
   ui.setFollowing(view.isFollowing());
   applyRecordingMode(recording);
@@ -535,12 +676,17 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onNewWorld: () => {},
   });
 
+  if (!skipMainMenu) {
+    enterMenuBackdrop();
+  }
+
   // God strike / ping: targeting modes queue sim effects (ping applies next tick).
   if (GOD_MODE) {
     canvasHost.addEventListener(
       'pointerdown',
       (e) => {
         if (e.button !== 0) return;
+        if (appMode !== 'play' || pauseMenu.isOpen()) return;
         if (strikeMode) {
           const tile = view.pickTile(e.clientX, e.clientY);
           if (!tile) return;
@@ -582,6 +728,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     );
 
     window.addEventListener('keydown', (e) => {
+      if (appMode !== 'play' || pauseMenu.isOpen()) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement
@@ -613,7 +760,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   // Tile hover label via terrain raycast (same role as 2D screenToGrid pick).
   canvasHost.addEventListener('pointermove', (e) => {
-    if (recording || strikeMode || pingMode) {
+    if (appMode !== 'play' || pauseMenu.isOpen() || recording || strikeMode || pingMode) {
       ui.setHoverLabel(null);
       return;
     }
@@ -632,13 +779,43 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   canvasHost.addEventListener('pointerleave', () => ui.setHoverLabel(null));
 
   window.addEventListener('keydown', (e) => {
-    if (
+    const inField =
       e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLTextAreaElement
-    ) {
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (photo.isOpen) {
+        photo.close();
+        return;
+      }
+      if (cinePanel.isOpen() && !cineBusy) {
+        cinePanel.setOpen(false);
+        return;
+      }
+      if (appMode === 'menu') {
+        if (mainMenu.isAdventureOpen()) mainMenu.closeAdventurePanel();
+        return;
+      }
+      if (pauseMenu.isOpen()) closePauseMenu(true);
+      else openPauseMenu();
       return;
     }
+
+    if (inField) return;
     void gameAudio.unlock();
+
+    if (appMode === 'menu') {
+      if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        if (!cineBusy) cinePanel.toggle();
+      }
+      return;
+    }
+
+    if (pauseMenu.isOpen()) return;
+
     const fromKey = speedFromKey(e.key);
     if (fromKey !== null) {
       e.preventDefault();
@@ -688,22 +865,12 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       cinePanel.toggle();
       return;
     }
-    if (e.key === 'Escape' && cinePanel.isOpen() && !cineBusy) {
-      e.preventDefault();
-      cinePanel.setOpen(false);
-      return;
-    }
     if (e.key === 'p' || e.key === 'P') {
       e.preventDefault();
       void photo.snap();
       return;
     }
     if (photo.isOpen) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        photo.close();
-        return;
-      }
       if (e.key === 'Enter' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
         photo.download();
@@ -780,6 +947,14 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     const dt = dtMs / 1000;
     let tilesDirty = pendingTilesDirty;
     pendingTilesDirty = false;
+
+    if (appMode === 'menu') {
+      // Full cycle ~28s: ease in toward the island, then ease back out.
+      menuZoomT += dt;
+      const wave = 0.5 + 0.5 * Math.sin(menuZoomT * ((Math.PI * 2) / 28));
+      const baseRatio = MENU_ZOOM_FAR + (MENU_ZOOM_NEAR - MENU_ZOOM_FAR) * wave;
+      view.setCameraFraming({ baseRatio });
+    }
 
     if (!paused && speed > 0 && sim.man.alive) {
       hourAcc += realMsToGameHours(dtMs * speed);
@@ -983,6 +1158,13 @@ function writeSeed(seed: number): void {
   const url = new URL(window.location.href);
   url.searchParams.set('seed', String(seed >>> 0));
   url.searchParams.delete('r');
+  history.replaceState(null, '', url.toString());
+}
+
+/** Drop ?seed= so a refresh returns to the main menu. */
+function clearSeedParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('seed');
   history.replaceState(null, '', url.toString());
 }
 

@@ -1,3 +1,35 @@
+@font-face {
+  font-family: "Celtica";
+  src: url("/ui/Celtica-Book.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Celtica";
+  src: url("/ui/Celtica-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Celtica";
+  src: url("/ui/Celtica-BookOblique.ttf") format("truetype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Celtica";
+  src: url("/ui/Celtica-BoldOblique.ttf") format("truetype");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
 :root {
   --bg: #12161a;
   --panel: #1c232b;
@@ -10,6 +42,7 @@
   --accent: #e56202;
   --danger: #c23b3b;
   --font-display: "Segoe UI", "Trebuchet MS", sans-serif;
+  --font-menu: "Celtica", "Segoe UI", "Trebuchet MS", sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 }
 
@@ -875,6 +908,207 @@ body {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+
+/* ── Main menu / pause (DOM over the 3D backdrop) ───────────────── */
+
+#app.app-menu #hud,
+#app.app-menu #hover-label,
+#app.app-menu #thought-bubble,
+#app.app-menu #vid-toolbar,
+#app.app-menu #vid-rec-badge,
+#app.app-menu #r3d-stats {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+#main-menu,
+#pause-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(8 12 16 / 48%);
+  pointer-events: auto;
+}
+
+#main-menu[hidden],
+#pause-menu[hidden] {
+  display: none !important;
+}
+
+.menu-card {
+  position: relative;
+  width: min(420px, calc(100vw - 36px));
+  max-height: calc(100vh - 32px);
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: 0 10px 36px rgb(0 0 0 / 55%);
+}
+
+/* PNG as-is — natural aspect, no stretch / 9-slice. */
+.menu-frame-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: calc(100vh - 32px);
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+.menu-card-inner {
+  position: absolute;
+  /* Symmetric side margins so content sits centered in the PNG frame. */
+  inset: 14% 14% 12%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.menu-card-inner h1.menu-title {
+  margin: 0 0 14px;
+  padding: 0;
+  text-align: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.menu-title-art {
+  display: block;
+  width: min(100%, 260px);
+  height: auto;
+  margin: 0 auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+.menu-card-inner h2 {
+  margin: 0 0 18px;
+  font-family: var(--font-menu);
+  font-weight: 700;
+  font-size: 1.35rem;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+  text-align: center;
+  text-shadow: 0 2px 6px rgb(0 0 0 / 65%);
+}
+
+.menu-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+/* Button frame PNG as-is (no 9-slice — that stretched corner gold into top/bottom bars). */
+.menu-btn {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: url('/ui/button_frame.png') center / 100% 100% no-repeat;
+  color: var(--text);
+  padding: 16px 22px;
+  font-family: var(--font-menu);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  text-align: center;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 75%);
+  transition: filter 0.12s ease, transform 0.12s ease;
+}
+
+.menu-btn:hover:not(:disabled) {
+  filter: brightness(1.12) saturate(1.05);
+  transform: translateY(-1px);
+}
+
+.menu-btn:focus-visible {
+  outline: 2px solid rgb(230 237 243 / 50%);
+  outline-offset: 2px;
+  filter: brightness(1.08);
+}
+
+.menu-btn:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.95);
+}
+
+.menu-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: grayscale(0.35);
+}
+
+.menu-btn.menu-primary {
+  text-align: center;
+  color: #f3e6c8;
+}
+
+.menu-soon {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-family: var(--font-menu);
+  font-weight: 400;
+  font-style: italic;
+  letter-spacing: 0.02em;
+}
+
+.menu-adventure {
+  width: 100%;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.menu-seed-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  margin-bottom: 10px;
+  text-align: left;
+}
+
+.menu-seed-label input {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--panel-border);
+  background: #141a20;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+}
+
+.menu-adventure-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.menu-adventure-actions .menu-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 12px 8px;
+  font-size: 0.9rem;
 }
 
 #continue-modal {

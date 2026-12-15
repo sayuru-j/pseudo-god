@@ -1,5 +1,30 @@
 /** URL query helpers shared by the 3D client (no renderer imports). */
 
+/**
+ * When any of these are present, skip the main menu and start Adventure
+ * immediately (keeps debug / seed / time testing unchanged).
+ */
+export function shouldSkipMainMenu(): boolean {
+  try {
+    const p = new URLSearchParams(window.location.search);
+    if (p.has('seed')) return true;
+    if (p.has('time')) return true;
+    for (const key of [
+      'debugCollision',
+      'debugSight',
+      'debugLoco',
+      'debugPing',
+      'debugGod',
+    ] as const) {
+      const v = p.get(key);
+      if (v === '1' || v === 'true') return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function readRecFlag(): boolean {
   try {
     const v = new URLSearchParams(window.location.search).get('rec');

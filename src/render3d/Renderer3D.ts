@@ -418,6 +418,12 @@ export class Renderer3D {
     this.cam.setFollow(on);
   }
 
+  /** Show/hide the man (and outline ghosts) for menu backdrop. */
+  setManVisible(on: boolean): void {
+    this.manGroup.visible = on;
+    this.manOutline.setEnabled(on);
+  }
+
   /** Stop tracking the man (e.g. after a pan). */
   breakFollow(): void {
     this.cam.breakFollow();
