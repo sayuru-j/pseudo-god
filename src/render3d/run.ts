@@ -218,6 +218,7 @@ export async function runRenderer3D(
     | null = null;
   /** Menu Play: empty Three.js environment (no sim). */
   let emptyPlayActive = false;
+  let storyPlayActive = false;
   /** WASD held keys for empty Play free-move. */
   const emptyPlayKeys = {
     w: false,
@@ -254,7 +255,7 @@ export async function runRenderer3D(
     }
     ui.setStrikeMode(on);
     // Targeting clicks must not start a pan while recording or striking/pinging.
-    view.setPanningEnabled(!on && !pingMode && !recording);
+    view.setPanningEnabled(!storyPlayActive && !on && !pingMode && !recording);
   };
 
   const setPingMode = (on: boolean): void => {
@@ -264,7 +265,7 @@ export async function runRenderer3D(
       ui.setStrikeMode(false);
     }
     ui.setPingMode(on);
-    view.setPanningEnabled(!on && !strikeMode && !recording);
+    view.setPanningEnabled(!storyPlayActive && !on && !strikeMode && !recording);
   };
 
   const applyRecordingMode = (on: boolean): void => {
@@ -277,7 +278,7 @@ export async function runRenderer3D(
       view.setPanningEnabled(false);
       ui.setHoverLabel(null);
     } else {
-      view.setPanningEnabled(!strikeMode && !pingMode);
+      view.setPanningEnabled(!storyPlayActive && !strikeMode && !pingMode);
     }
   };
 
@@ -290,7 +291,9 @@ export async function runRenderer3D(
   const applyViewPatch = (patch: Partial<ViewSettings>): void => {
     viewSettings = { ...viewSettings, ...patch };
     saveViewSettings(viewSettings);
-    view.applyViewSettings(viewSettings);
+    view.applyViewSettings(storyPlayActive
+      ? { ...viewSettings, baseRatio: undefined, overview: false, orbit: false }
+      : viewSettings);
     if (
       patch.freezeTime !== undefined ||
       patch.timeMode !== undefined ||
@@ -358,6 +361,7 @@ export async function runRenderer3D(
     ui.setSeed(sim.seed);
     ui.restoreLog(state.log);
     speed = Math.max(0, state.speed);
+    view.syncStoryControls();
     ui.setSpeedExternal(speed, {
       onPauseToggle: () => {
         paused = !paused;
@@ -666,6 +670,7 @@ export async function runRenderer3D(
   };
 
   const startEmptyPlay = (): void => {
+    leaveStoryPlay();
     emptyPlayActive = true;
     editorDoc = null;
     editorReturnDoc = null;
@@ -724,9 +729,10 @@ export async function runRenderer3D(
       view.setEditorStartMarker(null);
       view.setEditorPingMarkers([]);
       editorAwaitingPing = null;
+      editorDoc = null;
+      editorReturnDoc = null;
       loadFromStory(story, storyTitles.get(name));
       paused = false;
-      view.setPanningEnabled(!recording && !strikeMode && !pingMode);
     } catch (err) {
       const message =
         err instanceof StoryLoadError || err instanceof Error
@@ -760,6 +766,7 @@ export async function runRenderer3D(
   };
 
   const enterEditorMode = (doc: EditorDocument): void => {
+    leaveStoryPlay();
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
@@ -920,7 +927,7 @@ export async function runRenderer3D(
       showRestart: appMode === 'play' && !emptyPlayActive && !editorReturnDoc,
       showBackToEditor: !!editorReturnDoc,
     });
-    if (appMode === 'play') paused = true;
+    if (appMode === 'play' && !storyPlayActive) paused = true;
     if (emptyPlayActive) {
       emptyPlayKeys.w = false;
       emptyPlayKeys.a = false;
@@ -938,12 +945,23 @@ export async function runRenderer3D(
   const closePauseMenu = (resume: boolean): void => {
     pauseMenu.setOpen(false);
     appRoot.classList.remove('app-exit');
-    if (resume && appMode === 'play' && !emptyPlayActive) paused = false;
+    if (resume && appMode === 'play' && !emptyPlayActive && !storyPlayActive) paused = false;
     // Empty Play stays "paused" for the Adventure sim; its own clock resumes.
     if (emptyPlayActive) {
       paused = true;
       if (resume) view.setEmptyPlayTimePaused(false);
     }
+  };
+
+  const restartPlay = (): void => {
+    closePauseMenu(false);
+    if (activeStory) {
+      loadFromStory(activeStory, activeStoryTitle ?? undefined);
+    } else {
+      load(sim.seed);
+    }
+    paused = false;
+    view.syncStoryControls();
   };
 
   const returnToMainMenu = (): void => {
@@ -1126,15 +1144,7 @@ export async function runRenderer3D(
 
   pauseMenu = new PauseMenu(appRoot, {
     onResume: () => closePauseMenu(true),
-    onRestart: () => {
-      closePauseMenu(false);
-      if (activeStory) {
-        loadFromStory(activeStory, activeStoryTitle ?? undefined);
-      } else {
-        load(sim.seed);
-      }
-      paused = false;
-    },
+    onRestart: restartPlay,
     onBackToEditor: () => {
       closePauseMenu(false);
       returnToEditorFromTest();
@@ -1180,7 +1190,16 @@ export async function runRenderer3D(
     storyTitlesReady = true;
   };
 
+  const leaveStoryPlay = (): void => {
+    if (!storyPlayActive) return;
+    storyPlayActive = false;
+    view.setStoryPlay(null);
+    ui.setPlayLog(null);
+    appRoot.classList.remove('app-story-play');
+  };
+
   const load = (seed: number, opts?: { persistUrl?: boolean }): void => {
+    leaveStoryPlay();
     activeStory = null;
     activeStoryTitle = null;
     storyDirector = null;
@@ -1239,7 +1258,23 @@ export async function runRenderer3D(
     );
     for (const ev of events) noteEvent(ui, sim, ev, video);
     for (const ev of opening.events) publishSimEvent(ev);
-    pushHud(ui, sim);
+    if (editorReturnDoc) {
+      pushHud(ui, sim);
+    } else {
+      storyPlayActive = true;
+      appRoot.classList.add('app-story-play');
+      ui.setPlayLog(appRoot);
+      ui.setHoverLabel(null);
+      view.setStoryPlay({
+        getSpeed: () => speed,
+        setSpeed: (next) => { speed = next; },
+        isPaused: () => paused,
+        setPaused: (on) => { paused = on; },
+        onExit: openPauseMenu,
+        onRestart: restartPlay,
+      });
+      view.syncStoryPlayHud(sim.man, sim.gameHours);
+    }
     lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
@@ -1444,7 +1479,7 @@ export async function runRenderer3D(
       'pointerdown',
       (e) => {
         if (e.button !== 0) return;
-        if (appMode !== 'play' || pauseMenu.isOpen()) return;
+        if (appMode !== 'play' || storyPlayActive || pauseMenu.isOpen()) return;
         if (strikeMode) {
           const tile = view.pickTile(e.clientX, e.clientY);
           if (!tile) return;
@@ -1486,7 +1521,7 @@ export async function runRenderer3D(
     );
 
     window.addEventListener('keydown', (e) => {
-      if (appMode !== 'play' || pauseMenu.isOpen()) return;
+      if (appMode !== 'play' || storyPlayActive || pauseMenu.isOpen()) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement
@@ -1675,6 +1710,7 @@ export async function runRenderer3D(
     if (fromKey !== null) {
       e.preventDefault();
       speed = fromKey;
+      view.syncStoryControls();
       ui.setSpeedFromHotkey(fromKey, {
         onPauseToggle: () => {
           paused = !paused;
@@ -1739,12 +1775,13 @@ export async function runRenderer3D(
     }
     if (e.key === 'f' || e.key === 'F') {
       e.preventDefault();
-      if (recording) return;
+      if (recording || storyPlayActive) return;
       if (view.isFollowing()) view.setFollow(false);
       else view.setFollow(true);
     }
     if (e.key === 'o' || e.key === 'O') {
       e.preventDefault();
+      if (storyPlayActive) return;
       const next = !viewSettings.overview;
       applyViewPatch({ overview: next });
     }
@@ -1843,7 +1880,9 @@ export async function runRenderer3D(
       view.setCameraFraming({ baseRatio });
     }
 
-    if (!paused && speed > 0 && sim.man.alive) {
+    const simRunning = !paused && !pauseMenu.isOpen();
+    let storyPoisoned = false;
+    if (simRunning && speed > 0 && sim.man.alive) {
       hourAcc += realMsToGameHours(dtMs * speed);
       let steps = 0;
       while (
@@ -1853,7 +1892,16 @@ export async function runRenderer3D(
       ) {
         hourAcc -= GAME_MINUTE_HOURS;
         steps += 1;
+        const previousSickness = sim.man.sickRemainingHours;
         const result = stepSimMinute(sim);
+        if (
+          storyPlayActive &&
+          sim.man.action === 'eat' &&
+          sim.man.isSick &&
+          sim.man.sickRemainingHours >= previousSickness
+        ) {
+          storyPoisoned = true;
+        }
         const storyResult = storyDirector?.afterSimMinute(sim);
         if (result.tilesDirty || storyResult?.tilesDirty) tilesDirty = true;
         for (const ev of result.events) publishSimEvent(ev);
@@ -1924,8 +1972,9 @@ export async function runRenderer3D(
         snowing: false,
         ...extrasOverride,
       },
-      paused ? 0 : speed,
+      simRunning ? speed : 0,
     );
+    if (storyPoisoned) view.showStoryPoisonToast();
     view.render();
 
     const stats = view.getStats();
@@ -1935,6 +1984,7 @@ export async function runRenderer3D(
     if (sim.brain.isConfused) {
       const screen = view.getManThoughtScreen();
       if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
+      else if (storyPlayActive) ui.setThought(null);
       else ui.setThought('...where did it all go?');
     } else {
       ui.setThought(null);
@@ -1943,7 +1993,12 @@ export async function runRenderer3D(
     hudAcc += dt;
     if (hudAcc >= 0.25) {
       hudAcc = 0;
-      pushHud(ui, sim);
+      if (storyPlayActive) {
+        const deathMessage = sim.man.alive ? undefined : deathLine(sim.man.deathCause);
+        view.syncStoryPlayHud(sim.man, sim.gameHours, deathMessage);
+      } else {
+        pushHud(ui, sim);
+      }
     }
     requestAnimationFrame(frame);
   };

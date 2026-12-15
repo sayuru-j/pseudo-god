@@ -232,10 +232,23 @@ export class Camera3D {
     this.applySpherical()
   }
 
-  setOverview(on: boolean): void {
-    if (this.overview === on) return
+  setOverview(on: boolean, immediate = false): void {
+    if (this.overview === on && !immediate) return
+    const wasOverview = this.overview
+    const wasAnimating = this.overviewTween?.isActive() ?? false
     this.overview = on
     this.overviewTween?.kill()
+    this.overviewTween = null
+
+    if (immediate) {
+      if (on && !wasOverview) this.storedRatio = this.baseRatio
+      if (!on && wasOverview) this.baseRatio = this.clampRatio(this.storedRatio)
+      this.smoothedRatio = this.baseRatio
+      this.spherical.radius = on ? this.overviewRadius : this.ratioToRadius(this.baseRatio)
+      if (on || wasOverview || wasAnimating) this.dofStrength = on ? 0 : 1.5
+      this.applySpherical()
+      return
+    }
 
     const state = { r: this.spherical.radius, dof: this.dofStrength }
     if (on) {
@@ -333,15 +346,20 @@ export class Camera3D {
     let pinchDist0 = 0
     let pinchRatio0 = this.baseRatio
     let pinching = false
+    const resetPinch = (): void => {
+      const [first, second] = pinchPointers.values()
+      pinching = !!(first && second)
+      pinchDist0 = first && second
+        ? Math.hypot(first.x - second.x, first.y - second.y)
+        : 0
+      pinchRatio0 = this.baseRatio
+    }
     const pinchDown = (ev: PointerEvent): void => {
       if (ev.pointerType === 'mouse') return
       pinchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
       if (pinchPointers.size === 2) {
-        pinching = true
         this.dragging = false
-        const pts = [...pinchPointers.values()]
-        pinchDist0 = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y)
-        pinchRatio0 = this.baseRatio
+        resetPinch()
       }
     }
     const pinchMove = (ev: PointerEvent): void => {
@@ -350,18 +368,17 @@ export class Camera3D {
       if (!pinching || pinchPointers.size < 2 || this.overview) return
       const pts = [...pinchPointers.values()]
       const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y)
-      if (pinchDist0 < 10) return
+      if (pinchDist0 < 10) {
+        resetPinch()
+        return
+      }
       const scale = dist / pinchDist0
       this.baseRatio = this.clampRatio(
         pinchRatio0 + (scale - 1) * PINCH_ZOOM_SENSITIVITY,
       )
     }
     const pinchUp = (ev: PointerEvent): void => {
-      pinchPointers.delete(ev.pointerId)
-      if (pinchPointers.size < 2) {
-        pinching = false
-        pinchDist0 = 0
-      }
+      if (pinchPointers.delete(ev.pointerId)) resetPinch()
     }
 
     host.addEventListener('pointerdown', down)
@@ -372,6 +389,7 @@ export class Camera3D {
     host.addEventListener('pointermove', pinchMove)
     host.addEventListener('pointerup', pinchUp)
     host.addEventListener('pointercancel', pinchUp)
+    host.addEventListener('lostpointercapture', pinchUp)
     return () => {
       host.removeEventListener('pointerdown', down)
       host.removeEventListener('pointermove', move)
@@ -381,6 +399,7 @@ export class Camera3D {
       host.removeEventListener('pointermove', pinchMove)
       host.removeEventListener('pointerup', pinchUp)
       host.removeEventListener('pointercancel', pinchUp)
+      host.removeEventListener('lostpointercapture', pinchUp)
     }
   }
 

@@ -76,6 +76,7 @@ export class Ui {
   private clockEl: HTMLElement;
   private seedEl: HTMLElement;
   private logEl: HTMLElement;
+  private playLog: HTMLDetailsElement | null = null;
   private pauseBtn: HTMLButtonElement;
   private followBtn: HTMLButtonElement;
   private speedBtns: HTMLButtonElement[] = [];
@@ -829,6 +830,23 @@ export class Ui {
   clearLog(): void {
     this.logEntries = [];
     this.logEl.replaceChildren();
+  }
+
+  setPlayLog(parent: HTMLElement | null): void {
+    if (parent && !this.playLog) {
+      const details = document.createElement('details');
+      details.id = 'play-story-log';
+      details.className = 'log-panel';
+      const title = document.createElement('summary');
+      title.textContent = 'Discoveries';
+      details.append(title, this.logEl);
+      parent.appendChild(details);
+      this.playLog = details;
+    } else if (!parent && this.playLog) {
+      this.root.querySelector('.log-panel')!.appendChild(this.logEl);
+      this.playLog.remove();
+      this.playLog = null;
+    }
   }
 
   getLogEntries(): LogEntry[] {

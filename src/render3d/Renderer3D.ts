@@ -5,7 +5,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { REAL_SECONDS_PER_GAME_HOUR, TILE_METERS } from '../iso';
-import { Man } from '../man';
+import { INVENTORY_SIZE, Man, type ManStats } from '../man';
+import { ITEM_LABELS, type ItemId } from '../recipes';
 import { START_GAME_HOURS } from '../simCore';
 import type { TileType } from '../world';
 import {
@@ -111,6 +112,15 @@ type EmptyPlayInvEntry = {
   label: string;
   /** Berry count (multiples of {@link EMPTY_PLAY_PICK_YIELD}). */
   count: number;
+};
+
+type StoryPlayControls = {
+  getSpeed: () => number;
+  setSpeed: (speed: number) => void;
+  isPaused: () => boolean;
+  setPaused: (paused: boolean) => void;
+  onExit: () => void;
+  onRestart: () => void;
 };
 
 /** Idle seconds before the empty-Play distance bout resets. */
@@ -349,6 +359,10 @@ export class Renderer3D {
   private readonly editorPingMeshes: THREE.Mesh[] = [];
   /** Menu Play: direct control on a procedural island. */
   private emptyPlay = false;
+  private storyPlay: StoryPlayControls | null = null;
+  private storyInventoryKey: string | null = null;
+  private storySick = false;
+  private storySickOverheadUntil = 0;
   /** World to restore when leaving empty Play. */
   private emptyPlayPrevWorld: World | null = null;
   /** Playable man for empty Play (not the Adventure sim man). */
@@ -687,6 +701,7 @@ export class Renderer3D {
   /** Keep the Play mute button in sync (e.g. after pressing M). */
   syncPlayMuteButton(): void {
     this.updateEmptyPlayMuteUi();
+    this.syncEmptyPlaySettingsUi();
   }
 
   setOnFollowChange(cb: (following: boolean) => void): void {
@@ -707,6 +722,69 @@ export class Renderer3D {
     if (this.emptyPlay) return;
     this.manGroup.visible = on;
     this.manOutline.setEnabled(on);
+  }
+
+  setStoryPlay(controls: StoryPlayControls | null): void {
+    if (this.storyPlay) this.removePlayHud();
+    this.storyPlay = controls;
+    this.storyInventoryKey = null;
+    this.storySick = false;
+    this.storySickOverheadUntil = 0;
+    if (!controls) return;
+
+    this.framePlayCamera();
+    this.ensurePlayHud();
+  }
+
+  syncStoryPlayHud(man: Man, gameHours: number, deathMessage?: string): void {
+    if (!this.storyPlay) return;
+    this.updatePlayClockUi(gameHours);
+    this.updatePlayStatsUi(man, 0);
+    const inventoryKey = man.inventory.join(',');
+    if (inventoryKey !== this.storyInventoryKey) {
+      this.storyInventoryKey = inventoryKey;
+      this.updatePlayInventoryUi(man.inventory);
+    }
+    if (deathMessage) this.ensureEmptyPlayDeathUi(deathMessage, this.storyPlay.onRestart);
+    else if (this.emptyPlayDeathEl) this.removeEmptyPlayDeathUi();
+  }
+
+  showStoryPoisonToast(): void {
+    this.showEmptyPlayToast('That berry was bad');
+  }
+
+  private framePlayCamera(): void {
+    this.setOverview(false, true);
+    this.cam.setOrbit(false);
+    this.cam.setFollow(false);
+    this.cam.setFollow(true);
+    this.cam.setFraming({
+      baseRatio: 0.54,
+      phi: Math.PI * 0.31,
+      theta: Math.PI * 0.25,
+      immediate: true,
+    });
+    this.cam.setPanningEnabled(false);
+    this.updateViewRadius();
+  }
+
+  private ensurePlayHud(): void {
+    this.ensureEmptyPlayClockUi();
+    this.ensureEmptyPlayStatsUi();
+    this.ensureEmptyPlaySickIconUi();
+    this.ensureEmptyPlayInventoryUi();
+    this.ensureEmptyPlayCornerUi();
+  }
+
+  private removePlayHud(): void {
+    this.setManSickTint(false);
+    this.removeEmptyPlayClockUi();
+    this.removeEmptyPlayStatsUi();
+    this.removeEmptyPlaySickIconUi();
+    this.removeEmptyPlayToastUi();
+    this.removeEmptyPlayDeathUi();
+    this.removeEmptyPlayInventoryUi();
+    this.removeEmptyPlayCornerUi();
   }
 
   /** Swap in the Play island and hand movement control to the player. */
@@ -735,17 +813,7 @@ export class Renderer3D {
       this.manGroup.visible = true;
       this.manOutline.setEnabled(true);
 
-      this.setOverview(false);
-      this.cam.setOrbit(false);
-      this.cam.setFraming({
-        baseRatio: 0.54,
-        // Slightly more oblique + yawed so folio tree cards read less flat.
-        phi: Math.PI * 0.31,
-        theta: Math.PI * 0.25,
-        immediate: true,
-      });
-      this.cam.setPanningEnabled(false);
-      this.updateViewRadius();
+      this.framePlayCamera();
       this.emptyPlayGameHours = START_GAME_HOURS;
       this.emptyPlayTimePaused = false;
       this.emptyPlayDistTiles = 0;
@@ -769,19 +837,16 @@ export class Renderer3D {
       this.emptyPlaySickIconOverheadS = 0;
       this.setManSickTint(false);
       this.bindEmptyPlayDayCycle();
-      this.ensureEmptyPlayClockUi();
-      this.updateEmptyPlayClockUi();
-      this.ensureEmptyPlayStatsUi();
+      this.ensurePlayHud();
+      this.updatePlayClockUi();
       this.updateEmptyPlayStatsUi();
-      this.ensureEmptyPlaySickIconUi();
       this.updateEmptyPlaySickIconUi();
       this.applyEmptyPlayDevToolsVisibility();
       this.ensureEmptyPlayActionUi();
       this.updateEmptyPlayActionUi();
       this.ensureEmptyPlayDefaultActionsUi();
       this.updateEmptyPlayDefaultActionsUi();
-      this.ensureEmptyPlayInventoryUi();
-      this.updateEmptyPlayInventoryUi();
+      this.updatePlayInventoryUi();
       // Logical FoW only (no visual veil) — reveal spawn neighbourhood.
       this.tickEmptyPlaySight(world);
     } else {
@@ -799,7 +864,6 @@ export class Renderer3D {
       this.emptyPlaySleepTotalS = 0;
       this.emptyPlaySickRemainS = 0;
       this.emptyPlaySickIconOverheadS = 0;
-      this.setManSickTint(false);
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
@@ -807,16 +871,10 @@ export class Renderer3D {
       this.emptyPlayThirst = 0;
       this.emptyPlayHunger = 0;
       this.restoreEmptyPlayDayCycle();
-      this.removeEmptyPlayClockUi();
-      this.removeEmptyPlayStatsUi();
-      this.removeEmptyPlaySickIconUi();
-      this.removeEmptyPlayToastUi();
-      this.removeEmptyPlayDeathUi();
+      this.removePlayHud();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
       this.removeEmptyPlayDefaultActionsUi();
-      this.removeEmptyPlayInventoryUi();
-      this.removeEmptyPlayCornerUi();
       const prev = this.emptyPlayPrevWorld;
       this.emptyPlayPrevWorld = null;
       if (prev) this.setWorld(prev);
@@ -982,34 +1040,35 @@ export class Renderer3D {
     face.className = 'play-clock-face';
     const day = document.createElement('span');
     day.className = 'play-clock-day';
-    day.textContent = this.formatEmptyPlayDay(this.emptyPlayGameHours);
     const time = document.createElement('span');
     time.className = 'play-clock-time';
-    time.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
     face.append(day, time);
+    el.appendChild(face);
 
-    const skip = document.createElement('button');
-    skip.type = 'button';
-    skip.className = 'play-clock-skip';
-    skip.title = 'Skip 30 seconds (30 game minutes)';
-    skip.setAttribute('aria-label', 'Skip 30 seconds');
-    skip.innerHTML =
-      '<img class="play-clock-skip-icon" src="/ui/skip.png" alt="" draggable="false" />';
-    skip.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.skipEmptyPlayTime();
-    });
+    if (this.emptyPlay) {
+      const skip = document.createElement('button');
+      skip.type = 'button';
+      skip.className = 'play-clock-skip';
+      skip.title = 'Skip 30 seconds (30 game minutes)';
+      skip.setAttribute('aria-label', 'Skip 30 seconds');
+      skip.innerHTML =
+        '<img class="play-clock-skip-icon" src="/ui/skip.png" alt="" draggable="false" />';
+      skip.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.skipEmptyPlayTime();
+      });
+      el.appendChild(skip);
+      this.emptyPlayClockSkipEl = skip;
+      requestAnimationFrame(() => this.syncEmptyPlayClockSkipSize());
+      void document.fonts?.ready.then(() => this.syncEmptyPlayClockSkipSize());
+    }
 
-    el.append(face, skip);
     parent.appendChild(el);
     this.emptyPlayClockEl = el;
     this.emptyPlayClockFaceEl = face;
-    this.emptyPlayClockSkipEl = skip;
     this.emptyPlayClockDayEl = day;
     this.emptyPlayClockTimeEl = time;
-    requestAnimationFrame(() => this.syncEmptyPlayClockSkipSize());
-    void document.fonts?.ready.then(() => this.syncEmptyPlayClockSkipSize());
   }
 
   private removeEmptyPlayClockUi(): void {
@@ -1033,11 +1092,11 @@ export class Renderer3D {
     skip.style.height = `${h}px`;
   }
 
-  private updateEmptyPlayClockUi(): void {
+  private updatePlayClockUi(gameHours = this.emptyPlayGameHours): void {
     const dayEl = this.emptyPlayClockDayEl;
     const timeEl = this.emptyPlayClockTimeEl;
-    if (dayEl) dayEl.textContent = this.formatEmptyPlayDay(this.emptyPlayGameHours);
-    if (timeEl) timeEl.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+    if (dayEl) dayEl.textContent = this.formatEmptyPlayDay(gameHours);
+    if (timeEl) timeEl.textContent = this.formatEmptyPlayClock(gameHours);
     this.syncEmptyPlayClockSkipSize();
   }
 
@@ -1108,49 +1167,62 @@ export class Renderer3D {
   }
 
   private updateEmptyPlayStatsUi(): void {
+    this.updatePlayStatsUi(
+      {
+        energy: this.emptyPlayEnergy,
+        thirst: this.emptyPlayThirst,
+        hunger: this.emptyPlayHunger,
+      },
+      this.emptyPlayAnimKind === 'sleep' ? this.emptyPlayAnimRemainS : 0,
+    );
+  }
+
+  private updatePlayStatsUi(
+    needs: Pick<ManStats, 'energy' | 'thirst' | 'hunger'>,
+    sleepRemain: number,
+  ): void {
     const energyFill = this.emptyPlayEnergyFill;
     if (energyFill) {
       const pct = Math.min(
         100,
-        Math.max(0, (this.emptyPlayEnergy / EMPTY_PLAY_ENERGY_MAX) * 100),
+        Math.max(0, (needs.energy / EMPTY_PLAY_ENERGY_MAX) * 100),
       );
       energyFill.style.width = `${pct}%`;
       energyFill.parentElement?.parentElement?.setAttribute(
         'title',
-        `Energy ${Math.round(this.emptyPlayEnergy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
+        `Energy ${Math.round(needs.energy)} / ${EMPTY_PLAY_ENERGY_MAX}`,
       );
     }
     const thirstFill = this.emptyPlayThirstFill;
     if (thirstFill) {
       const pct = Math.min(
         100,
-        Math.max(0, (this.emptyPlayThirst / EMPTY_PLAY_THIRST_MAX) * 100),
+        Math.max(0, (needs.thirst / EMPTY_PLAY_THIRST_MAX) * 100),
       );
       thirstFill.style.width = `${pct}%`;
       thirstFill.parentElement?.parentElement?.setAttribute(
         'title',
-        `Thirst ${Math.round(this.emptyPlayThirst)} / ${EMPTY_PLAY_THIRST_MAX}`,
+        `Thirst ${Math.round(needs.thirst)} / ${EMPTY_PLAY_THIRST_MAX}`,
       );
     }
     const hungerFill = this.emptyPlayHungerFill;
     if (hungerFill) {
       const pct = Math.min(
         100,
-        Math.max(0, (this.emptyPlayHunger / EMPTY_PLAY_HUNGER_MAX) * 100),
+        Math.max(0, (needs.hunger / EMPTY_PLAY_HUNGER_MAX) * 100),
       );
       hungerFill.style.width = `${pct}%`;
       hungerFill.parentElement?.parentElement?.setAttribute(
         'title',
-        `Hunger ${Math.round(this.emptyPlayHunger)} / ${EMPTY_PLAY_HUNGER_MAX}`,
+        `Hunger ${Math.round(needs.hunger)} / ${EMPTY_PLAY_HUNGER_MAX}`,
       );
     }
     const sleepEl = this.emptyPlaySleepRemainEl;
     if (sleepEl) {
-      const sleeping =
-        this.emptyPlayAnimKind === 'sleep' && this.emptyPlayAnimRemainS > 0;
+      const sleeping = sleepRemain > 0;
       sleepEl.hidden = !sleeping;
       if (sleeping) {
-        const clock = this.formatEmptyPlaySleepRemain(this.emptyPlayAnimRemainS);
+        const clock = this.formatEmptyPlaySleepRemain(sleepRemain);
         sleepEl.textContent = `Sleep ${clock}`;
       } else {
         sleepEl.textContent = '';
@@ -1269,9 +1341,11 @@ export class Renderer3D {
     this.updateEmptyPlayDefaultActionsUi();
   }
 
-  private ensureEmptyPlayDeathUi(message: string): void {
+  private ensureEmptyPlayDeathUi(message: string, onRestart?: () => void): void {
     if (this.emptyPlayDeathEl && this.emptyPlayDeathMsgEl) {
-      this.emptyPlayDeathMsgEl.textContent = message;
+      if (this.emptyPlayDeathMsgEl.textContent !== message) {
+        this.emptyPlayDeathMsgEl.textContent = message;
+      }
       return;
     }
     const parent = this.host.parentElement ?? this.host;
@@ -1283,11 +1357,12 @@ export class Renderer3D {
     const respawn = document.createElement('button');
     respawn.type = 'button';
     respawn.className = 'play-death-respawn';
-    respawn.textContent = 'Respawn';
+    respawn.textContent = onRestart ? 'Restart' : 'Respawn';
     respawn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.respawnEmptyPlay();
+      if (onRestart) onRestart();
+      else this.respawnEmptyPlay();
     });
     el.append(msg, respawn);
     parent.appendChild(el);
@@ -1388,13 +1463,12 @@ export class Renderer3D {
     this.emptyPlaySickIconEl = null;
   }
 
-  private updateEmptyPlaySickIconUi(): void {
+  private updateEmptyPlaySickIconUi(
+    sick = this.emptyPlayMan?.alive === true && this.emptyPlaySickRemainS > 0,
+    overhead = this.emptyPlaySickIconOverheadS > 0,
+  ): void {
     const el = this.emptyPlaySickIconEl;
     if (!el) return;
-    const sick =
-      this.emptyPlay &&
-      this.emptyPlayMan?.alive === true &&
-      this.emptyPlaySickRemainS > 0;
     el.hidden = !sick;
     if (!sick) {
       el.classList.remove('is-docked', 'is-overhead');
@@ -1403,7 +1477,6 @@ export class Renderer3D {
       return;
     }
 
-    const overhead = this.emptyPlaySickIconOverheadS > 0;
     el.classList.toggle('is-overhead', overhead);
     el.classList.toggle('is-docked', !overhead);
 
@@ -1537,7 +1610,7 @@ export class Renderer3D {
         }
       }
     }
-    this.updateEmptyPlayClockUi();
+    this.updatePlayClockUi();
     this.updateEmptyPlayStatsUi();
     this.updateEmptyPlayDefaultActionsUi();
     this.updateEmptyPlayActionUi();
@@ -1906,6 +1979,7 @@ export class Renderer3D {
     toggle.type = 'button';
     toggle.className = 'play-inv-toggle';
     toggle.title = 'Inventory';
+    toggle.setAttribute('aria-label', 'Inventory');
     toggle.setAttribute('aria-expanded', 'false');
     toggle.setAttribute('aria-controls', 'play-inv-panel');
     toggle.innerHTML =
@@ -1915,7 +1989,7 @@ export class Renderer3D {
       e.preventDefault();
       e.stopPropagation();
       this.emptyPlayInvOpen = !this.emptyPlayInvOpen;
-      this.updateEmptyPlayInventoryUi();
+      this.syncPlayInventoryVisibility();
     });
 
     const panel = document.createElement('div');
@@ -1937,7 +2011,6 @@ export class Renderer3D {
     this.emptyPlayInvPanel = panel;
     this.emptyPlayInvSlots = slots;
 
-    this.ensureEmptyPlayCornerUi();
   }
 
   private ensureEmptyPlayCornerUi(): void {
@@ -2036,6 +2109,38 @@ export class Renderer3D {
     devCheck.addEventListener('change', () => {
       this.setEmptyPlayShowDevTools(devCheck.checked);
     });
+    const storyPlay = this.storyPlay;
+    if (storyPlay) {
+      devCheck.closest('label')?.remove();
+      panel.insertAdjacentHTML('beforeend', `
+        <p class="play-settings-heading play-settings-subhead">Simulation</p>
+        <label class="play-settings-row">
+          <span class="play-settings-mark" aria-hidden="true"></span>
+          <input type="checkbox" data-story-paused />
+          <span>Pause</span>
+        </label>
+        <label class="play-settings-row">
+          <select data-story-speed>
+            <option value="1">1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+            <option value="10">10×</option>
+            <option value="50">50×</option>
+            <option value="200">200×</option>
+          </select>
+          <span>Speed</span>
+        </label>
+        <button type="button" class="play-settings-row play-settings-exit">
+          <span class="play-settings-mark" aria-hidden="true"></span>
+          <span>Exit</span>
+        </button>
+      `);
+      const paused = panel.querySelector<HTMLInputElement>('[data-story-paused]')!;
+      const speed = panel.querySelector<HTMLSelectElement>('[data-story-speed]')!;
+      paused.addEventListener('change', () => storyPlay.setPaused(paused.checked));
+      speed.addEventListener('change', () => storyPlay.setSpeed(Number(speed.value)));
+      panel.querySelector('.play-settings-exit')!.addEventListener('click', storyPlay.onExit);
+    }
     const emitGraphics = (): void => {
       this.graphicsHandlers?.set({
         qualityHigh: qualityCheck.checked,
@@ -2122,6 +2227,7 @@ export class Renderer3D {
     ) as HTMLInputElement | null;
     if (muteCheck) muteCheck.checked = gameAudio.muted;
     if (devCheck) devCheck.checked = this.emptyPlayShowDevTools;
+    this.syncStoryControls();
     const g = this.graphicsHandlers?.get();
     if (g) {
       const qualityCheck = panel.querySelector(
@@ -2140,6 +2246,22 @@ export class Renderer3D {
       if (shadowsCheck) shadowsCheck.checked = g.shadows;
       if (fogCheck) fogCheck.checked = g.fog;
       if (bloomCheck) bloomCheck.checked = g.bloom;
+    }
+  }
+
+  syncStoryControls(): void {
+    const panel = this.emptyPlaySettingsPanel;
+    if (!panel || !this.storyPlay) return;
+    panel.querySelector<HTMLInputElement>('[data-story-paused]')!.checked =
+      this.storyPlay.isPaused();
+    const speed = this.storyPlay.getSpeed();
+    const speeds = panel.querySelector<HTMLSelectElement>('[data-story-speed]')!;
+    speeds.querySelector('[data-story-custom-speed]')?.remove();
+    speeds.value = String(speed);
+    if (speeds.selectedIndex === -1) {
+      const option = new Option(`${speed}×`, String(speed), false, true);
+      option.dataset.storyCustomSpeed = '';
+      speeds.add(option);
     }
   }
 
@@ -2174,25 +2296,35 @@ export class Renderer3D {
     img.src = src;
   }
 
-  private updateEmptyPlayInventoryUi(): void {
+  private syncPlayInventoryVisibility(): void {
     const toggle = this.emptyPlayInvToggle;
-    const countEl = this.emptyPlayInvCount;
     const panel = this.emptyPlayInvPanel;
-    const slots = this.emptyPlayInvSlots;
-    if (!toggle || !countEl || !panel || !slots) return;
-
-    const n = this.emptyPlayInventory.length;
-    countEl.textContent = String(n);
-    countEl.hidden = n === 0;
+    if (!toggle || !panel) return;
     toggle.setAttribute('aria-expanded', this.emptyPlayInvOpen ? 'true' : 'false');
     toggle.classList.toggle('is-open', this.emptyPlayInvOpen);
     panel.hidden = !this.emptyPlayInvOpen;
+  }
+
+  private updatePlayInventoryUi(storyInventory?: readonly ItemId[]): void {
+    const countEl = this.emptyPlayInvCount;
+    const slots = this.emptyPlayInvSlots;
+    if (!countEl || !slots) return;
+
+    const n = storyInventory?.length ?? this.emptyPlayInventory.length;
+    countEl.textContent = String(n);
+    countEl.hidden = n === 0;
 
     slots.replaceChildren();
-    for (let i = 0; i < EMPTY_PLAY_INVENTORY_SIZE; i++) {
+    const capacity = storyInventory ? INVENTORY_SIZE : EMPTY_PLAY_INVENTORY_SIZE;
+    for (let i = 0; i < capacity; i++) {
       const li = document.createElement('li');
+      const item = storyInventory?.[i];
       const entry = this.emptyPlayInventory[i];
-      if (entry) {
+      if (item) {
+        li.className = 'filled';
+        li.dataset.item = item;
+        li.textContent = ITEM_LABELS[item];
+      } else if (entry) {
         li.className = 'filled';
         li.dataset.item = entry.id;
         li.dataset.index = String(i);
@@ -2241,7 +2373,7 @@ export class Renderer3D {
     if (!entry) return;
     const eatId = entry.id;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
-    this.updateEmptyPlayInventoryUi();
+    this.updatePlayInventoryUi();
     unlockDialogueSpeech();
     // Speak + toast on the click (gesture); sickness stats still apply when the clip ends.
     if (eatId === 'red-berry') {
@@ -2312,7 +2444,7 @@ export class Renderer3D {
   private emptyPlayDropAt(index: number): void {
     if (this.emptyPlayIsBusy()) return;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
-    this.updateEmptyPlayInventoryUi();
+    this.updatePlayInventoryUi();
     this.updateEmptyPlayActionUi();
   }
 
@@ -2423,7 +2555,7 @@ export class Renderer3D {
     }
 
     this.emptyPlayAddBerryYield(stowId, red ? 'red berry' : 'berry');
-    this.updateEmptyPlayInventoryUi();
+    this.updatePlayInventoryUi();
     this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
     this.updateEmptyPlayActionUi();
   }
@@ -2518,7 +2650,7 @@ export class Renderer3D {
     const gameplayDt = this.emptyPlayTimePaused ? 0 : safeDt;
     // 1 real minute = 1 game hour (same as Adventure).
     this.emptyPlayGameHours += gameplayDt / REAL_SECONDS_PER_GAME_HOUR;
-    this.updateEmptyPlayClockUi();
+    this.updatePlayClockUi();
     // Keep day-cycle live so View freeze / presets cannot pin the sun.
     this.bindEmptyPlayDayCycle();
 
@@ -2934,8 +3066,8 @@ export class Renderer3D {
     );
   }
 
-  setOverview(on: boolean): void {
-    this.cam.setOverview(on);
+  setOverview(on: boolean, immediate = false): void {
+    this.cam.setOverview(on, immediate);
     // Folio-style: no grass carpet when flying out over the island.
     const grass = this.env.grass;
     if (grass?.mesh) grass.mesh.visible = !on;
@@ -3185,6 +3317,17 @@ export class Renderer3D {
     this.manFocus.set(manFeet.x, manFeet.y + 0.7, manFeet.z);
     this.cam.update(this.manFocus, dt);
     this.updateViewRadius();
+    if (this.storyPlay) {
+      const sick = man.alive && man.isSick;
+      if (sick !== this.storySick) {
+        this.storySick = sick;
+        this.setManSickTint(sick);
+        if (sick) {
+          this.storySickOverheadUntil = performance.now() + EMPTY_PLAY_SICK_ICON_OVERHEAD_S * 1000;
+        }
+      }
+      this.updateEmptyPlaySickIconUi(sick, performance.now() < this.storySickOverheadUntil);
+    }
     // Overview tweens cam.dofStrength; keep the post pass in sync.
     this.env.setDofStrength(this.cam.dofStrength);
     this._dofFocus.copy(this.cam.focus);

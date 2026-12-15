@@ -989,6 +989,11 @@ body {
 #app.app-menu #thought-bubble,
 #app.app-menu #vid-toolbar,
 #app.app-menu #vid-rec-badge,
+#app.app-story-play #hud,
+#app.app-story-play #minimap,
+#app.app-story-play #vid-toolbar[hidden],
+#app.app-story-play #vid-rec-badge[hidden],
+#app.app-story-play #map-editor,
 #app.app-empty-play #hud,
 #app.app-empty-play #thought-bubble,
 #app.app-empty-play #vid-toolbar,
@@ -1027,6 +1032,7 @@ body {
 #app.app-exit #play-sick-icon,
 #app.app-exit #play-toast,
 #app.app-exit #play-death,
+#app.app-exit #play-story-log,
 #app.app-exit #play-dist-debug {
   visibility: hidden !important;
   pointer-events: none !important;
@@ -1047,13 +1053,14 @@ body {
 #app.app-settings #play-sick-icon,
 #app.app-settings #play-toast,
 #app.app-settings #play-death,
+#app.app-settings #play-story-log,
 #app.app-settings #play-dist-debug,
 #app.app-settings #play-mute {
   visibility: hidden !important;
   pointer-events: none !important;
 }
 
-body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #pause-menu:not([hidden])) > #r3d-stats {
+body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit, #app.app-settings, #pause-menu:not([hidden])) > #r3d-stats {
   display: none;
 }
 
@@ -1135,7 +1142,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
 }
 
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */
-#play-dist-debug {
+:is(#play-dist-debug, #play-story-log) {
   position: absolute;
   top: max(10px, env(safe-area-inset-top, 0px));
   right: max(10px, env(safe-area-inset-right, 0px));
@@ -1151,6 +1158,38 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
   font: 12px/1.35 var(--font-mono);
   user-select: none;
   pointer-events: auto;
+}
+
+#play-story-log {
+  display: block;
+  min-width: 0;
+  padding-block: 0;
+}
+
+#play-story-log summary {
+  align-content: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+#play-story-log ul {
+  max-height: min(10.5rem, 35dvh);
+  margin-bottom: 8px;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+#app.app-story-play #thought-bubble {
+  max-width: min(15rem, 65vw);
+  padding: 6px 10px;
+  border: 1px solid #3d4d5c;
+  border-radius: 8px;
+  background: rgb(12 16 20 / 92%);
+  font: italic 500 13px/1.35 var(--font-menu);
+}
+
+#app.app-story-play #thought-bubble::after {
+  display: none;
 }
 
 #play-dist-debug .play-dist-live {
@@ -1688,6 +1727,27 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
   display: none !important;
 }
 
+#app.app-story-play #play-settings-panel {
+  max-height: calc(100dvh - 4.75rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#play-settings-panel select {
+  min-height: 44px;
+  border: 1px solid #3d4d5c;
+  border-radius: 6px;
+  background: #0d1116;
+  color: inherit;
+  font: inherit;
+}
+
+#play-settings-panel .play-settings-exit {
+  border: 0;
+  background: transparent;
+  min-height: 44px;
+}
+
 #play-settings-panel .play-settings-heading {
   margin: 0 0 0.35rem;
   padding: 0 0.4rem;
@@ -1868,6 +1928,10 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
   gap: 6px;
 }
 
+#app.app-story-play #play-inventory .play-inv-slots {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 #play-inventory .play-inv-slots li {
   position: relative;
   min-height: 56px;
@@ -2003,7 +2067,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
     padding-top: 4px;
   }
 
-  #play-dist-debug {
+  :is(#play-dist-debug, #play-story-log) {
     top: max(8px, env(safe-area-inset-top, 0px));
     right: max(8px, env(safe-area-inset-right, 0px));
     min-width: 0;
@@ -2011,6 +2075,10 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
     padding: 8px 8px;
     font-size: 10px;
     line-height: 1.3;
+  }
+
+  #play-story-log {
+    padding-block: 0;
   }
 
   #play-dist-debug .play-dist-log {
@@ -2204,7 +2272,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-exit, #app.app-settings, #
     max-width: 26vw;
   }
 
-  #play-dist-debug {
+  :is(#play-dist-debug, #play-story-log) {
     max-width: min(8rem, 26vw);
   }
 
