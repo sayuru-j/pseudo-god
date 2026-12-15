@@ -70,23 +70,23 @@ export const Palette = {
   // Lighting / atmosphere (folio day defaults)
   sun: '#ffd2c2',
   shadow: '#6d3fff',
-  fog: '#00ffff',
-  fogB: '#9b89ff',
+  fog: '#adbcc7',
+  fogB: '#8298b0',
   bounce: '#82487f',
 
   // Day cycle (folio DayCycles.js exact)
   duskLight: '#ff8181',
   duskShadow: '#4e009c',
-  duskFogA: '#3e53ff',
-  duskFogB: '#ff4ce4',
+  duskFogA: '#a398a2',
+  duskFogB: '#677690',
   nightLight: '#3240ff',
   nightShadow: '#2f00db',
-  nightFogA: '#10266f',
-  nightFogB: '#490a42',
+  nightFogA: '#364759',
+  nightFogB: '#192337',
   dawnLight: '#ffa882',
   dawnShadow: '#db004f',
-  dawnFogA: '#f885ff',
-  dawnFogB: '#ff7d24',
+  dawnFogA: '#b9a7a5',
+  dawnFogB: '#8498ad',
 
   // UI accents
   uiAccent: '#e56202',

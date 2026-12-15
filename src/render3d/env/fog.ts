@@ -3,6 +3,9 @@ import { mix, rangeFogFactor, smoothstep, uniform, viewportUV } from 'three/tsl'
 import { Palette } from '../palette'
 import type { EnvContext } from './context'
 
+const HAZE_NEAR_OFFSET = 0.48
+const HAZE_FAR_OFFSET = 0.65
+
 /**
  * Depth fog + day-cycle colours. Near/far match Bruno Fog.js:
  * frustum distance + day-cycle near/far ratios. No extra density.
@@ -61,16 +64,16 @@ export class EnvFog {
 
     const area = this.ctx.optimalArea
     if (area && area.nearDistance != null && area.farDistance != null) {
-      // Bruno Fog.js: near/far = frustum + day-cycle ratios. No extra bias.
+      // Keep more of the visible scene clear, then blend into the sky.
       const amplitude = area.farDistance - area.nearDistance
-      this.near.value = area.nearDistance + this.nearRatio * amplitude
-      this.far.value = area.nearDistance + this.farRatio * amplitude
+      this.near.value = area.nearDistance + (this.nearRatio + HAZE_NEAR_OFFSET) * amplitude
+      this.far.value = area.nearDistance + (this.farRatio + HAZE_FAR_OFFSET) * amplitude
       return
     }
 
     const radius = this.ctx.viewRadius
-    this.near.value = radius * this.nearRatio
-    this.far.value = radius * this.farRatio
+    this.near.value = radius * (this.nearRatio + HAZE_NEAR_OFFSET)
+    this.far.value = radius * (this.farRatio + HAZE_FAR_OFFSET)
   }
 
   dispose(): void {
