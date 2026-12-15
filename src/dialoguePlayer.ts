@@ -76,6 +76,9 @@ export class DialoguePlayer {
   /** Next pump should wait {@link START_DELAY_MS} before the first line. */
   private pendingStartDelay = true;
   private readonly pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** Esc / exit panel — wall-clock waits hold until resumed. */
+  private frozen = false;
+  private readonly freezeWaiters: Array<() => void> = [];
   private present: DialoguePresent;
   private clear: DialogueClear;
   private onIdle: DialogueIdle | null = null;
@@ -91,6 +94,16 @@ export class DialoguePlayer {
 
   get busy(): boolean {
     return this.playing || this.queue.length > 0;
+  }
+
+  /** Freeze line timers while the Esc panel is open (audio is suspended separately). */
+  setFrozen(on: boolean): void {
+    if (this.frozen === on) return;
+    this.frozen = on;
+    if (!on) {
+      const waiters = this.freezeWaiters.splice(0);
+      for (const resume of waiters) resume();
+    }
   }
 
   enqueue(line: DialogueLine): void {
@@ -117,6 +130,9 @@ export class DialoguePlayer {
     this.generation += 1;
     this.queue.length = 0;
     this.clearAllTimers();
+    this.frozen = false;
+    const waiters = this.freezeWaiters.splice(0);
+    for (const resume of waiters) resume();
     gameAudio.stopDialogueClip();
     this.playing = false;
     this.pendingStartDelay = true;
@@ -214,7 +230,25 @@ export class DialoguePlayer {
     }
   }
 
-  private wait(ms: number): Promise<void> {
+  private async wait(ms: number): Promise<void> {
+    let left = Math.max(0, ms);
+    while (left > 0) {
+      await this.waitWhileFrozen();
+      const slice = Math.min(left, 40);
+      await this.sleep(slice);
+      // Time only counts while unfrozen (Esc holds the beat).
+      if (!this.frozen) left -= slice;
+    }
+  }
+
+  private waitWhileFrozen(): Promise<void> {
+    if (!this.frozen) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.freezeWaiters.push(resolve);
+    });
+  }
+
+  private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => {
       const id = setTimeout(() => {
         this.pendingTimers.delete(id);

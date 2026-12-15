@@ -1,7 +1,11 @@
 /** Main menu + in-game pause overlay (DOM only). */
 
+import { gameAudio } from './audio';
 import { loadPlaySettings, savePlaySettings } from './playSettings';
 import { loadStoryIndex, type StoryIndexEntry } from './story/storyIndex';
+
+const MENU_HOVER_SEL =
+  'button.menu-link, button.menu-btn, button.menu-story-item, .menu-options-row';
 
 /** Graphics prefs shared by main-menu Options and in-game Settings. */
 export interface MenuGraphicsState {
@@ -302,6 +306,34 @@ export class MainMenu {
         this.emitEditorNew();
       }
     });
+
+    // First gesture unlocks Web Audio so title music can start.
+    this.root.addEventListener('pointerdown', () => {
+      void gameAudio.unlock();
+    });
+    this.root.addEventListener('pointerover', (e) => {
+      const el = (e.target as Element | null)?.closest?.(MENU_HOVER_SEL);
+      if (!el || !this.root.contains(el)) return;
+      const from = (e.relatedTarget as Element | null)?.closest?.(MENU_HOVER_SEL);
+      if (from === el) return;
+      void gameAudio.unlock();
+      gameAudio.playMenuUi('hover');
+    });
+    this.root.addEventListener(
+      'click',
+      (e) => {
+        const btn = (e.target as Element | null)?.closest?.('button');
+        if (!btn || !this.root.contains(btn)) return;
+        void gameAudio.unlock();
+        const back =
+          btn.hasAttribute('data-adventure-back') ||
+          btn.hasAttribute('data-story-back') ||
+          btn.hasAttribute('data-editor-back') ||
+          btn.hasAttribute('data-options-back');
+        gameAudio.playMenuUi(back ? 'back' : 'click');
+      },
+      true,
+    );
   }
 
   isOpen(): boolean {
@@ -345,6 +377,7 @@ export class MainMenu {
       !this.editorPanel.hidden ||
       !this.optionsPanel.hidden
     ) {
+      gameAudio.playMenuUi('back');
       this.setSubPanel('none');
     }
   }

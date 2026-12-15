@@ -682,9 +682,17 @@ export async function runRenderer3D(
     ui.setThought(null);
     ui.setHoverLabel(null);
     mainMenu.setOpen(true);
+    gameAudio.setMenuActive(true);
+    void gameAudio.unlock();
+  };
+
+  const leaveMenuAudio = (opts?: { gameStart?: boolean }): void => {
+    if (opts?.gameStart) gameAudio.playGameStart();
+    gameAudio.setMenuActive(false);
   };
 
   const startAdventure = (seed: number): void => {
+    leaveMenuAudio({ gameStart: true });
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
@@ -709,6 +717,7 @@ export async function runRenderer3D(
   };
 
   const startEmptyPlay = (): void => {
+    leaveMenuAudio({ gameStart: true });
     leaveStoryPlay();
     emptyPlayActive = true;
     editorDoc = null;
@@ -756,6 +765,7 @@ export async function runRenderer3D(
       unlockDialogueSpeech();
       await ensureStoryTitles();
       const story = await loadStory(name);
+      leaveMenuAudio({ gameStart: true });
       emptyPlayActive = false;
       view.setEmptyPlay(false);
       appRoot.classList.remove('app-empty-play');
@@ -808,6 +818,7 @@ export async function runRenderer3D(
   };
 
   const enterEditorMode = (doc: EditorDocument): void => {
+    leaveMenuAudio();
     leaveStoryPlay();
     emptyPlayActive = false;
     view.setEmptyPlay(false);
@@ -970,7 +981,10 @@ export async function runRenderer3D(
       showRestart: appMode === 'play' && !emptyPlayActive && !editorReturnDoc,
       showBackToEditor: !!editorReturnDoc,
     });
-    if (appMode === 'play' && !storyPlayActive) paused = true;
+    // Freeze sim + HUD for every play mode (Story included), like Manual Play.
+    if (appMode === 'play') paused = true;
+    dialogue.setFrozen(true);
+    void gameAudio.suspendForPause();
     if (emptyPlayActive) {
       emptyPlayKeys.w = false;
       emptyPlayKeys.a = false;
@@ -988,7 +1002,9 @@ export async function runRenderer3D(
   const closePauseMenu = (resume: boolean): void => {
     pauseMenu.setOpen(false);
     appRoot.classList.remove('app-exit');
-    if (resume && appMode === 'play' && !emptyPlayActive && !storyPlayActive) paused = false;
+    dialogue.setFrozen(false);
+    void gameAudio.resumeFromPause();
+    if (resume && appMode === 'play' && !emptyPlayActive) paused = false;
     // Empty Play stays "paused" for the Adventure sim; its own clock resumes.
     if (emptyPlayActive) {
       paused = true;
@@ -2055,10 +2071,12 @@ export async function runRenderer3D(
     }
 
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
+    // Esc panel: freeze visuals (mixer / loco / day particles) like Manual Play.
+    const viewDt = pauseMenu.isOpen() ? 0 : dt;
     const displayHours = sim.gameHours + hourAcc;
     view.sync(
       sim.man,
-      dt,
+      viewDt,
       tilesDirty,
       vel,
       {

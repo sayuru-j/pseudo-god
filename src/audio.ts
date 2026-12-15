@@ -92,6 +92,24 @@ function ambUrl(file: string): string {
   return `/sounds/ambience/${encodeURIComponent(file)}`;
 }
 
+function menuUrl(file: string): string {
+  return `/sounds/main_menu/${encodeURIComponent(file)}`;
+}
+
+export type MenuUiKind = 'hover' | 'click' | 'back';
+
+const MENU_UI_FILES: Record<MenuUiKind, string> = {
+  hover: 'ui_hover.mp3',
+  click: 'ui_click.mp3',
+  back: 'ui_back.mp3',
+};
+
+const MENU_UI_GAP_MS: Record<MenuUiKind, number> = {
+  hover: 70,
+  click: 90,
+  back: 120,
+};
+
 /** Effort / reaction clips under `public/sounds/the_man/`. */
 export type ManVoiceKind =
   | 'idle'
@@ -196,6 +214,13 @@ export class GameAudio {
   private ambLoadStarted = false;
   private unlocked = false;
   private loopsStarted = false;
+  /** Title screen music + bed (ducks world ambience while active). */
+  private menuActive = false;
+  private menuMusicGain: GainNode | null = null;
+  private menuAmbGain: GainNode | null = null;
+  private menuLoopsStarted = false;
+  /** Esc panel — nestable AudioContext suspend so VO/ambience freeze in place. */
+  private pauseSuspendDepth = 0;
   private readonly lastAt = new Map<string, number>();
   /** Active story/character dialogue buffer source (for cancel). */
   private dialogueSrc: AudioBufferSourceNode | null = null;
@@ -228,9 +253,49 @@ export class GameAudio {
   async unlock(): Promise<void> {
     this.ensure();
     if (!this.ctx) return;
+    // Stay suspended while the Esc exit panel is holding the mix.
+    if (this.pauseSuspendDepth > 0) {
+      this.unlocked = true;
+      this.startLoops();
+      return;
+    }
     if (this.ctx.state === 'suspended') await this.ctx.resume();
     this.unlocked = this.ctx.state === 'running';
-    if (this.unlocked) this.startLoops();
+    if (this.unlocked) {
+      this.startLoops();
+      if (this.menuActive) {
+        void this.ensureMenuLoops();
+        this.applyMenuGains(true);
+      }
+    }
+  }
+
+  /** Freeze all Web Audio (dialogue, ambience, SFX) while Esc is open. */
+  async suspendForPause(): Promise<void> {
+    this.ensure();
+    if (!this.ctx) return;
+    this.pauseSuspendDepth += 1;
+    if (this.pauseSuspendDepth === 1 && this.ctx.state === 'running') {
+      try {
+        await this.ctx.suspend();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Resume Web Audio after Esc closes (only when depth returns to 0). */
+  async resumeFromPause(): Promise<void> {
+    if (this.pauseSuspendDepth <= 0) return;
+    this.pauseSuspendDepth -= 1;
+    if (this.pauseSuspendDepth > 0 || !this.ctx) return;
+    if (this.muted) return;
+    try {
+      await this.ctx.resume();
+      this.unlocked = this.ctx.state === 'running';
+    } catch {
+      /* ignore */
+    }
   }
 
   get stream(): MediaStream | null {
@@ -493,6 +558,14 @@ export class GameAudio {
     if (!this.ready()) return;
     const ctx = this.ctx!;
     const now = ctx.currentTime;
+    // Title screen uses its own bed — silence world layers.
+    if (this.menuActive) {
+      for (const id of Object.keys(AMB_FILES) as AmbLayerId[]) {
+        this.setAmbTarget(id, 0, now, 0.5);
+      }
+      this.oceanGain?.gain.setTargetAtTime(0.004, now, 0.5);
+      return;
+    }
     const hours = ((state.gameHours % 24) + 24) % 24;
     const progress = (((hours - 12) / 24) + 1) % 1;
     const beds = dayBedMix(progress);
@@ -516,6 +589,92 @@ export class GameAudio {
     this.setAmbTarget('fire', Math.max(0, Math.min(1, state.fireAmount)), now, 0.25);
 
     this.setOceanDistance(state.oceanTiles);
+  }
+
+  /** Loop title music + ambience while the main menu is showing. */
+  setMenuActive(on: boolean): void {
+    this.menuActive = on;
+    if (on) {
+      void this.ensureMenuLoops();
+      this.applyMenuGains(true);
+    } else {
+      this.applyMenuGains(false);
+    }
+  }
+
+  /** UI chirps on the title screen. */
+  playMenuUi(kind: MenuUiKind): void {
+    void this.playOneShotUrl(menuUrl(MENU_UI_FILES[kind]), {
+      gateId: `menuUi:${kind}`,
+      gapMs: MENU_UI_GAP_MS[kind],
+      gain: kind === 'hover' ? 0.45 : 0.7,
+    });
+  }
+
+  /** Stinger when leaving the menu into a play session. */
+  playGameStart(): void {
+    void this.playOneShotUrl(menuUrl('game_start.mp3'), {
+      gateId: 'gameStart',
+      gapMs: 400,
+      gain: 0.9,
+    });
+  }
+
+  private applyMenuGains(on: boolean): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const music = on ? 0.24 : 0;
+    const amb = on ? 0.16 : 0;
+    const tau = on ? 0.9 : 0.45;
+    this.menuMusicGain?.gain.setTargetAtTime(music, now, tau);
+    this.menuAmbGain?.gain.setTargetAtTime(amb, now, tau);
+  }
+
+  private async ensureMenuLoops(): Promise<void> {
+    if (this.menuLoopsStarted) return;
+    await this.unlock();
+    this.ensure();
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master || this.menuLoopsStarted) return;
+    this.menuLoopsStarted = true;
+
+    this.menuMusicGain = ctx.createGain();
+    this.menuMusicGain.gain.value = 0;
+    this.menuMusicGain.connect(master);
+    this.menuAmbGain = ctx.createGain();
+    this.menuAmbGain.gain.value = 0;
+    this.menuAmbGain.connect(master);
+
+    const startLoop = async (file: string, gain: GainNode): Promise<void> => {
+      const url = menuUrl(file);
+      try {
+        let buffer = this.dialogueCache.get(url);
+        if (!buffer) {
+          const res = await fetch(url);
+          if (!res.ok) {
+            console.warn(`[audio] menu loop HTTP ${res.status}: ${url}`);
+            return;
+          }
+          const raw = await res.arrayBuffer();
+          buffer = await ctx.decodeAudioData(raw.slice(0));
+          this.dialogueCache.set(url, buffer);
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.connect(gain);
+        src.start(0);
+      } catch (err) {
+        console.warn('[audio] menu loop failed', file, err);
+      }
+    };
+
+    await Promise.all([
+      startLoop('main_menu_music.mp3', this.menuMusicGain),
+      startLoop('main_menu_ambience.mp3', this.menuAmbGain),
+    ]);
+    if (this.menuActive) this.applyMenuGains(true);
   }
 
   /** One-shot when a god ping spring appears in the world. */
