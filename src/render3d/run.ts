@@ -306,6 +306,33 @@ export async function runRenderer3D(
     ui.applyViewSettingsToPanel(viewSettings as unknown as Record<string, unknown>);
   };
 
+  const getMenuGraphics = () => ({
+    qualityHigh: quality === 'high',
+    shadows: viewSettings.shadowsEnabled,
+    fog: viewSettings.fogEnabled,
+    bloom: viewSettings.bloomStrength > 0.05,
+  });
+
+  const applyMenuGraphics = (patch: {
+    qualityHigh?: boolean;
+    shadows?: boolean;
+    fog?: boolean;
+    bloom?: boolean;
+  }): void => {
+    const next: Partial<ViewSettings> = {};
+    if (patch.qualityHigh !== undefined) {
+      next.grassQuality = patch.qualityHigh ? 'high' : 'low';
+    }
+    if (patch.shadows !== undefined) next.shadowsEnabled = patch.shadows;
+    if (patch.fog !== undefined) next.fogEnabled = patch.fog;
+    if (patch.bloom !== undefined) {
+      next.bloomStrength = patch.bloom
+        ? DEFAULT_VIEW_SETTINGS.bloomStrength
+        : 0;
+    }
+    applyViewPatch(next);
+  };
+
   const snapshot = (): GameState =>
     captureGameState(sim, speed, ui.getLogEntries());
 
@@ -1088,6 +1115,13 @@ export async function runRenderer3D(
     onShowDevToolsChange: (on) => {
       view.setShowDevTools(on);
     },
+    getGraphics: () => getMenuGraphics(),
+    onGraphicsChange: (patch) => applyMenuGraphics(patch),
+  });
+
+  view.setGraphicsHandlers({
+    get: () => getMenuGraphics(),
+    set: (patch) => applyMenuGraphics(patch),
   });
 
   pauseMenu = new PauseMenu(appRoot, {

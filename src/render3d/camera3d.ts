@@ -84,7 +84,9 @@ export class Camera3D {
 
   constructor(options: Camera3DOptions) {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, NEAR, FAR)
-    const phi = Math.PI * (options.qualityHigh ? 0.27 : 0.31)
+    void options.qualityHigh
+    // Same tilt for high/low graphics — use the low-quality angle for both.
+    const phi = Math.PI * 0.31
     this.spherical = new THREE.Spherical(20, phi, Math.PI * 0.25)
     this.onFollowChange = options.onFollowChange ?? null
     this.applySpherical()
@@ -94,8 +96,9 @@ export class Camera3D {
     this.onFollowChange = cb
   }
 
-  setQualityHigh(high: boolean): void {
-    this.spherical.phi = Math.PI * (high ? 0.27 : 0.31)
+  /** Graphics quality no longer changes camera tilt (kept for API compat). */
+  setQualityHigh(_high: boolean): void {
+    /* intentionally no-op — framing stays on the low-quality phi */
   }
 
   /**

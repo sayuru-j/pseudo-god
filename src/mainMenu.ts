@@ -3,6 +3,14 @@
 import { loadPlaySettings, savePlaySettings } from './playSettings';
 import { loadStoryIndex, type StoryIndexEntry } from './story/storyIndex';
 
+/** Graphics prefs shared by main-menu Options and in-game Settings. */
+export interface MenuGraphicsState {
+  qualityHigh: boolean;
+  shadows: boolean;
+  fog: boolean;
+  bloom: boolean;
+}
+
 export interface MainMenuCallbacks {
   onAdventureStart: (seed: number) => void;
   /** Start a Story pack by id (same as `?story=<id>`). */
@@ -18,6 +26,8 @@ export interface MainMenuCallbacks {
   getMuted: () => boolean;
   onMuteChange: (muted: boolean) => void;
   onShowDevToolsChange: (on: boolean) => void;
+  getGraphics: () => MenuGraphicsState;
+  onGraphicsChange: (patch: Partial<MenuGraphicsState>) => void;
 }
 
 const EDITOR_DEFAULT_SIZE = 48;
@@ -55,6 +65,10 @@ export class MainMenu {
   private readonly editorSizeInput: HTMLInputElement;
   private readonly optionsMute: HTMLInputElement;
   private readonly optionsDevTools: HTMLInputElement;
+  private readonly optionsQuality: HTMLInputElement;
+  private readonly optionsShadows: HTMLInputElement;
+  private readonly optionsFog: HTMLInputElement;
+  private readonly optionsBloom: HTMLInputElement;
   private readonly mainNav: HTMLElement;
   private readonly seedInput: HTMLInputElement;
   private readonly callbacks: MainMenuCallbacks;
@@ -156,6 +170,27 @@ export class MainMenu {
             <input type="checkbox" data-options-devtools />
             <span class="menu-link-label">Show dev tools</span>
           </label>
+          <p class="menu-options-heading menu-options-subhead">Graphics</p>
+          <label class="menu-options-row is-quality">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-quality />
+            <span class="menu-link-label">Quality</span>
+          </label>
+          <label class="menu-options-row">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-shadows />
+            <span class="menu-link-label">Shadows</span>
+          </label>
+          <label class="menu-options-row">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-fog />
+            <span class="menu-link-label">Fog</span>
+          </label>
+          <label class="menu-options-row">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-bloom />
+            <span class="menu-link-label">Bloom</span>
+          </label>
           <button type="button" class="menu-link" data-options-back>
             <span class="menu-link-mark" aria-hidden="true"></span>
             <span class="menu-link-label">Back</span>
@@ -176,6 +211,10 @@ export class MainMenu {
     this.editorSizeInput = this.root.querySelector('[data-editor-size]')!;
     this.optionsMute = this.root.querySelector('[data-options-mute]')!;
     this.optionsDevTools = this.root.querySelector('[data-options-devtools]')!;
+    this.optionsQuality = this.root.querySelector('[data-options-quality]')!;
+    this.optionsShadows = this.root.querySelector('[data-options-shadows]')!;
+    this.optionsFog = this.root.querySelector('[data-options-fog]')!;
+    this.optionsBloom = this.root.querySelector('[data-options-bloom]')!;
     this.mainNav = this.root.querySelector('[aria-label="Main menu"]')!;
     this.seedInput = this.root.querySelector('[data-adventure-seed]')!;
 
@@ -204,6 +243,20 @@ export class MainMenu {
       const on = this.optionsDevTools.checked;
       savePlaySettings({ showDevTools: on });
       this.callbacks.onShowDevToolsChange(on);
+    });
+    this.optionsQuality.addEventListener('change', () => {
+      this.callbacks.onGraphicsChange({
+        qualityHigh: this.optionsQuality.checked,
+      });
+    });
+    this.optionsShadows.addEventListener('change', () => {
+      this.callbacks.onGraphicsChange({ shadows: this.optionsShadows.checked });
+    });
+    this.optionsFog.addEventListener('change', () => {
+      this.callbacks.onGraphicsChange({ fog: this.optionsFog.checked });
+    });
+    this.optionsBloom.addEventListener('change', () => {
+      this.callbacks.onGraphicsChange({ bloom: this.optionsBloom.checked });
     });
     this.root.querySelector('[data-options-back]')!.addEventListener('click', () => {
       this.setSubPanel('none');
@@ -323,6 +376,11 @@ export class MainMenu {
     this.setSubPanel('options');
     this.optionsMute.checked = this.callbacks.getMuted();
     this.optionsDevTools.checked = loadPlaySettings().showDevTools;
+    const g = this.callbacks.getGraphics();
+    this.optionsQuality.checked = g.qualityHigh;
+    this.optionsShadows.checked = g.shadows;
+    this.optionsFog.checked = g.fog;
+    this.optionsBloom.checked = g.bloom;
     queueMicrotask(() => this.optionsMute.focus());
   }
 

@@ -456,12 +456,27 @@ export class Renderer3D {
   private emptyPlayCornerEl: HTMLDivElement | null = null;
   private emptyPlayMuteBtn: HTMLButtonElement | null = null;
   private emptyPlaySettingsBtn: HTMLButtonElement | null = null;
-  private emptyPlaySettingsPanel: HTMLDivElement | null = null;
+  private emptyPlaySettingsPanel: HTMLElement | null = null;
   private emptyPlaySettingsOpen = false;
   private emptyPlayShowDevTools = loadPlaySettings().showDevTools;
   private emptyPlaySettingsDocClose: ((e: PointerEvent) => void) | null = null;
   /** Optional HUD sync when the Play mute button toggles. */
   private onMuteChange: ((muted: boolean) => void) | null = null;
+  /** Graphics prefs for the in-game Settings panel (persisted by run.ts). */
+  private graphicsHandlers: {
+    get: () => {
+      qualityHigh: boolean;
+      shadows: boolean;
+      fog: boolean;
+      bloom: boolean;
+    };
+    set: (patch: {
+      qualityHigh?: boolean;
+      shadows?: boolean;
+      fog?: boolean;
+      bloom?: boolean;
+    }) => void;
+  } | null = null;
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -648,6 +663,25 @@ export class Renderer3D {
   /** Keep the UI Follow button in sync when pan / F toggles follow. */
   setOnMuteChange(cb: ((muted: boolean) => void) | null): void {
     this.onMuteChange = cb;
+  }
+
+  setGraphicsHandlers(
+    handlers: {
+      get: () => {
+        qualityHigh: boolean;
+        shadows: boolean;
+        fog: boolean;
+        bloom: boolean;
+      };
+      set: (patch: {
+        qualityHigh?: boolean;
+        shadows?: boolean;
+        fog?: boolean;
+        bloom?: boolean;
+      }) => void;
+    } | null,
+  ): void {
+    this.graphicsHandlers = handlers;
   }
 
   /** Keep the Play mute button in sync (e.g. after pressing M). */
@@ -1932,25 +1966,88 @@ export class Renderer3D {
       this.syncEmptyPlaySettingsUi();
     });
 
-    const panel = document.createElement('div');
+    const panel = document.createElement('nav');
     panel.id = 'play-settings-panel';
     panel.className = 'play-settings-panel';
     panel.hidden = true;
-    const heading = document.createElement('div');
-    heading.className = 'play-settings-heading';
-    heading.textContent = 'Settings';
-    const row = document.createElement('label');
-    row.className = 'play-settings-row';
-    const check = document.createElement('input');
-    check.type = 'checkbox';
-    check.checked = this.emptyPlayShowDevTools;
-    check.addEventListener('change', () => {
-      this.setEmptyPlayShowDevTools(check.checked);
+    panel.setAttribute('aria-label', 'Settings');
+    panel.innerHTML = `
+      <p class="play-settings-heading">Settings</p>
+      <label class="play-settings-row">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-mute />
+        <span class="play-settings-label">Mute audio</span>
+      </label>
+      <label class="play-settings-row">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-devtools />
+        <span class="play-settings-label">Show dev tools</span>
+      </label>
+      <p class="play-settings-heading play-settings-subhead">Graphics</p>
+      <label class="play-settings-row is-quality">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-quality />
+        <span class="play-settings-label">Quality</span>
+      </label>
+      <label class="play-settings-row">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-shadows />
+        <span class="play-settings-label">Shadows</span>
+      </label>
+      <label class="play-settings-row">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-fog />
+        <span class="play-settings-label">Fog</span>
+      </label>
+      <label class="play-settings-row">
+        <span class="play-settings-mark" aria-hidden="true"></span>
+        <input type="checkbox" data-play-settings-bloom />
+        <span class="play-settings-label">Bloom</span>
+      </label>
+    `;
+    const muteCheck = panel.querySelector(
+      '[data-play-settings-mute]',
+    ) as HTMLInputElement;
+    const devCheck = panel.querySelector(
+      '[data-play-settings-devtools]',
+    ) as HTMLInputElement;
+    const qualityCheck = panel.querySelector(
+      '[data-play-settings-quality]',
+    ) as HTMLInputElement;
+    const shadowsCheck = panel.querySelector(
+      '[data-play-settings-shadows]',
+    ) as HTMLInputElement;
+    const fogCheck = panel.querySelector(
+      '[data-play-settings-fog]',
+    ) as HTMLInputElement;
+    const bloomCheck = panel.querySelector(
+      '[data-play-settings-bloom]',
+    ) as HTMLInputElement;
+    muteCheck.checked = gameAudio.muted;
+    muteCheck.addEventListener('change', () => {
+      void gameAudio.unlock();
+      unlockDialogueSpeech();
+      gameAudio.setMuted(muteCheck.checked);
+      this.updateEmptyPlayMuteUi();
+      this.onMuteChange?.(muteCheck.checked);
+      if (!muteCheck.checked) speakDialogue('Audio on');
     });
-    const text = document.createElement('span');
-    text.textContent = 'Show dev tools';
-    row.append(check, text);
-    panel.append(heading, row);
+    devCheck.checked = this.emptyPlayShowDevTools;
+    devCheck.addEventListener('change', () => {
+      this.setEmptyPlayShowDevTools(devCheck.checked);
+    });
+    const emitGraphics = (): void => {
+      this.graphicsHandlers?.set({
+        qualityHigh: qualityCheck.checked,
+        shadows: shadowsCheck.checked,
+        fog: fogCheck.checked,
+        bloom: bloomCheck.checked,
+      });
+    };
+    qualityCheck.addEventListener('change', emitGraphics);
+    shadowsCheck.addEventListener('change', emitGraphics);
+    fogCheck.addEventListener('change', emitGraphics);
+    bloomCheck.addEventListener('change', emitGraphics);
 
     settingsWrap.append(settingsBtn, panel);
 
@@ -1965,6 +2062,7 @@ export class Renderer3D {
       unlockDialogueSpeech();
       const muted = gameAudio.toggleMute();
       this.updateEmptyPlayMuteUi();
+      this.syncEmptyPlaySettingsUi();
       this.onMuteChange?.(muted);
       if (!muted) speakDialogue('Audio on');
     });
@@ -2011,8 +2109,33 @@ export class Renderer3D {
     btn.classList.toggle('is-open', open);
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
     panel.hidden = !open;
-    const check = panel.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-    if (check) check.checked = this.emptyPlayShowDevTools;
+    const muteCheck = panel.querySelector(
+      '[data-play-settings-mute]',
+    ) as HTMLInputElement | null;
+    const devCheck = panel.querySelector(
+      '[data-play-settings-devtools]',
+    ) as HTMLInputElement | null;
+    if (muteCheck) muteCheck.checked = gameAudio.muted;
+    if (devCheck) devCheck.checked = this.emptyPlayShowDevTools;
+    const g = this.graphicsHandlers?.get();
+    if (g) {
+      const qualityCheck = panel.querySelector(
+        '[data-play-settings-quality]',
+      ) as HTMLInputElement | null;
+      const shadowsCheck = panel.querySelector(
+        '[data-play-settings-shadows]',
+      ) as HTMLInputElement | null;
+      const fogCheck = panel.querySelector(
+        '[data-play-settings-fog]',
+      ) as HTMLInputElement | null;
+      const bloomCheck = panel.querySelector(
+        '[data-play-settings-bloom]',
+      ) as HTMLInputElement | null;
+      if (qualityCheck) qualityCheck.checked = g.qualityHigh;
+      if (shadowsCheck) shadowsCheck.checked = g.shadows;
+      if (fogCheck) fogCheck.checked = g.fog;
+      if (bloomCheck) bloomCheck.checked = g.bloom;
+    }
   }
 
   private removeEmptyPlayInventoryUi(): void {
