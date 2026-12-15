@@ -158,11 +158,16 @@ export class DayCycles {
   /**
    * Drive the cycle from display time. Pass interpolated hours
    * (`sim.gameHours + hourAcc`) so the sun moves every frame, not once per tick.
+   * `force` bypasses View-panel freeze / manual lock (empty Play clock).
    */
-  setGameHours(hours: number): void {
+  setGameHours(hours: number, force = false): void {
     if (!Number.isFinite(hours)) return
     this.gameHours = hours
-    if (this.frozen || this.manualProgress !== null) return
+    if (!force && (this.frozen || this.manualProgress !== null)) return
+    if (force) {
+      this.manualProgress = null
+      this.frozen = false
+    }
     this.progress = gameHoursToProgress(hours)
   }
 

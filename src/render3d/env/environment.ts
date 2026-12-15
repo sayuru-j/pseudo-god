@@ -50,6 +50,11 @@ const DEFAULT_VIEW_RADIUS = 30
 export interface EnvSyncExtras {
   /** Absolute in-game hours; drives the day cycle. */
   gameHours?: number
+  /**
+   * When true with `gameHours`, drive the sun even if View freeze / presets
+   * are on (empty Play clock).
+   */
+  forceDayCycle?: boolean
   raining?: boolean
   storming?: boolean
   /** Not produced by the sim yet: snow stays off unless this is true. */
@@ -457,7 +462,9 @@ export class Environment {
     const ctx = this.ctx
 
     if (extras) {
-      if (extras.gameHours !== undefined) this.dayCycles?.setGameHours(extras.gameHours)
+      if (extras.gameHours !== undefined) {
+        this.dayCycles?.setGameHours(extras.gameHours, extras.forceDayCycle === true)
+      }
       const storming = extras.storming === true
       const raining = extras.raining === true || storming
       this.dayCycles?.setStorm(storming ? 1 : raining ? 0.5 : 0)

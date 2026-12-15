@@ -299,6 +299,11 @@ export class Renderer3D {
   /** Absolute game hours for empty Play (drives clock + day cycle). */
   private emptyPlayGameHours = START_GAME_HOURS;
   private emptyPlayClockEl: HTMLDivElement | null = null;
+  /** View-panel freeze state to restore when leaving empty Play. */
+  private emptyPlayDayRestore: {
+    frozen: boolean;
+    manualProgress: number | null;
+  } | null = null;
   private emptyPlayDistTiles = 0;
   private emptyPlayDistMoveS = 0;
   private emptyPlayDistIdleS = 0;
@@ -614,6 +619,7 @@ export class Renderer3D {
       this.emptyPlaySleepTotalS = 0;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
+      this.bindEmptyPlayDayCycle();
       this.ensureEmptyPlayClockUi();
       this.updateEmptyPlayClockUi();
       this.ensureEmptyPlayDistOverlay();
@@ -636,6 +642,7 @@ export class Renderer3D {
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
+      this.restoreEmptyPlayDayCycle();
       this.removeEmptyPlayClockUi();
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
@@ -649,6 +656,38 @@ export class Renderer3D {
       this.emptyPlayPrevWorld = null;
       if (prev) this.setWorld(prev);
       this.renderer.setClearColor(PaletteHex.fog, 1);
+    }
+  }
+
+  /**
+   * Empty Play owns the day cycle: clear View-panel freeze so the sun
+   * follows {@link emptyPlayGameHours}.
+   */
+  private bindEmptyPlayDayCycle(): void {
+    const cycles = this.env.dayCycles;
+    if (!cycles) return;
+    if (!this.emptyPlayDayRestore) {
+      this.emptyPlayDayRestore = {
+        frozen: cycles.frozen,
+        manualProgress: cycles.manualProgress,
+      };
+    }
+    cycles.setManualProgress(null);
+    cycles.setFrozen(false);
+    cycles.setGameHours(this.emptyPlayGameHours);
+  }
+
+  /** Put View-panel freeze / preset back after leaving empty Play. */
+  private restoreEmptyPlayDayCycle(): void {
+    const saved = this.emptyPlayDayRestore;
+    this.emptyPlayDayRestore = null;
+    const cycles = this.env.dayCycles;
+    if (!saved || !cycles) return;
+    if (saved.manualProgress !== null) {
+      cycles.setManualProgress(saved.manualProgress);
+      cycles.setFrozen(saved.frozen);
+    } else {
+      cycles.setFrozen(saved.frozen);
     }
   }
 
@@ -1346,6 +1385,8 @@ export class Renderer3D {
     // 1 real minute = 1 game hour (same as Adventure); clock runs while paused.
     this.emptyPlayGameHours += safeDt / REAL_SECONDS_PER_GAME_HOUR;
     this.updateEmptyPlayClockUi();
+    // Keep day-cycle live so View freeze / presets cannot pin the sun.
+    this.bindEmptyPlayDayCycle();
 
     let busy = this.emptyPlayIsBusy();
     if (this.emptyPlayAnimRemainS > 0) {
@@ -1482,6 +1523,7 @@ export class Renderer3D {
     const playExtras: EnvSyncExtras = {
       ...extras,
       gameHours: this.emptyPlayGameHours,
+      forceDayCycle: true,
     };
     this.env.sync(manFeet, this.manVel, this.cam.focus, safeDt, false, playExtras);
 
