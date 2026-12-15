@@ -48,6 +48,9 @@ export class GameAudio {
   private unlocked = false;
   private loopsStarted = false;
   private readonly lastAt = new Map<string, number>();
+  /** Active story/character dialogue buffer source (for cancel). */
+  private dialogueSrc: AudioBufferSourceNode | null = null;
+  private readonly dialogueCache = new Map<string, AudioBuffer>();
   userVolume = 0.7;
   muted = false;
 
@@ -105,6 +108,7 @@ export class GameAudio {
     this.applyMaster();
     saveAudioPrefs(this.userVolume, this.muted);
     if (this.muted) {
+      this.stopDialogueClip();
       void import('./speech').then((m) => m.cancelDialogueSpeech());
     }
     return this.muted;
@@ -115,8 +119,101 @@ export class GameAudio {
     this.applyMaster();
     saveAudioPrefs(this.userVolume, this.muted);
     if (this.muted) {
+      this.stopDialogueClip();
       void import('./speech').then((m) => m.cancelDialogueSpeech());
     }
+  }
+
+  /** Stop any in-flight dialogue MP3 (Web Audio). */
+  stopDialogueClip(): void {
+    const src = this.dialogueSrc;
+    this.dialogueSrc = null;
+    if (!src) return;
+    try {
+      src.onended = null;
+      src.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      src.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * Play a public MP3 through the master bus (mute/volume + recorder).
+   * Resolves when the clip ends or is stopped. No-ops when muted.
+   */
+  async playDialogueUrl(url: string): Promise<void> {
+    await this.unlock();
+    if (this.muted || !this.ctx || !this.master) return;
+    // Cold boot / late unlock: wait for a gesture to resume the context.
+    if (this.ctx.state !== 'running') {
+      await this.waitUntilRunning(6000);
+      await this.unlock();
+    }
+    const ctxReady = this.ctx;
+    const masterReady = this.master;
+    if (this.muted || !ctxReady || !masterReady || ctxReady.state !== 'running') {
+      return;
+    }
+
+    let buffer = this.dialogueCache.get(url);
+    if (!buffer) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Dialogue audio HTTP ${res.status}: ${url}`);
+      }
+      const raw = await res.arrayBuffer();
+      // decodeAudioData may detach the buffer — copy first.
+      buffer = await ctxReady.decodeAudioData(raw.slice(0));
+      this.dialogueCache.set(url, buffer);
+    }
+
+    this.stopDialogueClip();
+    const src = ctxReady.createBufferSource();
+    src.buffer = buffer;
+    // Slight lift so VO sits above ambience.
+    const gain = ctxReady.createGain();
+    gain.gain.value = 1.25;
+    src.connect(gain);
+    gain.connect(masterReady);
+    this.dialogueSrc = src;
+
+    await new Promise<void>((resolve) => {
+      src.onended = () => {
+        if (this.dialogueSrc === src) this.dialogueSrc = null;
+        resolve();
+      };
+      try {
+        src.start(0);
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  private waitUntilRunning(maxMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (!this.ctx || this.ctx.state === 'running') {
+        resolve();
+        return;
+      }
+      const ctx = this.ctx;
+      const onState = (): void => {
+        if (ctx.state === 'running') done();
+      };
+      const done = (): void => {
+        clearTimeout(timer);
+        ctx.removeEventListener('statechange', onState);
+        resolve();
+      };
+      const timer = setTimeout(done, maxMs);
+      ctx.addEventListener('statechange', onState);
+      void ctx.resume().catch(() => {});
+    });
   }
 
   private applyMaster(): void {

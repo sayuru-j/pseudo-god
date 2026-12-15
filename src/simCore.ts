@@ -37,22 +37,42 @@ export interface SimCore {
 }
 
 export interface SimStepEvent {
-  kind: 'lightning' | 'log' | 'discovery' | 'ash' | 'godPing' | 'godEmpty' | 'godStrike';
+  kind:
+    | 'lightning'
+    | 'log'
+    | 'discovery'
+    | 'ash'
+    | 'godPing'
+    | 'godEmpty'
+    | 'godStrike'
+    | 'say';
   atHour?: number;
   message?: string;
   type?: TileType;
   x?: number;
   y?: number;
   label?: string;
+  /** Dialogue line text (`kind: "say"`). */
+  text?: string;
+  /** Optional `/dialogues/...` (or other public) audio URL. */
+  audio?: string;
 }
 
-export function createSimCore(seed: number, customMap?: CustomWorldMap): SimCore {
+export function createSimCore(
+  seed: number,
+  customMap?: CustomWorldMap,
+  opts?: { startHours?: number },
+): SimCore {
   const world = new World(seed >>> 0, customMap);
   if (customMap && !world.isWalkable(world.spawn.x, world.spawn.y)) {
     throw new Error(
       `Start tile (${world.spawn.x},${world.spawn.y}) is not walkable after map setup`,
     );
   }
+  const startHours =
+    typeof opts?.startHours === 'number' && Number.isFinite(opts.startHours)
+      ? opts.startHours
+      : START_GAME_HOURS;
   const man = new Man(world.findSpawn());
   const brain = new Brain(world.seed);
   const weather = new Weather(world.seed);
@@ -62,7 +82,7 @@ export function createSimCore(seed: number, customMap?: CustomWorldMap): SimCore
     brain,
     weather,
     seed: world.seed,
-    gameHours: START_GAME_HOURS,
+    gameHours: startHours,
     diedLogged: false,
     seenTypes: new Set(),
     pendingGodPings: [],

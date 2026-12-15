@@ -6,11 +6,16 @@ export interface StoryMapJson {
   size: number;
   /** Man start tile `[x, y]`. */
   start: [number, number];
+  /**
+   * Optional story clock at tick 0, e.g. `"Day 1 02:00"`.
+   * Defaults to Adventure mid-morning (`Day 1 10:00`).
+   */
+  startAt?: string;
   /** `size × size` grid of tile type strings (row-major, `tiles[y][x]`). */
   tiles: string[][];
 }
 
-export type StoryEventType = 'ping' | 'empty' | 'strike';
+export type StoryEventType = 'ping' | 'empty' | 'strike' | 'say';
 
 export interface StoryThirstTrigger {
   thirstAbove: number;
@@ -30,12 +35,18 @@ export interface StoryTimelineEventJson {
   trigger?: StoryThirstTrigger;
   notBefore?: string;
   latest?: string;
+  /** Spoken / toasted line (`type: "say"`). */
+  text?: string;
+  /** Optional clip under `/public`, e.g. `dialogues/who am I.mp3`. */
+  audio?: string;
 }
 
 export interface StoryMap {
   size: number;
   start: GridPos;
   tiles: TileType[][];
+  /** Absolute game hours at tick 0 (e.g. 2 = Day 1 02:00). */
+  startHours: number;
 }
 
 export interface StoryTimelineEvent {
@@ -45,12 +56,18 @@ export interface StoryTimelineEvent {
   nearManDistance?: number;
   at?: string;
   trigger?: StoryThirstTrigger & { notBefore: string; latest: string; latestTick: number };
+  /** Character line (`type: "say"`). */
+  text?: string;
+  /** Public audio path for the line. */
+  audio?: string;
 }
 
 export interface LoadedStory {
   name: string;
   /** Stable seed for RNG / weather / brain (from name hash). */
   seed: number;
+  /** Absolute game hours when the story clock starts. */
+  startHours: number;
   map: StoryMap;
   timeline: StoryTimelineEvent[];
 }

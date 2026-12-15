@@ -1,4 +1,5 @@
 import { gameAudio } from '../audio';
+import { DialoguePlayer } from '../dialoguePlayer';
 import { unlockDialogueSpeech } from '../speech';
 import { formatGameClock, GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
 import { PhotoCapture } from '../photoCapture';
@@ -172,6 +173,32 @@ export async function runRenderer3D(
   const view = new Renderer3D(canvasHost, quality);
   await view.init((p, label) => report(0.12 + p * 0.86, label));
   report(0.99, 'Starting…');
+
+  const dialogue = new DialoguePlayer(
+    (text) => view.presentDialogue(text),
+    () => view.clearDialogue(),
+  );
+  /** Opening VO: man sleeps and sim is frozen until lines finish. */
+  let storyIntroHold = false;
+
+  const beginStoryIntroHold = (): void => {
+    storyIntroHold = true;
+    if (sim?.man?.alive) {
+      sim.man.action = 'sleep';
+    }
+  };
+
+  const endStoryIntroHold = (): void => {
+    if (!storyIntroHold) return;
+    storyIntroHold = false;
+    if (sim?.man?.alive && sim.man.action === 'sleep') {
+      sim.man.action = 'idle';
+    }
+  };
+
+  dialogue.setOnIdle(() => {
+    endStoryIntroHold();
+  });
 
   const storyFlag = readStoryFlag();
   const playFlag = readPlayFlag();
@@ -497,6 +524,9 @@ export async function runRenderer3D(
   ui.setMuted(gameAudio.muted);
   view.setOnMuteChange((muted) => {
     ui.setMuted(muted);
+    // Mute only silences VO — don't abort the intro sleep sequence.
+    if (muted) gameAudio.stopDialogueClip();
+    else dialogue.syncAudioPrefs();
   });
 
   video = new VideoCapture({
@@ -712,6 +742,9 @@ export async function runRenderer3D(
 
   const startStory = async (name: string): Promise<void> => {
     try {
+      // Unlock while still in the menu click gesture so dialogue MP3s can play.
+      void gameAudio.unlock();
+      unlockDialogueSpeech();
       await ensureStoryTitles();
       const story = await loadStory(name);
       emptyPlayActive = false;
@@ -898,6 +931,7 @@ export async function runRenderer3D(
     const story: LoadedStory = {
       name: '__editor_test__',
       seed: EDITOR_WORLD_SEED,
+      startHours: map.startHours,
       map,
       timeline,
     };
@@ -1125,7 +1159,9 @@ export async function runRenderer3D(
       gameAudio.setMuted(muted);
       ui.setMuted(muted);
       view.syncPlayMuteButton();
-      if (!muted) {
+      if (muted) gameAudio.stopDialogueClip();
+      else {
+        dialogue.syncAudioPrefs();
         void gameAudio.unlock();
         unlockDialogueSpeech();
       }
@@ -1193,6 +1229,8 @@ export async function runRenderer3D(
   const leaveStoryPlay = (): void => {
     if (!storyPlayActive) return;
     storyPlayActive = false;
+    storyIntroHold = false;
+    dialogue.cancel();
     view.setStoryPlay(null);
     ui.setPlayLog(null);
     appRoot.classList.remove('app-story-play');
@@ -1222,16 +1260,22 @@ export async function runRenderer3D(
   };
 
   const loadFromStory = (story: LoadedStory, title?: string): void => {
+    storyIntroHold = false;
+    dialogue.cancel();
     activeStory = story;
     activeStoryTitle =
       title ?? storyTitles.get(story.name) ?? story.name;
-    storyDirector = new StoryDirector(story.timeline);
+    storyDirector = new StoryDirector(story.timeline, story.startHours);
     try {
-      sim = createSimCore(story.seed, {
-        size: story.map.size,
-        tiles: story.map.tiles,
-        start: story.map.start,
-      });
+      sim = createSimCore(
+        story.seed,
+        {
+          size: story.map.size,
+          tiles: story.map.tiles,
+          start: story.map.start,
+        },
+        { startHours: story.startHours },
+      );
     } catch (err) {
       activeStory = null;
       activeStoryTitle = null;
@@ -1258,6 +1302,7 @@ export async function runRenderer3D(
     );
     for (const ev of events) noteEvent(ui, sim, ev, video);
     for (const ev of opening.events) publishSimEvent(ev);
+    if (dialogue.busy) beginStoryIntroHold();
     if (editorReturnDoc) {
       pushHud(ui, sim);
     } else {
@@ -1280,6 +1325,10 @@ export async function runRenderer3D(
 
   const publishSimEvent = (ev: SimStepEvent): void => {
     noteEvent(ui, sim, ev, video);
+    if (ev.kind === 'say' && ev.text) {
+      dialogue.enqueue({ text: ev.text, audio: ev.audio });
+      return;
+    }
     if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
       view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
     }
@@ -1734,7 +1783,9 @@ export async function runRenderer3D(
       // toggleMute persists muted (+ volume) to localStorage.
       ui.setMuted(gameAudio.toggleMute());
       view.syncPlayMuteButton();
-      if (!gameAudio.muted) {
+      if (gameAudio.muted) gameAudio.stopDialogueClip();
+      else {
+        dialogue.syncAudioPrefs();
         void gameAudio.unlock();
         unlockDialogueSpeech();
       }
@@ -1880,7 +1931,12 @@ export async function runRenderer3D(
       view.setCameraFraming({ baseRatio });
     }
 
-    const simRunning = !paused && !pauseMenu.isOpen();
+    if (storyIntroHold && sim.man.alive) {
+      sim.man.action = 'sleep';
+    }
+
+    const simRunning =
+      !paused && !pauseMenu.isOpen() && !storyIntroHold;
     let storyPoisoned = false;
     if (simRunning && speed > 0 && sim.man.alive) {
       hourAcc += realMsToGameHours(dtMs * speed);
@@ -2058,6 +2114,10 @@ function noteEvent(
     if (ev.message) ui.logMessage(clock, ev.message);
     else if (ev.type) ui.logDiscovery(clock, ev.type);
     video?.noteEvent(ev.type ? `discover_${ev.type}` : 'discovery', clock, true);
+    return;
+  }
+  if (ev.kind === 'say') {
+    if (ev.text) ui.logMessage(clock, `“${ev.text}”`);
     return;
   }
   if (ev.message) ui.logMessage(clock, ev.message);

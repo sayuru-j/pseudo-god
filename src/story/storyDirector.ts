@@ -14,12 +14,17 @@ import type { StoryTimelineEvent } from './types';
 /** Resolve authored Story actions against the live world and the man's sight. */
 export class StoryDirector {
   private readonly events: readonly StoryTimelineEvent[];
+  private readonly startHours: number;
   private next = 0;
   private minutes = 0;
   private waiting: StoryTimelineEvent[] = [];
 
-  constructor(events: readonly StoryTimelineEvent[]) {
+  constructor(
+    events: readonly StoryTimelineEvent[],
+    startHours: number = START_GAME_HOURS,
+  ) {
     this.events = events;
+    this.startHours = startHours;
   }
 
   onStart(sim: SimCore): SimStepResult {
@@ -37,6 +42,18 @@ export class StoryDirector {
     }
     const result: SimStepResult = { events: [], tilesDirty: false };
     this.waiting = this.waiting.filter((event) => {
+      const atHour = this.startHours + this.minutes / 60;
+      if (event.type === 'say') {
+        result.events.push({
+          kind: 'say',
+          atHour,
+          text: event.text,
+          audio: event.audio,
+          message: event.text,
+        });
+        return false;
+      }
+
       const { trigger } = event;
       const canWait = trigger !== undefined && this.minutes < trigger.latestTick;
       if (canWait && sim.man.thirst / 100 <= trigger.thirstAbove) return true;
@@ -48,7 +65,7 @@ export class StoryDirector {
         if (canWait) return true;
         result.events.push({
           kind: 'log',
-          atHour: START_GAME_HOURS + this.minutes / 60,
+          atHour,
           message: `The god could not find a visible tile for the ${event.type}.`,
         });
         return false;
@@ -65,7 +82,6 @@ export class StoryDirector {
       }
 
       const applied = applyStoryAction(sim, event, tile);
-      const atHour = START_GAME_HOURS + this.minutes / 60;
       for (const action of applied.events) result.events.push({ ...action, atHour });
       result.tilesDirty ||= applied.tilesDirty;
       return false;

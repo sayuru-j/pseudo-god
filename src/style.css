@@ -1483,7 +1483,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   user-select: none;
 }
 
-/* Empty Play: short dialogue toast (poison, etc.). */
+/* Empty Play / story: short dialogue toast (poison, VO, etc.). */
 #play-toast {
   position: absolute;
   bottom: 24%;
@@ -1502,21 +1502,22 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   transform: translateX(-50%) translateY(8px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  /* Opacity only — left/top must snap every frame while following the head. */
+  transition: opacity 0.25s ease;
 }
 
 #play-toast.is-anchored {
   bottom: auto;
-  transform: translate(-50%, -100%) translateY(8px);
+  /* Anchor point = head; sit just above it. */
+  transform: translate(-50%, calc(-100% - 12px));
 }
 
 #play-toast.is-visible {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
 }
 
 #play-toast.is-anchored.is-visible {
-  transform: translate(-50%, -100%) translateY(0);
+  transform: translate(-50%, calc(-100% - 12px));
 }
 
 /* Empty Play: death banner (center) + Respawn. */

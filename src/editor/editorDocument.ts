@@ -1,4 +1,5 @@
 import { parseStoryMap, parseStoryTimeline } from '../story/loadStory';
+import { START_GAME_HOURS } from '../simCore';
 import type {
   StoryMap,
   StoryMapJson,
@@ -218,6 +219,7 @@ export class EditorDocument {
       size: this.size,
       start: { ...this.start },
       tiles: cloneTiles(this.tiles),
+      startHours: START_GAME_HOURS,
     };
   }
 

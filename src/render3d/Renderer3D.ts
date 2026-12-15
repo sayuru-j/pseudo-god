@@ -420,6 +420,8 @@ export class Renderer3D {
   private emptyPlaySickIconEl: HTMLDivElement | null = null;
   private emptyPlayToastEl: HTMLDivElement | null = null;
   private emptyPlayToastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Keep `#play-toast` glued to the man's head while visible. */
+  private emptyPlayToastFollow = false;
   /** Man materials whose `.color` we tint while sick. */
   private readonly manTintMats: { mat: { color: THREE.Color }; base: THREE.Color }[] =
     [];
@@ -751,6 +753,20 @@ export class Renderer3D {
 
   showStoryPoisonToast(): void {
     this.showEmptyPlayToast('That berry was bad');
+  }
+
+  /** Story / character line over the man (no TTS — clips play via DialoguePlayer). */
+  presentDialogue(text: string): void {
+    this.showEmptyPlayToast(text, { tts: false, holdMs: 0, follow: true });
+  }
+
+  clearDialogue(): void {
+    if (this.emptyPlayToastTimer !== null) {
+      clearTimeout(this.emptyPlayToastTimer);
+      this.emptyPlayToastTimer = null;
+    }
+    this.emptyPlayToastFollow = false;
+    this.emptyPlayToastEl?.classList.remove('is-visible');
   }
 
   private framePlayCamera(): void {
@@ -1514,7 +1530,10 @@ export class Renderer3D {
     el.style.top = '7.5rem';
   }
 
-  private showEmptyPlayToast(text: string): void {
+  private showEmptyPlayToast(
+    text: string,
+    opts?: { tts?: boolean; holdMs?: number; follow?: boolean },
+  ): void {
     const parent = this.host.parentElement ?? this.host;
     if (!this.emptyPlayToastEl) {
       const el = document.createElement('div');
@@ -1524,31 +1543,54 @@ export class Renderer3D {
     }
     const el = this.emptyPlayToastEl;
     el.textContent = `“${text}”`;
-    // Anchor near the man's head when we can (dialogue, not a bottom HUD chip).
-    const screen = this.getManThoughtScreen();
-    if (screen) {
-      const prect = parent.getBoundingClientRect();
-      el.style.left = `${screen.x - prect.left}px`;
-      el.style.top = `${screen.y - prect.top - 36}px`;
-      el.style.bottom = 'auto';
-      el.classList.add('is-anchored');
+    this.emptyPlayToastFollow = opts?.follow !== false;
+    el.classList.remove('is-visible');
+    this.positionPlayToastAtHead();
+    // Force a frame so the fade-in transition always runs.
+    requestAnimationFrame(() => {
+      el.classList.add('is-visible');
+      this.positionPlayToastAtHead();
+    });
+    if (this.emptyPlayToastTimer !== null) clearTimeout(this.emptyPlayToastTimer);
+    const holdMs = opts?.holdMs;
+    if (holdMs === 0) {
+      this.emptyPlayToastTimer = null;
     } else {
+      this.emptyPlayToastTimer = setTimeout(() => {
+        el.classList.remove('is-visible');
+        this.emptyPlayToastFollow = false;
+        this.emptyPlayToastTimer = null;
+      }, holdMs ?? 3600);
+    }
+    if (opts?.tts !== false) speakDialogue(text);
+  }
+
+  /** Pin toast to the man's head in parent-local coords (call after camera update). */
+  private positionPlayToastAtHead(): void {
+    const el = this.emptyPlayToastEl;
+    if (!el) return;
+    const parent = el.offsetParent as HTMLElement | null;
+    const screen = this.getManThoughtScreen();
+    if (!screen || !parent) {
       el.style.left = '';
       el.style.top = '';
       el.style.bottom = '';
       el.classList.remove('is-anchored');
+      return;
     }
-    el.classList.remove('is-visible');
-    // Force a frame so the fade-in transition always runs.
-    requestAnimationFrame(() => {
-      el.classList.add('is-visible');
-    });
-    if (this.emptyPlayToastTimer !== null) clearTimeout(this.emptyPlayToastTimer);
-    this.emptyPlayToastTimer = setTimeout(() => {
-      el.classList.remove('is-visible');
-      this.emptyPlayToastTimer = null;
-    }, 3600);
-    speakDialogue(text);
+    const prect = parent.getBoundingClientRect();
+    el.style.left = `${screen.x - prect.left}px`;
+    el.style.top = `${screen.y - prect.top}px`;
+    el.style.bottom = 'auto';
+    el.classList.add('is-anchored');
+  }
+
+  /** Keep a following toast locked to the head after cam/man move. */
+  private updatePlayToastFollow(): void {
+    if (!this.emptyPlayToastFollow) return;
+    const el = this.emptyPlayToastEl;
+    if (!el || !el.classList.contains('is-visible')) return;
+    this.positionPlayToastAtHead();
   }
 
   private removeEmptyPlayToastUi(): void {
@@ -1556,6 +1598,7 @@ export class Renderer3D {
       clearTimeout(this.emptyPlayToastTimer);
       this.emptyPlayToastTimer = null;
     }
+    this.emptyPlayToastFollow = false;
     cancelDialogueSpeech();
     this.emptyPlayToastEl?.remove();
     this.emptyPlayToastEl = null;
@@ -3357,6 +3400,8 @@ export class Renderer3D {
       this.winTime = 0;
       this.winFrames = 0;
     }
+
+    this.updatePlayToastFollow();
   }
 
   render(): void {
@@ -3394,13 +3439,14 @@ export class Renderer3D {
   }
 
   /**
-   * Project a point just above the man's head to CSS viewport pixels.
-   * Size-stable for DOM overlays (does not scale with camera zoom).
+   * Project the man's live head bone (falls back to a standing estimate) to
+   * CSS viewport pixels. Tracks sleep / die / etc. — not a fixed feet offset.
    */
   getManThoughtScreen(): { x: number; y: number } | null {
     if (!this.displayReady) return null;
-    const feet = this.manCtrl.feetWorld;
-    this._thoughtProj.set(feet.x, feet.y + 1.85, feet.z);
+    const head = this.manCtrl.headWorld(this._thoughtProj);
+    // Tiny lift so the toast sits just outside the skull mesh.
+    this._thoughtProj.set(head.x, head.y + 0.12, head.z);
     this._thoughtProj.project(this.cam.camera);
     // Behind the near plane / camera.
     if (this._thoughtProj.z > 1) return null;

@@ -55,14 +55,35 @@ function parseTilePair(value: unknown, label: string): [number, number] {
   return [x, y];
 }
 
-function parseStoryClock(value: unknown, label: string): number {
-  const match = typeof value === 'string' && /^Day ([1-9]\d*) (\d{2}):(\d{2})$/.exec(value);
+/** Absolute game hours from `"Day N HH:MM"` (Day 1 00:00 → 0). */
+export function absoluteHoursFromStoryClock(
+  value: unknown,
+  label: string,
+): number {
+  const match =
+    typeof value === 'string' && /^Day ([1-9]\d*) (\d{2}):(\d{2})$/.exec(value);
   if (!match) throw new StoryLoadError(`${label} must be "Day N HH:MM"`);
   const day = Number(match[1]);
   const hours = Number(match[2]);
   const minutes = Number(match[3]);
-  const tick = ((day - 1) * 24 + hours - START_GAME_HOURS) * 60 + minutes;
-  if (hours > 23 || minutes > 59 || !Number.isSafeInteger(tick) || tick < 0) {
+  if (hours > 23 || minutes > 59) {
+    throw new StoryLoadError(`${label} must be a valid clock time`);
+  }
+  const abs = (day - 1) * 24 + hours + minutes / 60;
+  if (!Number.isFinite(abs) || abs < 0) {
+    throw new StoryLoadError(`${label} must be a valid time`);
+  }
+  return abs;
+}
+
+function parseStoryClock(
+  value: unknown,
+  label: string,
+  startHours: number,
+): number {
+  const abs = absoluteHoursFromStoryClock(value, label);
+  const tick = Math.round((abs - startHours) * 60);
+  if (!Number.isSafeInteger(tick) || tick < 0) {
     throw new StoryLoadError(`${label} must be a valid time on or after story start`);
   }
   return tick;
@@ -71,6 +92,7 @@ function parseStoryClock(value: unknown, label: string): number {
 function parseEventSchedule(
   entry: StoryTimelineEventJson,
   label: string,
+  startHours: number,
 ): Pick<StoryTimelineEvent, 'tick' | 'at' | 'trigger'> {
   if (entry.trigger !== undefined) {
     if (entry.tick !== undefined || entry.at !== undefined) {
@@ -80,8 +102,8 @@ function parseEventSchedule(
     if (typeof thirstAbove !== 'number' || !Number.isFinite(thirstAbove) || thirstAbove < 0 || thirstAbove > 1) {
       throw new StoryLoadError(`${label}.trigger.thirstAbove must be between 0 and 1`);
     }
-    const tick = parseStoryClock(entry.notBefore, `${label}.notBefore`);
-    const latestTick = parseStoryClock(entry.latest, `${label}.latest`);
+    const tick = parseStoryClock(entry.notBefore, `${label}.notBefore`, startHours);
+    const latestTick = parseStoryClock(entry.latest, `${label}.latest`, startHours);
     if (latestTick < tick) throw new StoryLoadError(`${label}.latest is before notBefore`);
     return { tick, trigger: { thirstAbove, notBefore: entry.notBefore!, latest: entry.latest!, latestTick } };
   }
@@ -90,7 +112,7 @@ function parseEventSchedule(
   }
   if (entry.at !== undefined) {
     if (entry.tick !== undefined) throw new StoryLoadError(`${label}: specify either at or tick`);
-    return { tick: parseStoryClock(entry.at, `${label}.at`), at: entry.at };
+    return { tick: parseStoryClock(entry.at, `${label}.at`, startHours), at: entry.at };
   }
   const tick = assertFiniteInt(entry.tick, `${label}.tick`);
   if (tick < 0) throw new StoryLoadError(`${label}.tick must be nonnegative`);
@@ -153,7 +175,12 @@ export function parseStoryMap(raw: unknown, storyName: string): StoryMap {
     );
   }
 
-  return { size, start: { x: sx, y: sy }, tiles };
+  let startHours = START_GAME_HOURS;
+  if (data.startAt !== undefined) {
+    startHours = absoluteHoursFromStoryClock(data.startAt, 'map.startAt');
+  }
+
+  return { size, start: { x: sx, y: sy }, tiles, startHours };
 }
 
 export function parseStoryTimeline(
@@ -167,18 +194,37 @@ export function parseStoryTimeline(
     );
   }
   const events: StoryTimelineEvent[] = [];
+  const startHours = map.startHours;
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i] as StoryTimelineEventJson;
     if (!entry || typeof entry !== 'object') {
       throw new StoryLoadError(`timeline[${i}]: expected an object`);
     }
     const label = `timeline[${i}]`;
-    const schedule = parseEventSchedule(entry, label);
+    const schedule = parseEventSchedule(entry, label, startHours);
     const type = entry.type;
-    if (type !== 'ping' && type !== 'empty' && type !== 'strike') {
+    if (type !== 'ping' && type !== 'empty' && type !== 'strike' && type !== 'say') {
       throw new StoryLoadError(
-        `${label}.type must be "ping", "empty" or "strike" (got ${JSON.stringify(type)})`,
+        `${label}.type must be "ping", "empty", "strike" or "say" (got ${JSON.stringify(type)})`,
       );
+    }
+    if (type === 'say') {
+      const text = typeof entry.text === 'string' ? entry.text.trim() : '';
+      if (!text) {
+        throw new StoryLoadError(`${label}.text is required for say events`);
+      }
+      if (entry.tile !== undefined || entry.distance !== undefined) {
+        throw new StoryLoadError(`${label}: say events do not take tile/distance`);
+      }
+      if (entry.trigger !== undefined) {
+        throw new StoryLoadError(`${label}: say events do not take triggers`);
+      }
+      const audio =
+        typeof entry.audio === 'string' && entry.audio.trim()
+          ? entry.audio.trim()
+          : undefined;
+      events.push({ ...schedule, type, text, audio });
+      continue;
     }
     if (type !== 'empty') {
       if (entry.tile === 'nearMan') {
@@ -252,6 +298,7 @@ export async function loadStory(name: string): Promise<LoadedStory> {
   return {
     name: trimmed,
     seed: seedFromStoryName(trimmed),
+    startHours: map.startHours,
     map,
     timeline,
   };

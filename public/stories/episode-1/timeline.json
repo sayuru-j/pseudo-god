@@ -1,5 +1,29 @@
 [
   {
+    "type": "say",
+    "tick": 0,
+    "text": "Wait... where am I?",
+    "audio": "dialogues/wait... where am I.mp3"
+  },
+  {
+    "type": "say",
+    "tick": 0,
+    "text": "Who... am I?",
+    "audio": "dialogues/who am I.mp3"
+  },
+  {
+    "type": "say",
+    "tick": 0,
+    "text": "It's so cold... and so dark.",
+    "audio": "dialogues/It's so cold... and so dark..mp3"
+  },
+  {
+    "type": "say",
+    "tick": 0,
+    "text": "...Is anyone there?",
+    "audio": "dialogues/...Is anyone there.mp3"
+  },
+  {
     "type": "ping",
     "tile": "nearMan",
     "distance": 3,

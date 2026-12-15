@@ -10,6 +10,15 @@ const FOOT_BONES = [
   'mixamorigRightFoot',
 ] as const
 
+/** Prefer the skull tip, then head, then neck (Mixamo naming). */
+const HEAD_BONES = [
+  'mixamorigHeadTop_End',
+  'mixamorigHead',
+  'HeadTop_End',
+  'Head',
+  'mixamorigNeck',
+] as const
+
 /**
  * Sole owner of the man root transform (position / yaw).
  * Call `beginFrame` after the sim tick, then run the animation mixer, then
@@ -20,9 +29,11 @@ export class ManController {
   private readonly feet = new THREE.Vector3()
   private readonly hipsRest = new THREE.Vector3()
   private readonly _footWorld = new THREE.Vector3()
+  private readonly _headWorld = new THREE.Vector3()
 
   private model: THREE.Object3D | null = null
   private hips: THREE.Object3D | null = null
+  private head: THREE.Object3D | null = null
   private grounded = false
   private heightLogAcc = 0
   private terrainY = 0
@@ -43,12 +54,35 @@ export class ManController {
   setVisualRoot(model: THREE.Object3D | null): void {
     this.model = model
     this.hips = model?.getObjectByName('mixamorigHips') ?? null
+    this.head = null
+    if (model) {
+      for (const name of HEAD_BONES) {
+        const bone = model.getObjectByName(name)
+        if (bone) {
+          this.head = bone
+          break
+        }
+      }
+    }
     if (this.hips) this.hipsRest.copy(this.hips.position)
     this.grounded = false
   }
 
   get feetWorld(): THREE.Vector3 {
     return this.feet
+  }
+
+  /**
+   * Live head (or neck) world position from the current pose.
+   * Falls back to a standing estimate above the feet when no bone is bound.
+   */
+  headWorld(out = this._headWorld): THREE.Vector3 {
+    if (this.head) {
+      this.group.updateMatrixWorld(true)
+      this.head.getWorldPosition(out)
+      return out
+    }
+    return out.set(this.feet.x, this.feet.y + 1.85, this.feet.z)
   }
 
   get displayTileX(): number {
