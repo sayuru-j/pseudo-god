@@ -37,9 +37,16 @@ const TRAIL_WIDTH = 0.6
 const FOOT_THICKNESS = TRAIL_WIDTH * 0.5
 /** Texels per world unit for the persistent trample map. */
 const TRAMPLE_RES_PER_UNIT = 4
+/** Spacing between stamp centres along the path (world units). */
+const STAMP_STEP = TRAIL_WIDTH * 0.12
 /** Trail recovers to ~5% after one in-game day. */
 const FADE_DAY_SECONDS = REAL_SECONDS_PER_GAME_HOUR * 24
 const FADE_END = 0.05
+/** Scratch for quadratic-Bezier path stamping. */
+const _bezA = new THREE.Vector2()
+const _bezB = new THREE.Vector2()
+const _bezC = new THREE.Vector2()
+const _bezP = new THREE.Vector2()
 
 /**
  * Man ground contact: a short additive ribbon RT (snow dents) plus a
@@ -71,7 +78,9 @@ export class Tracks {
   private readonly manTrack: Track
   private readonly ctx: EnvContext
   private frame = 0
+  /** Last two stamp anchors — used to round bends (quadratic Bezier). */
   private readonly stampPrev = new THREE.Vector2(Infinity, Infinity)
+  private readonly stampPrevPrev = new THREE.Vector2(Infinity, Infinity)
   private readonly onTick = (): void => this.update()
 
   constructor(ctx: EnvContext) {
@@ -107,13 +116,13 @@ export class Tracks {
     this.trampleWorldSizeUniform.value = size
     if (next === this.trampleSize && this.trampleData.length === next * next) {
       this.trampleData.fill(0)
-      this.stampPrev.set(Infinity, Infinity)
+      this.resetStampHistory()
       this.trampleTexture.needsUpdate = true
       return
     }
     this.trampleSize = next
     this.trampleData = new Uint8Array(next * next)
-    this.stampPrev.set(Infinity, Infinity)
+    this.resetStampHistory()
     // Mutate the existing DataTexture so grass/snow nodes keep sampling it.
     const image = this.trampleTexture.image as { data: Uint8Array; width: number; height: number }
     image.data = this.trampleData
@@ -194,32 +203,87 @@ export class Tracks {
     if (dirty) this.trampleTexture.needsUpdate = true
   }
 
+  private resetStampHistory(): void {
+    this.stampPrev.set(Infinity, Infinity)
+    this.stampPrevPrev.set(Infinity, Infinity)
+  }
+
   /**
-   * Soft 0.6 m stamps along the segment from the previous stamp to the current
-   * feet position so grid-stepping never reads as tile-aligned strips.
+   * Soft stamps along a rounded path: with three anchors, paint the outgoing
+   * half of a quadratic Bezier so corners fillet instead of mitring.
    */
   private stampTramplePath(x: number, z: number): void {
     if (this.trampleSize <= 1) return
     const prev = this.stampPrev
+    const prevPrev = this.stampPrevPrev
     if (!Number.isFinite(prev.x)) {
       this.stampDisk(x, z)
       prev.set(x, z)
       return
     }
-    const dx = x - prev.x
-    const dz = z - prev.y
-    const dist = Math.hypot(dx, dz)
-    const step = TRAIL_WIDTH * 0.2
-    if (dist < 1e-4) {
+    const dist = Math.hypot(x - prev.x, z - prev.y)
+    if (dist < STAMP_STEP * 0.35) {
       this.stampDisk(x, z)
       return
     }
-    const steps = Math.max(1, Math.ceil(dist / step))
+
+    if (Number.isFinite(prevPrev.x)) {
+      // Second half of Bezier(prevPrev, prev, curr): rounded exit from the bend.
+      this.stampBezierHalf(prevPrev.x, prevPrev.y, prev.x, prev.y, x, z, 0.5, 1)
+    } else {
+      this.stampSegment(prev.x, prev.y, x, z)
+    }
+
+    prevPrev.copy(prev)
+    prev.set(x, z)
+  }
+
+  /** Dense disks along a straight segment. */
+  private stampSegment(x0: number, z0: number, x1: number, z1: number): void {
+    const dx = x1 - x0
+    const dz = z1 - z0
+    const dist = Math.hypot(dx, dz)
+    if (dist < 1e-4) {
+      this.stampDisk(x1, z1)
+      return
+    }
+    const steps = Math.max(1, Math.ceil(dist / STAMP_STEP))
     for (let i = 1; i <= steps; i++) {
       const t = i / steps
-      this.stampDisk(prev.x + dx * t, prev.y + dz * t)
+      this.stampDisk(x0 + dx * t, z0 + dz * t)
     }
-    prev.set(x, z)
+  }
+
+  /**
+   * Quadratic Bezier through (ax,az) → (bx,bz) → (cx,cz), stamped for t in [t0, t1].
+   * Cuts inside sharp turns so the grass wear reads as a soft curve.
+   */
+  private stampBezierHalf(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    cx: number,
+    cz: number,
+    t0: number,
+    t1: number,
+  ): void {
+    _bezA.set(ax, az)
+    _bezB.set(bx, bz)
+    _bezC.set(cx, cz)
+    // Approximate arc length from control polygon so step count stays dense in bends.
+    const chord =
+      _bezA.distanceTo(_bezB) + _bezB.distanceTo(_bezC)
+    const steps = Math.max(2, Math.ceil((chord * (t1 - t0)) / STAMP_STEP))
+    for (let i = 0; i <= steps; i++) {
+      const t = t0 + ((t1 - t0) * i) / steps
+      const u = 1 - t
+      _bezP.set(
+        u * u * _bezA.x + 2 * u * t * _bezB.x + t * t * _bezC.x,
+        u * u * _bezA.y + 2 * u * t * _bezB.y + t * t * _bezC.y,
+      )
+      this.stampDisk(_bezP.x, _bezP.y)
+    }
   }
 
   private stampDisk(x: number, z: number): void {
@@ -230,7 +294,8 @@ export class Tracks {
     const cz = z * res
     const radius = (TRAIL_WIDTH * 0.5) * res
     const rOuter = radius
-    const rInner = radius * 0.35
+    // Wide soft rim — hard cores make mitred bends look faceted.
+    const rInner = radius * 0.15
     const x0 = Math.max(0, Math.floor(cx - rOuter - 1))
     const x1 = Math.min(size - 1, Math.ceil(cx + rOuter + 1))
     const z0 = Math.max(0, Math.floor(cz - rOuter - 1))
@@ -240,14 +305,15 @@ export class Tracks {
       for (let px = x0; px <= x1; px++) {
         const d = Math.hypot(px + 0.5 - cx, pz + 0.5 - cz)
         if (d > rOuter) continue
-        // Soft edge: full in the core, ease to 0 at width.
+        // Soft edge: smoothstep² falloff to 0 at the rim.
         let w = 1
         if (d > rInner) {
           const t = (d - rInner) / Math.max(1e-4, rOuter - rInner)
-          w = 1 - t * t * (3 - 2 * t)
+          const s = 1 - t * t * (3 - 2 * t)
+          w = s * s
         }
         const i = pz * size + px
-        const next = Math.min(255, data[i]! + Math.round(w * 210))
+        const next = Math.min(255, data[i]! + Math.round(w * 180))
         if (next !== data[i]) data[i] = next
       }
     }
