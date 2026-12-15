@@ -387,7 +387,7 @@ export class Renderer3D {
       mesh.receiveShadow = true;
     });
 
-    if (import.meta.env.DEV) {
+    if (new URLSearchParams(window.location.search).get('debugPerf') === '1') {
       const statsEl = document.createElement('div');
       statsEl.id = 'r3d-stats';
       statsEl.style.cssText = [
