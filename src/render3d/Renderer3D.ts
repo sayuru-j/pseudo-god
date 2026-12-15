@@ -328,6 +328,7 @@ export class Renderer3D {
   /** Absolute game hours for empty Play (drives clock + day cycle). */
   private emptyPlayGameHours = START_GAME_HOURS;
   private emptyPlayClockEl: HTMLDivElement | null = null;
+  private emptyPlayClockDayEl: HTMLSpanElement | null = null;
   private emptyPlayClockTimeEl: HTMLSpanElement | null = null;
   /** View-panel freeze state to restore when leaving empty Play. */
   private emptyPlayDayRestore: {
@@ -838,6 +839,13 @@ export class Renderer3D {
     return true;
   }
 
+  /** Day index matching Adventure {@link formatGameClock} (Day 1 at 00:00). */
+  private formatEmptyPlayDay(gameHours: number): string {
+    const totalMinutes = Math.floor(gameHours * 60);
+    const day = Math.floor(totalMinutes / (24 * 60)) + 1;
+    return `Day ${day}`;
+  }
+
   /** Top-center 24h clock (HH:MM). */
   private formatEmptyPlayClock(gameHours: number): string {
     const totalMinutes = Math.floor(gameHours * 60);
@@ -855,10 +863,13 @@ export class Renderer3D {
 
     const face = document.createElement('div');
     face.className = 'play-clock-face';
+    const day = document.createElement('span');
+    day.className = 'play-clock-day';
+    day.textContent = this.formatEmptyPlayDay(this.emptyPlayGameHours);
     const time = document.createElement('span');
     time.className = 'play-clock-time';
     time.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
-    face.appendChild(time);
+    face.append(day, time);
 
     const skip = document.createElement('button');
     skip.type = 'button';
@@ -878,19 +889,22 @@ export class Renderer3D {
     el.append(face, skip);
     parent.appendChild(el);
     this.emptyPlayClockEl = el;
+    this.emptyPlayClockDayEl = day;
     this.emptyPlayClockTimeEl = time;
   }
 
   private removeEmptyPlayClockUi(): void {
     this.emptyPlayClockEl?.remove();
     this.emptyPlayClockEl = null;
+    this.emptyPlayClockDayEl = null;
     this.emptyPlayClockTimeEl = null;
   }
 
   private updateEmptyPlayClockUi(): void {
-    const el = this.emptyPlayClockTimeEl;
-    if (!el) return;
-    el.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+    const dayEl = this.emptyPlayClockDayEl;
+    const timeEl = this.emptyPlayClockTimeEl;
+    if (dayEl) dayEl.textContent = this.formatEmptyPlayDay(this.emptyPlayGameHours);
+    if (timeEl) timeEl.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
   }
 
   private ensureEmptyPlayStatsUi(): void {
