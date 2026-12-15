@@ -1011,12 +1011,16 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
 }
 
-/* Empty Play: time dead-center; Skip icon floats to its right. */
+/* Empty Play: time dead-center; Skip is a square sized to the face (JS). */
 #play-clock {
   position: absolute;
   top: 14px;
   left: 50%;
   z-index: 40;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   margin: 0;
   padding: 0;
   transform: translateX(-50%);
@@ -1028,6 +1032,7 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   padding: 6px 14px 7px;
   border: 1px solid #2e3a46;
@@ -1051,13 +1056,12 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-clock .play-clock-skip {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 10px);
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 48px;
+  height: 48px;
   margin: 0;
   padding: 0;
   border: 1px solid #3d4d5c;
@@ -1066,7 +1070,6 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   color: #e6edf3;
   cursor: pointer;
   pointer-events: auto;
-  transform: translateY(-50%);
 }
 
 #play-clock .play-clock-skip:hover {
@@ -1076,8 +1079,8 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 
 #play-clock .play-clock-skip-icon {
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */

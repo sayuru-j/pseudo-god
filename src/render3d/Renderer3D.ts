@@ -365,6 +365,8 @@ export class Renderer3D {
   /** Absolute game hours for empty Play (drives clock + day cycle). */
   private emptyPlayGameHours = START_GAME_HOURS;
   private emptyPlayClockEl: HTMLDivElement | null = null;
+  private emptyPlayClockFaceEl: HTMLDivElement | null = null;
+  private emptyPlayClockSkipEl: HTMLButtonElement | null = null;
   private emptyPlayClockDayEl: HTMLSpanElement | null = null;
   private emptyPlayClockTimeEl: HTMLSpanElement | null = null;
   /** View-panel freeze state to restore when leaving empty Play. */
@@ -910,15 +912,31 @@ export class Renderer3D {
     el.append(face, skip);
     parent.appendChild(el);
     this.emptyPlayClockEl = el;
+    this.emptyPlayClockFaceEl = face;
+    this.emptyPlayClockSkipEl = skip;
     this.emptyPlayClockDayEl = day;
     this.emptyPlayClockTimeEl = time;
+    requestAnimationFrame(() => this.syncEmptyPlayClockSkipSize());
+    void document.fonts?.ready.then(() => this.syncEmptyPlayClockSkipSize());
   }
 
   private removeEmptyPlayClockUi(): void {
     this.emptyPlayClockEl?.remove();
     this.emptyPlayClockEl = null;
+    this.emptyPlayClockFaceEl = null;
+    this.emptyPlayClockSkipEl = null;
     this.emptyPlayClockDayEl = null;
     this.emptyPlayClockTimeEl = null;
+  }
+
+  /** Make skip a square whose side equals the Day/time face height. */
+  private syncEmptyPlayClockSkipSize(): void {
+    const face = this.emptyPlayClockFaceEl;
+    const skip = this.emptyPlayClockSkipEl;
+    if (!face || !skip) return;
+    const h = Math.max(1, Math.round(face.getBoundingClientRect().height));
+    skip.style.width = `${h}px`;
+    skip.style.height = `${h}px`;
   }
 
   private updateEmptyPlayClockUi(): void {
@@ -926,6 +944,7 @@ export class Renderer3D {
     const timeEl = this.emptyPlayClockTimeEl;
     if (dayEl) dayEl.textContent = this.formatEmptyPlayDay(this.emptyPlayGameHours);
     if (timeEl) timeEl.textContent = this.formatEmptyPlayClock(this.emptyPlayGameHours);
+    this.syncEmptyPlayClockSkipSize();
   }
 
   private ensureEmptyPlayStatsUi(): void {
