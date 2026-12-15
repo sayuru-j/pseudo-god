@@ -24,6 +24,8 @@ const EMPTY_PLAY_BERRY_SPAWN_CLEAR = 2;
 const EMPTY_PLAY_PICK_RANGE = 1.35;
 /** Real-time pick hold in empty Play (clip is paced to fit). */
 const EMPTY_PLAY_PICK_DURATION_S = 2;
+/** Real-time eat hold in empty Play (clip is paced to fit). */
+const EMPTY_PLAY_EAT_DURATION_S = 2;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
 /** Berries taken per Pick (also the inventory stack unit). */
@@ -305,10 +307,11 @@ export class Renderer3D {
   }[] = [];
   /** Nearest berry bush in pick range (tile coords), or null. */
   private emptyPlayNearBerry: { x: number; y: number } | null = null;
-  /** Bush to empty when the pick clip finishes. */
+  /** Bush to harvest when the pick clip finishes. */
   private emptyPlayPendingEmpty: { x: number; y: number } | null = null;
-  /** Remaining real seconds of the pick pose (0 = not picking). */
-  private emptyPlayPickRemainS = 0;
+  /** Remaining real seconds of pick/eat pose (0 = free to move). */
+  private emptyPlayAnimRemainS = 0;
+  private emptyPlayAnimKind: 'pick' | 'eat' | null = null;
   private emptyPlayActionEl: HTMLDivElement | null = null;
   private emptyPlayPickBtn: HTMLButtonElement | null = null;
   private emptyPlayPickLabel: HTMLSpanElement | null = null;
@@ -591,7 +594,8 @@ export class Renderer3D {
       this.emptyPlayDistTrackY = this.emptyPlayTileY;
       this.emptyPlayNearBerry = null;
       this.emptyPlayPendingEmpty = null;
-      this.emptyPlayPickRemainS = 0;
+      this.emptyPlayAnimRemainS = 0;
+      this.emptyPlayAnimKind = null;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayInvOpen = false;
       this.ensureEmptyPlayDistOverlay();
@@ -606,7 +610,8 @@ export class Renderer3D {
       this.emptyPlayInputZ = 0;
       this.emptyPlayNearBerry = null;
       this.emptyPlayPendingEmpty = null;
-      this.emptyPlayPickRemainS = 0;
+      this.emptyPlayAnimRemainS = 0;
+      this.emptyPlayAnimKind = null;
       this.emptyPlayInventory.length = 0;
       this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
@@ -849,7 +854,8 @@ export class Renderer3D {
     const btn = this.emptyPlayPickBtn;
     const label = this.emptyPlayPickLabel;
     if (!el || !btn || !label) return;
-    const picking = this.emptyPlayPickRemainS > 0;
+    const picking = this.emptyPlayAnimKind === 'pick' && this.emptyPlayAnimRemainS > 0;
+    const busy = this.emptyPlayAnimRemainS > 0;
     const near = this.emptyPlayNearBerry;
     const nearFull = near !== null;
     const world = this.world;
@@ -862,11 +868,11 @@ export class Renderer3D {
     const packFull = stowId ? !this.emptyPlayCanStow(stowId) : false;
     // Stay visible while picking so the loader can finish in place.
     el.hidden = !nearFull && !picking;
-    btn.disabled = picking || !nearFull || packFull;
+    btn.disabled = busy || !nearFull || packFull;
     btn.classList.toggle('is-picking', picking);
     btn.setAttribute('aria-busy', picking ? 'true' : 'false');
     label.textContent = picking ? 'Picking' : 'Pick';
-    btn.title = packFull && !picking ? 'Inventory full' : '';
+    btn.title = packFull && !busy ? 'Inventory full' : '';
   }
 
   private ensureEmptyPlayInventoryUi(): void {
@@ -982,12 +988,30 @@ export class Renderer3D {
   }
 
   private emptyPlayEatAt(index: number): void {
+    const man = this.emptyPlayMan;
+    if (!man || this.emptyPlayAnimRemainS > 0) return;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
+
+    const eat = this.manActions.get('eat');
+    const clipDur = eat?.getClip().duration ?? EMPTY_PLAY_EAT_DURATION_S;
+    this.emptyPlayAnimRemainS = EMPTY_PLAY_EAT_DURATION_S;
+    this.emptyPlayAnimKind = 'eat';
+    this.emptyPlayPendingEmpty = null;
+    man.action = 'eat';
+    man.moveT = 1;
+    if (eat) {
+      eat.reset();
+      eat.timeScale = clipDur / EMPTY_PLAY_EAT_DURATION_S;
+      eat.setEffectiveWeight(1);
+      eat.play();
+    }
+    this.animKey = null;
     this.updateEmptyPlayActionUi();
   }
 
   private emptyPlayDropAt(index: number): void {
+    if (this.emptyPlayAnimRemainS > 0) return;
     if (!this.emptyPlayConsumeBerryYield(index)) return;
     this.updateEmptyPlayInventoryUi();
     this.updateEmptyPlayActionUi();
@@ -998,7 +1022,7 @@ export class Renderer3D {
     const bush = this.emptyPlayNearBerry;
     const man = this.emptyPlayMan;
     const world = this.world;
-    if (!bush || !man || !world || this.emptyPlayPickRemainS > 0) return;
+    if (!bush || !man || !world || this.emptyPlayAnimRemainS > 0) return;
     if (this.emptyPlayBushRemaining(bush.x, bush.y) < EMPTY_PLAY_PICK_YIELD) {
       return;
     }
@@ -1008,7 +1032,8 @@ export class Renderer3D {
 
     const pick = this.manActions.get('pick');
     const clipDur = pick?.getClip().duration ?? EMPTY_PLAY_PICK_DURATION_S;
-    this.emptyPlayPickRemainS = EMPTY_PLAY_PICK_DURATION_S;
+    this.emptyPlayAnimRemainS = EMPTY_PLAY_PICK_DURATION_S;
+    this.emptyPlayAnimKind = 'pick';
     this.emptyPlayPendingEmpty = { x: bush.x, y: bush.y };
     man.action = 'gather';
     man.moveT = 1;
@@ -1036,6 +1061,7 @@ export class Renderer3D {
     this.emptyPlayPendingEmpty = null;
     const pick = this.manActions.get('pick');
     if (pick) pick.timeScale = 1;
+    this.emptyPlayAnimKind = null;
     if (!bush || !world) return;
 
     const key = this.emptyPlayBushKey(bush.x, bush.y);
@@ -1146,15 +1172,23 @@ export class Renderer3D {
     if (!world || !man) return;
 
     const safeDt = Math.max(0, dt);
-    let picking = this.emptyPlayPickRemainS > 0;
-    if (picking) {
-      this.emptyPlayPickRemainS = Math.max(0, this.emptyPlayPickRemainS - safeDt);
-      if (this.emptyPlayPickRemainS <= 0) {
+    let busy = this.emptyPlayAnimRemainS > 0;
+    if (busy) {
+      this.emptyPlayAnimRemainS = Math.max(0, this.emptyPlayAnimRemainS - safeDt);
+      if (this.emptyPlayAnimRemainS <= 0) {
+        const kind = this.emptyPlayAnimKind;
+        this.emptyPlayAnimKind = null;
         man.action = 'idle';
-        picking = false;
-        this.finishEmptyPlayPick();
-      } else {
+        busy = false;
+        if (kind === 'pick') this.finishEmptyPlayPick();
+        else if (kind === 'eat') {
+          const eat = this.manActions.get('eat');
+          if (eat) eat.timeScale = 1;
+        }
+      } else if (this.emptyPlayAnimKind === 'pick') {
         man.action = 'gather';
+      } else if (this.emptyPlayAnimKind === 'eat') {
+        man.action = 'eat';
       }
     }
 
@@ -1170,7 +1204,7 @@ export class Renderer3D {
     this.emptyPlayDir.set(0, 0, 0);
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
-    const wantMove = !picking && this.emptyPlayDir.lengthSq() > 1e-6;
+    const wantMove = !busy && this.emptyPlayDir.lengthSq() > 1e-6;
     if (wantMove) this.emptyPlayDir.normalize();
 
     // Sprint covers a bit more ground than Adventure scare-run (anim paced separately).
@@ -1217,7 +1251,7 @@ export class Renderer3D {
     man.fromX = man.x;
     man.fromY = man.y;
     man.moveT = wantMove ? 0.5 : 1;
-    if (!picking) {
+    if (!busy) {
       man.action = wantMove ? 'walk' : 'idle';
     }
 
@@ -2590,7 +2624,7 @@ export class Renderer3D {
       if (!src) continue;
       const clip = inplaceClip(src, locked, hipsBindXZ);
       const action = this.mixer.clipAction(clip);
-      if (key === 'die' || key === 'pick') {
+      if (key === 'die' || key === 'pick' || key === 'eat') {
         action.setLoop(THREE.LoopOnce, 1);
         action.clampWhenFinished = true;
       } else {

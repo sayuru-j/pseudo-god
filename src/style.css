@@ -1098,11 +1098,11 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 
 #play-inventory .play-inv-toggle {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 56px;
+  height: 56px;
   padding: 0;
   border: 1px solid #2e3a46;
-  border-radius: 10px;
+  border-radius: 12px;
   background: rgb(12 16 20 / 78%);
   color: #e6edf3;
   cursor: pointer;
@@ -1116,28 +1116,28 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 
 #play-inventory .play-inv-icon {
   display: block;
-  width: 22px;
-  height: 22px;
-  margin: 11px auto;
+  width: 28px;
+  height: 28px;
+  margin: 14px auto;
   background:
-    linear-gradient(#8b9aab, #8b9aab) center 4px / 14px 2px no-repeat,
-    linear-gradient(#8b9aab, #8b9aab) center 16px / 16px 2px no-repeat,
-    linear-gradient(#c5d4a4, #c5d4a4) 50% 50% / 16px 12px no-repeat;
+    linear-gradient(#8b9aab, #8b9aab) center 5px / 18px 2px no-repeat,
+    linear-gradient(#8b9aab, #8b9aab) center 20px / 20px 2px no-repeat,
+    linear-gradient(#c5d4a4, #c5d4a4) 50% 50% / 20px 15px no-repeat;
   border: 2px solid #8b9aab;
-  border-radius: 3px 3px 4px 4px;
+  border-radius: 3px 3px 5px 5px;
   box-sizing: border-box;
 }
 
 #play-inventory .play-inv-count {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 1.1rem;
-  padding: 1px 4px;
+  top: -5px;
+  right: -5px;
+  min-width: 1.25rem;
+  padding: 2px 5px;
   border-radius: 999px;
   background: #6a8f4a;
   color: #10160f;
-  font: 700 10px/1.2 var(--font-mono);
+  font: 700 11px/1.2 var(--font-mono);
   text-align: center;
 }
 
@@ -1146,13 +1146,13 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-inventory .play-inv-panel {
-  min-width: 11rem;
-  padding: 8px 10px;
+  min-width: 16.5rem;
+  padding: 12px 14px;
   border: 1px solid #2e3a46;
-  border-radius: 8px;
+  border-radius: 10px;
   background: rgb(12 16 20 / 88%);
   color: #e6edf3;
-  font: 12px/1.35 var(--font-mono);
+  font: 13px/1.35 var(--font-mono);
 }
 
 #play-inventory .play-inv-panel[hidden] {
@@ -1160,9 +1160,9 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-inventory .play-inv-heading {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   color: #8b9aab;
-  font: 600 11px/1.2 var(--font-menu);
+  font: 600 13px/1.2 var(--font-menu);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -1173,23 +1173,24 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   padding: 0;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
+  gap: 6px;
 }
 
 #play-inventory .play-inv-slots li {
   position: relative;
-  min-height: 40px;
+  min-height: 56px;
+  min-width: 2.6rem;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 6px 4px 4px;
+  padding: 10px 6px 6px;
   border: 1px solid #2e3a46;
-  border-radius: 4px;
+  border-radius: 6px;
   background: #0d1116;
   color: #8b9aab;
-  font-size: 0.62rem;
+  font-size: 0.72rem;
   text-align: center;
   line-height: 1.15;
 }
@@ -1220,14 +1221,14 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 
 #play-inventory .play-inv-qty {
   position: absolute;
-  top: 2px;
-  right: 3px;
-  min-width: 0.9rem;
-  padding: 0 3px;
-  border-radius: 3px;
+  top: 3px;
+  right: 4px;
+  min-width: 1rem;
+  padding: 1px 4px;
+  border-radius: 4px;
   background: rgb(8 12 16 / 82%);
   color: #e6edf3;
-  font: 700 9px/1.3 var(--font-mono);
+  font: 700 11px/1.3 var(--font-mono);
   pointer-events: none;
 }
 
@@ -1235,14 +1236,14 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
   display: none;
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 6px);
   z-index: 2;
   flex-direction: column;
-  gap: 3px;
-  min-width: 4.5rem;
-  padding: 4px;
+  gap: 4px;
+  min-width: 5.25rem;
+  padding: 6px;
   border: 1px solid #2e3a46;
-  border-radius: 6px;
+  border-radius: 8px;
   background: rgb(12 16 20 / 96%);
   transform: translateX(-50%);
   box-shadow: 0 4px 12px rgb(0 0 0 / 35%);
@@ -1254,12 +1255,12 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-inventory .play-inv-actions button {
-  padding: 4px 6px;
+  padding: 6px 8px;
   border: 1px solid #3d4d5c;
-  border-radius: 4px;
+  border-radius: 5px;
   background: #141a20;
   color: #e6edf3;
-  font: 600 10px/1.2 var(--font-menu);
+  font: 600 12px/1.2 var(--font-menu);
   cursor: pointer;
 }
 
