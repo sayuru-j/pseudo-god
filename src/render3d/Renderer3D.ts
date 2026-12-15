@@ -361,6 +361,9 @@ export class Renderer3D {
   private emptyPlayInputX = 0;
   private emptyPlayInputZ = 0;
   private emptyPlaySprint = false;
+  /** Right-click move target in continuous tile coords (null = none). */
+  private emptyPlayMoveTarget: { x: number; y: number; sprint: boolean } | null =
+    null;
   private readonly emptyPlayFwd = new THREE.Vector3();
   private readonly emptyPlayRight = new THREE.Vector3();
   private readonly emptyPlayUp = new THREE.Vector3(0, 1, 0);
@@ -687,6 +690,7 @@ export class Renderer3D {
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
       this.emptyPlaySprint = false;
+      this.emptyPlayMoveTarget = null;
       this.emptyPlayMan = new Man(world.spawn);
       this.manCtrl.setPose(
         this.emptyPlayTileX,
@@ -751,6 +755,7 @@ export class Renderer3D {
       this.emptyPlayMan = null;
       this.emptyPlayInputX = 0;
       this.emptyPlayInputZ = 0;
+      this.emptyPlayMoveTarget = null;
       this.emptyPlayNearBerry = null;
       this.emptyPlayNearWater = null;
       this.emptyPlayPendingEmpty = null;
@@ -822,6 +827,31 @@ export class Renderer3D {
     this.emptyPlayInputX = Math.max(-1, Math.min(1, x));
     this.emptyPlayInputZ = Math.max(-1, Math.min(1, z));
     this.emptyPlaySprint = sprint;
+    // WASD takes over: cancel click-to-move.
+    if (Math.abs(x) > 1e-4 || Math.abs(z) > 1e-4) {
+      this.emptyPlayMoveTarget = null;
+    }
+  }
+
+  /**
+   * Right-click move-to (tile centre). Double-click sets sprint.
+   * Clears when arrived or cancelled by WASD.
+   */
+  setEmptyPlayMoveTarget(
+    tileX: number,
+    tileY: number,
+    sprint = false,
+  ): boolean {
+    if (!this.emptyPlay || !this.world) return false;
+    const x = Math.round(tileX);
+    const y = Math.round(tileY);
+    if (!this.world.inBounds(x, y) || !this.world.isWalkable(x, y)) return false;
+    this.emptyPlayMoveTarget = { x, y, sprint };
+    return true;
+  }
+
+  clearEmptyPlayMoveTarget(): void {
+    this.emptyPlayMoveTarget = null;
   }
 
   private createPlayWorld(): World {
@@ -957,12 +987,14 @@ export class Renderer3D {
     this.emptyPlayClockTimeEl = null;
   }
 
-  /** Make skip a square whose side equals the Day/time face height. */
+  /** Make skip a square whose side matches the Day/time face (capped on narrow screens). */
   private syncEmptyPlayClockSkipSize(): void {
     const face = this.emptyPlayClockFaceEl;
     const skip = this.emptyPlayClockSkipEl;
     if (!face || !skip) return;
-    const h = Math.max(1, Math.round(face.getBoundingClientRect().height));
+    const faceH = Math.max(1, Math.round(face.getBoundingClientRect().height));
+    const narrow = typeof window !== 'undefined' && window.innerWidth <= 720;
+    const h = narrow ? Math.min(faceH, 34) : faceH;
     skip.style.width = `${h}px`;
     skip.style.height = `${h}px`;
   }
@@ -2347,7 +2379,7 @@ export class Renderer3D {
     return `Blue berry (${count})`;
   }
 
-  /** WASD free-move + follow camera on the meadow (no Adventure sim). */
+  /** WASD + right-click move-to on the meadow (no Adventure sim). */
   private syncEmptyPlay(dt: number, extras?: EnvSyncExtras): void {
     const world = this.world;
     const man = this.emptyPlayMan;
@@ -2407,14 +2439,31 @@ export class Renderer3D {
     this.emptyPlayDir.set(0, 0, 0);
     this.emptyPlayDir.addScaledVector(this.emptyPlayFwd, this.emptyPlayInputZ);
     this.emptyPlayDir.addScaledVector(this.emptyPlayRight, this.emptyPlayInputX);
+    const hasStick = this.emptyPlayDir.lengthSq() > 1e-6;
+    // Click-to-move when no WASD stick (WASD already clears the target).
+    if (!hasStick && this.emptyPlayMoveTarget) {
+      const dx = this.emptyPlayMoveTarget.x - this.emptyPlayTileX;
+      const dy = this.emptyPlayMoveTarget.y - this.emptyPlayTileY;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 0.18) {
+        this.emptyPlayMoveTarget = null;
+      } else {
+        // World XZ: tile X → +X, tile Y → +Z (same as man pose).
+        this.emptyPlayDir.set(dx / dist, 0, dy / dist);
+      }
+    }
     const hasInput = this.emptyPlayDir.lengthSq() > 1e-6;
     const canMove = !dead && !busy && this.emptyPlayEnergy > 0;
     const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
+    if (dead || busy) this.emptyPlayMoveTarget = null;
 
-    // Sprint blocked while sick; travel slowed but walk clip stays full-speed.
+    // Sprint: Shift+WASD, or double right-click path. Blocked while sick.
     const sick = this.emptyPlayIsSick();
-    const sprinting = wantMove && this.emptyPlaySprint && !sick;
+    const clickSprint =
+      !hasStick && !!this.emptyPlayMoveTarget?.sprint && wantMove;
+    const sprinting =
+      wantMove && !sick && (this.emptyPlaySprint || clickSprint);
     const animRate = sprinting
       ? RUN_TILES_PER_SEC * 1.35
       : WALK_TILES_PER_SEC;

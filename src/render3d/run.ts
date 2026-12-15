@@ -901,6 +901,7 @@ export async function runRenderer3D(
       emptyPlayKeys.d = false;
       emptyPlayKeys.shift = false;
       view.setEmptyPlayMoveInput(0, 0, false);
+      view.clearEmptyPlayMoveTarget();
       view.setEmptyPlayTimePaused(true);
     }
     appRoot.classList.add('app-exit');
@@ -1277,6 +1278,66 @@ export async function runRenderer3D(
       editorPanel.getBrushSize(),
     );
   };
+
+  // Empty Play move-to: mouse right-click / left-click, or touch tap.
+  // Double-click / double-tap = run. Dragging cancels the tap (WASD still overrides).
+  let emptyPlayMoveClickAt = 0;
+  let emptyPlayMoveClickX = 0;
+  let emptyPlayMoveClickY = 0;
+  let emptyPlayTap:
+    | {
+        pointerId: number;
+        button: number;
+        x: number;
+        y: number;
+        at: number;
+      }
+    | null = null;
+  canvasHost.addEventListener('contextmenu', (e) => {
+    if (!emptyPlayActive) return;
+    e.preventDefault();
+  });
+  canvasHost.addEventListener('pointerdown', (e) => {
+    if (!emptyPlayActive || pauseMenu.isOpen()) return;
+    // Primary (touch / left) or secondary (right-click). Ignore middle.
+    if (e.button !== 0 && e.button !== 2) return;
+    emptyPlayTap = {
+      pointerId: e.pointerId,
+      button: e.button,
+      x: e.clientX,
+      y: e.clientY,
+      at: performance.now(),
+    };
+  });
+  const endEmptyPlayTap = (e: PointerEvent): void => {
+    const tap = emptyPlayTap;
+    if (!tap || tap.pointerId !== e.pointerId) return;
+    emptyPlayTap = null;
+    if (!emptyPlayActive || pauseMenu.isOpen()) return;
+    if (e.button !== tap.button) return;
+    const dx = e.clientX - tap.x;
+    const dy = e.clientY - tap.y;
+    const held = performance.now() - tap.at;
+    // Treat as a tap only if finger/mouse barely moved and wasn't a long-press.
+    if (dx * dx + dy * dy > 22 * 22 || held > 450) return;
+    const tile = view.pickTile(e.clientX, e.clientY);
+    if (!tile) return;
+    e.preventDefault();
+    const now = performance.now();
+    const since = now - emptyPlayMoveClickAt;
+    const cdx = e.clientX - emptyPlayMoveClickX;
+    const cdy = e.clientY - emptyPlayMoveClickY;
+    const doubleTap =
+      since > 0 && since < 380 && cdx * cdx + cdy * cdy < 42 * 42;
+    emptyPlayMoveClickAt = now;
+    emptyPlayMoveClickX = e.clientX;
+    emptyPlayMoveClickY = e.clientY;
+    view.setEmptyPlayMoveTarget(tile.x, tile.y, doubleTap);
+  };
+  canvasHost.addEventListener('pointerup', endEmptyPlayTap);
+  canvasHost.addEventListener('pointercancel', () => {
+    emptyPlayTap = null;
+  });
 
   canvasHost.addEventListener('pointerdown', (e) => {
     if (appMode !== 'edit' || !editorDoc) return;
