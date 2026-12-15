@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { color, mix, texture, uv } from 'three/tsl';
+import { color, mix, positionGeometry, positionLocal, texture, uv, vec3 } from 'three/tsl';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -147,47 +148,38 @@ const PROP_HEIGHT: Record<PropKind, number> = {
 };
 
 /**
- * Procedural rock: lumpy boulder or flatter slab (not a round disc).
- * Flat variants stay ≤ `ROCK_MAX_WIDTH` wide; bottom sits at y≈0 for sink.
+ * Low-poly rock with a broad, flat base. Fitted variants retain the dimensions
+ * of the source assets so their visible footprint still matches placement.
  */
-function createRockGeometry(variant: number): THREE.BufferGeometry {
+function createRockGeometry(
+  variant: number,
+  size?: THREE.Vector3,
+  flat = variant % 3 === 0,
+): THREE.BufferGeometry {
   const rng = createRng((ROCK_GEO_SEED ^ Math.imul(variant + 1, 0x9e3779b1)) >>> 0);
-  const flat = variant % 3 === 0;
-  // Named so rebuildStoneProps can treat discs as stepping stones.
-  const detail = flat ? 1 : 0;
   const radius = flat ? 0.42 + rng() * 0.18 : 0.28 + rng() * 0.14;
-  const base = new THREE.IcosahedronGeometry(radius, detail);
-  const pos = base.attributes.position as THREE.BufferAttribute;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    // Strong anisotropic lumps — avoid pancake discs.
-    const bump = 0.55 + rng() * 0.9;
-    v.x *= bump * (0.85 + rng() * 0.45);
-    v.z *= bump * (0.85 + rng() * 0.45);
-    v.y *= flat ? 0.28 + rng() * 0.22 : 0.55 + rng() * 0.55;
-    // Extra mid-frequency jitter for a rocky silhouette.
-    v.x += (rng() - 0.5) * 0.08;
-    v.y += (rng() - 0.5) * (flat ? 0.03 : 0.07);
-    v.z += (rng() - 0.5) * 0.08;
-    pos.setXYZ(i, v.x, v.y, v.z);
+  const dimensions = size ?? new THREE.Vector3(radius * 2, radius * (flat ? 0.45 : 1.25), radius * 1.65);
+  const hull: THREE.Vector3[] = [];
+  const sides = flat ? 7 : 6;
+  for (let i = 0; i < sides; i++) {
+    const angle = (i + rng() * 0.3) * Math.PI * 2 / sides;
+    const rim = 0.84 + rng() * 0.23;
+    const x = Math.cos(angle) * rim;
+    const z = Math.sin(angle) * rim;
+    hull.push(
+      new THREE.Vector3(x * 0.83, 0, z * 0.83),
+      new THREE.Vector3(x, 0.34 + rng() * 0.24, z),
+      new THREE.Vector3(x * 0.59 + 0.08, 0.8 + rng() * 0.2, z * 0.59 - 0.05),
+    );
   }
-  pos.needsUpdate = true;
-  const geo = base.toNonIndexed();
-  base.dispose();
-  geo.computeVertexNormals();
+  const geo = new ConvexGeometry(hull);
   geo.computeBoundingBox();
-  const box = geo.boundingBox;
-  if (box) {
-    const width = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
-    if (width > ROCK_MAX_WIDTH) {
-      const s = ROCK_MAX_WIDTH / width;
-      geo.scale(s, s, s);
-      geo.computeBoundingBox();
-    }
-    const b2 = geo.boundingBox!;
-    geo.translate(0, -b2.min.y, 0);
-  }
+  const bounds = geo.boundingBox!;
+  const centre = bounds.getCenter(new THREE.Vector3());
+  const extent = bounds.getSize(new THREE.Vector3());
+  geo.translate(-centre.x, -bounds.min.y, -centre.z);
+  geo.scale(dimensions.x / extent.x, dimensions.y / extent.y, dimensions.z / extent.z);
+  geo.computeBoundingBox();
   if (flat) geo.name = 'rock-flat';
   return geo;
 }
@@ -245,6 +237,10 @@ export class Renderer3D {
   /** Procedural rock variants (used when no stone GLB overrides the mesh). */
   private readonly stoneGeometries: THREE.BufferGeometry[] = [];
   private readonly stoneMaterials: MeshDefaultMaterial[] = [];
+  private rockContact: {
+    geometry: THREE.PlaneGeometry;
+    material: THREE.MeshBasicNodeMaterial;
+  } | null = null;
   private useProceduralRocks = true;
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly _propUp = new THREE.Vector3(0, 1, 0);
@@ -955,6 +951,8 @@ export class Renderer3D {
     this.statsEl?.remove();
     for (const geo of this.ownedGeos) geo.dispose();
     for (const mat of this.propMaterial.values()) mat.dispose();
+    for (const mat of this.stoneMaterials) mat.dispose();
+    this.rockContact?.material.dispose();
     for (const mat of this.manMaterials) mat.dispose();
   }
 
@@ -1291,14 +1289,11 @@ export class Renderer3D {
     });
   }
 
-  /**
-   * Stones: #c8c2c1 with Bruno core + cast shadow so they aren't flat discs.
-   */
-  private makeRockMaterial(map?: THREE.Texture | null): MeshDefaultMaterial {
-    const rock = color(Palette.rock);
-    const colorNode = map ? mix(texture(map, uv()).rgb, rock, 0.85) : rock;
+  private makeRockMaterial(): MeshDefaultMaterial {
+    const aboveContact = positionGeometry.y.smoothstep(0.015, 0.24);
     return new MeshDefaultMaterial(this.env.ctx, {
-      colorNode,
+      colorNode: mix(color(Palette.rockShaded), color(Palette.rock), aboveContact),
+      shadowTintNode: color(Palette.rockShadow).mul(this.env.ctx.lighting.shadowColor.b).rgb,
       hasLightBounce: false,
       hasDropShadows: true,
       hasCoreShadows: true,
@@ -1465,6 +1460,9 @@ export class Renderer3D {
     };
     const nGeo = this.stoneGeometries.length;
     const byVariant: RockInst[][] = Array.from({ length: nGeo }, () => []);
+    const contact = this.createRockContactMesh(world.rocks.length);
+    const extent = new THREE.Vector3();
+    let contactIndex = 0;
     for (const rock of world.rocks) {
       const variant = rock.variant % nGeo;
       const flat =
@@ -1484,6 +1482,7 @@ export class Renderer3D {
       const mat = this.stoneMaterials[v % this.stoneMaterials.length];
       if (!geo || !mat || !rocks.length) continue;
       const mesh = new THREE.InstancedMesh(geo, mat, rocks.length);
+      geo.boundingBox!.getSize(extent);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       for (let i = 0; i < rocks.length; i++) {
@@ -1492,12 +1491,38 @@ export class Renderer3D {
         this.placePropInstance(mesh, i, rock.x, rock.z, rock.top, rng, rock.scaleMul, {
           flat: rock.flat,
         });
+        const scale = this.dummy.scale.x;
+        this.dummy.quaternion.copy(this._propYaw);
+        this.dummy.scale.set(extent.x * scale * 1.25, 1, extent.z * scale * 1.25);
+        this.dummy.updateMatrix();
+        contact.setMatrixAt(contactIndex++, this.dummy.matrix);
       }
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
       this.propRoot.add(mesh);
       this.propMeshes.push(mesh);
     }
+    contact.count = contactIndex;
+    this.propRoot.add(contact);
+    this.propMeshes.push(contact);
+  }
+
+  private createRockContactMesh(count: number): THREE.InstancedMesh {
+    if (!this.rockContact) {
+      const geometry = new THREE.PlaneGeometry(1, 1, 4, 4).rotateX(-Math.PI * 0.5);
+      const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+      const terrain = this.env.ctx.terrain;
+      const height = terrain.elevationNode(positionLocal.xz).add(0.025);
+      material.positionNode = vec3(positionLocal.x, height, positionLocal.z);
+      material.colorNode = color(Palette.rockShaded).mul(0.2);
+      material.opacityNode = uv().sub(0.5).length().mul(2).smoothstep(0.25, 1).oneMinus().mul(0.32);
+      this.rockContact = { geometry, material };
+      this.ownedGeos.push(geometry);
+    }
+    const mesh = new THREE.InstancedMesh(this.rockContact.geometry, this.rockContact.material, count);
+    mesh.name = 'rock-contact-shadows';
+    mesh.frustumCulled = false;
+    return mesh;
   }
 
   private clearProps(): void {
@@ -2135,15 +2160,13 @@ export class Renderer3D {
   private makeWorldPropMaterial(
     asset: FittedWorldMesh,
     fallback: number,
-    asRock = false,
   ): MeshDefaultMaterial {
     if (asset.map) {
       asset.map.colorSpace = THREE.SRGBColorSpace;
       asset.map.flipY = false;
       asset.map.needsUpdate = true;
-      return asRock ? this.makeRockMaterial(asset.map) : this.makePropMaterial('#ffffff', asset.map);
+      return this.makePropMaterial('#ffffff', asset.map);
     }
-    if (asRock) return this.makeRockMaterial();
     const hex =
       asset.tint != null
         ? `#${asset.tint.toString(16).padStart(6, '0')}`
@@ -2161,24 +2184,15 @@ export class Renderer3D {
         for (const mat of this.stoneMaterials) mat.dispose();
         this.stoneMaterials.length = 0;
 
-        for (const rock of wa.rocks) {
-          const geo = rock.geometry;
-          geo.computeBoundingBox();
-          const box = geo.boundingBox;
-          if (box) {
-            const width = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
-            const height = box.max.y - box.min.y;
-            if (width > ROCK_MAX_WIDTH) {
-              const s = ROCK_MAX_WIDTH / width;
-              geo.scale(s, s, s);
-              geo.computeBoundingBox();
-            }
-            // Stepping-stone discs: much wider than tall.
-            if (height > 1e-4 && width / height > 2.2) geo.name = 'rock-flat';
-          }
+        for (const [variant, rock] of wa.rocks.entries()) {
+          const size = rock.geometry.boundingBox!.getSize(new THREE.Vector3());
+          const width = Math.max(size.x, size.z);
+          const flat = size.y > 1e-4 && width / size.y > 2.2;
+          size.multiplyScalar(Math.min(1, ROCK_MAX_WIDTH / width));
+          const geo = createRockGeometry(variant, size, flat);
           this.stoneGeometries.push(geo);
           this.ownedGeos.push(geo);
-          this.stoneMaterials.push(this.makeWorldPropMaterial(rock, PaletteHex.rock, true));
+          this.stoneMaterials.push(this.makeRockMaterial());
         }
         this.propGeometry.set('stone', this.stoneGeometries[0]!);
         this.useProceduralRocks = true;

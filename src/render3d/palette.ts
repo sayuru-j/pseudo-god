@@ -29,8 +29,9 @@ export const Palette = {
   seaFoam: '#ddede2',
 
   // Rock (folio slab / stone)
-  rock: '#c8c2c1',
-  rockShaded: '#a87762',
+  rock: '#978b7b',
+  rockShaded: '#62594f',
+  rockShadow: '#b4ada2',
   rockDark: '#7c7691',
 
   // Soil / wood
