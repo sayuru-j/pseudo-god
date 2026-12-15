@@ -26,6 +26,7 @@ import {
   type SimCore,
 } from '../simCore';
 import { loadStory } from '../story/loadStory';
+import { loadStoryIndex } from '../story/storyIndex';
 import { StoryDirector } from '../story/storyDirector';
 import { StoryLoadError, type LoadedStory } from '../story/types';
 import { GOD_MODE, Ui } from '../ui';
@@ -182,7 +183,11 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
   let menuZoomT = 0;
   /** Active Story pack (null in Adventure). */
   let activeStory: LoadedStory | null = null;
+  let activeStoryTitle: string | null = null;
   let storyDirector: StoryDirector | null = null;
+  /** Cached `/stories/index.json` titles by id (for HUD + URL boots). */
+  let storyTitles = new Map<string, string>();
+  let storyTitlesReady = false;
 
   let video!: VideoCapture;
   let photo!: PhotoCapture;
@@ -574,6 +579,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
 
   const startStory = async (name: string): Promise<void> => {
     try {
+      await ensureStoryTitles();
       const story = await loadStory(name);
       appMode = 'play';
       appRoot.classList.remove('app-menu');
@@ -582,7 +588,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       cinePanel.setOpen(false);
       view.setManVisible(true);
       view.setOrbit(false);
-      loadFromStory(story);
+      loadFromStory(story, storyTitles.get(name));
       paused = false;
       view.setPanningEnabled(!recording && !strikeMode && !pingMode);
     } catch (err) {
@@ -635,8 +641,11 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     onResume: () => closePauseMenu(true),
     onRestart: () => {
       closePauseMenu(false);
-      if (activeStory) loadFromStory(activeStory);
-      else load(sim.seed);
+      if (activeStory) {
+        loadFromStory(activeStory, activeStoryTitle ?? undefined);
+      } else {
+        load(sim.seed);
+      }
       paused = false;
     },
     onMainMenu: () => returnToMainMenu(),
@@ -673,8 +682,16 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     }
   };
 
+  const ensureStoryTitles = async (): Promise<void> => {
+    if (storyTitlesReady) return;
+    const index = await loadStoryIndex();
+    storyTitles = new Map(index.map((e) => [e.id, e.title]));
+    storyTitlesReady = true;
+  };
+
   const load = (seed: number, opts?: { persistUrl?: boolean }): void => {
     activeStory = null;
+    activeStoryTitle = null;
     storyDirector = null;
     sim = createSimCore(seed >>> 0);
     diedLogged = false;
@@ -694,8 +711,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
-  const loadFromStory = (story: LoadedStory): void => {
+  const loadFromStory = (story: LoadedStory, title?: string): void => {
     activeStory = story;
+    activeStoryTitle =
+      title ?? storyTitles.get(story.name) ?? story.name;
     storyDirector = new StoryDirector(story.timeline);
     try {
       sim = createSimCore(story.seed, {
@@ -705,6 +724,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       });
     } catch (err) {
       activeStory = null;
+      activeStoryTitle = null;
       storyDirector = null;
       throw err instanceof Error
         ? err
@@ -719,12 +739,12 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     view.setWorld(sim.world);
     view.setFollow(true);
     prevPos = null;
-    ui.setSeed(sim.seed);
+    ui.setStoryTitle(activeStoryTitle);
     writeStoryParam(story.name);
     ui.clearLog();
     ui.logMessage(
       clockLabel(sim),
-      `Story “${story.name}” · seed ${sim.seed}`,
+      `Story “${activeStoryTitle}” · ${story.name}`,
     );
     for (const ev of events) noteEvent(ui, sim, ev, video);
     pushHud(ui, sim);
@@ -735,6 +755,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     applyLoadedState(pendingContinue);
   } else if (storyFlag) {
     try {
+      await ensureStoryTitles();
       const story = await loadStory(storyFlag);
       loadFromStory(story);
     } catch (err) {
@@ -885,7 +906,9 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         return;
       }
       if (appMode === 'menu') {
-        if (mainMenu.isAdventureOpen()) mainMenu.closeAdventurePanel();
+        if (mainMenu.isAdventureOpen() || mainMenu.isStoryOpen()) {
+          mainMenu.closeAdventurePanel();
+        }
         return;
       }
       if (pauseMenu.isOpen()) closePauseMenu(true);

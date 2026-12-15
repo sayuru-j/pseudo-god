@@ -136,7 +136,7 @@ export class Ui {
       <div id="hud-body" class="hud-body">
       <header class="hud-header">
         <h1>Tales of the Pseudo God</h1>
-        <p class="meta">seed <span data-seed></span>${GOD_MODE ? ' · <span class="god-badge">GOD</span>' : ''}</p>
+        <p class="meta"><span data-run-label></span>${GOD_MODE ? ' · <span class="god-badge">GOD</span>' : ''}</p>
         <p class="clock" data-clock>Day 1 00:00</p>
       </header>
       <section class="stats" aria-label="Needs">
@@ -280,7 +280,7 @@ export class Ui {
     this.inventoryEl = this.root.querySelector('[data-inventory]')!;
     this.actionEl = this.root.querySelector('[data-action]')!;
     this.clockEl = this.root.querySelector('[data-clock]')!;
-    this.seedEl = this.root.querySelector('[data-seed]')!;
+    this.seedEl = this.root.querySelector('[data-run-label]')!;
     this.logEl = this.root.querySelector('[data-log]')!;
     this.pauseBtn = this.root.querySelector('[data-pause]')!;
     this.followBtn = this.root.querySelector('[data-follow]')!;
@@ -705,8 +705,13 @@ export class Ui {
   }
 
   setSeed(seed: number): void {
-    this.seedEl.textContent = String(seed);
+    this.seedEl.textContent = `seed ${seed}`;
     if (this.seedInput) this.seedInput.value = String(seed);
+  }
+
+  /** HUD run label during Story mode (replaces the seed line). */
+  setStoryTitle(title: string): void {
+    this.seedEl.textContent = title;
   }
 
   setStrikeMode(on: boolean): void {
