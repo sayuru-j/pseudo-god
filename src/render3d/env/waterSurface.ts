@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu'
 import {
   Fn,
   If,
+  color,
   float,
   interleavedGradientNoise,
   max,
@@ -107,6 +108,12 @@ export class WaterSurface {
       const scroll = wind.direction.mul(wind.localTime.mul(0.025))
       const ripple = texture(perlin, xz.mul(0.14).add(scroll)).r
       rgb.addAssign(ripple.sub(0.5).mul(0.006))
+      const foamDepth = localDepth.add(ripple.sub(0.5).mul(0.022))
+      const foam = smoothstep(0.004, 0.018, foamDepth)
+        .mul(smoothstep(0.021, 0.062, foamDepth).oneMinus())
+        .mul(ripple.mul(0.58))
+        .mul(smoothstep(0, 0.5, edgeDist))
+      rgb.assign(mix(rgb, color(Palette.seaFoam), foam))
 
       // Same fog factor as MeshDefaultMaterial — sea is not foggier than land.
       if (fog) rgb.assign(mix(rgb, fog.color, fog.strength))

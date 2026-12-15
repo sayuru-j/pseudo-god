@@ -20,6 +20,7 @@ export interface MeshDefaultMaterialParameters {
   normalNode?: AnyNode
   alphaNode?: AnyNode
   shadowNode?: AnyNode
+  shadowTintNode?: THREE.Node<'vec3'>
   alphaTest?: number
 }
 
@@ -134,7 +135,8 @@ export class MeshDefaultMaterial extends THREE.MeshLambertNodeMaterial {
       // Combined shadows (source MeshDefaultMaterial: full mix, no gain).
       if (this.hasCoreShadows || this.hasDropShadows) {
         const combinedShadowMix = max(coreShadowMix, dropShadowMix, this.baseShadowNode).clamp(0, 1)
-        const shadowColor = baseColor.rgb.mul(lighting.shadowColor).rgb
+        const shadowTint = parameters.shadowTintNode ?? lighting.shadowColor.rgb
+        const shadowColor = baseColor.rgb.mul(shadowTint)
         outputColor.assign(mix(outputColor, shadowColor, combinedShadowMix))
       }
 

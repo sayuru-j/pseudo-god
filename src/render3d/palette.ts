@@ -23,7 +23,9 @@ export const Palette = {
 
   // Sand / beach
   sand: '#ebd1a3',
-  sandWet: '#eec3af',
+  sandWet: '#baa084',
+  sandShadow: '#c3af96',
+  seaFoam: '#ddede2',
 
   // Rock (folio slab / stone)
   rock: '#c8c2c1',

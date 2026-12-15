@@ -1,7 +1,9 @@
 import * as THREE from 'three/webgpu'
-import { normalWorld, positionWorld, vec3 } from 'three/tsl'
+import { color, mix, normalWorld, positionWorld, vec3 } from 'three/tsl'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
+import { SEA_LEVEL } from './terrain'
+import { Palette } from '../palette'
 
 function debugLightOn(): boolean {
   try {
@@ -29,6 +31,7 @@ export class TerrainMesh {
       console.info('[render3d] ?debugLight=1: terrain shows core-shadow mix (white = full shadow)')
     }
     const light = ctx.lighting
+    const shore = positionWorld.y.sub(SEA_LEVEL).smoothstep(0.26, 0.72).oneMinus()
     const shadowViz = vec3(
       normalWorld
         .dot(light.directionUniform)
@@ -41,6 +44,11 @@ export class TerrainMesh {
       hasLightBounce: !debug,
       hasCoreShadows: true,
       hasDropShadows: true,
+      shadowTintNode: mix(
+        light.shadowColor,
+        color(Palette.sandShadow).mul(light.shadowColor.b),
+        shore,
+      ).rgb,
     })
   }
 

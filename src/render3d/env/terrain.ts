@@ -360,6 +360,7 @@ export class IslandTerrain {
     const dirt = uniform(color(DIRT_HEX))
     const dirtWarm = uniform(color(Palette.groundWarm))
     const sand = uniform(color(SAND_HEX))
+    const sandWet = uniform(color(Palette.sandWet))
     const rock = uniform(color(ROCK_HEX))
     const rockShaded = uniform(color(Palette.rockShaded))
     const grassSolid = uniform(color(GRASS_HEX))
@@ -388,8 +389,8 @@ export class IslandTerrain {
       const sum = grassW.add(sandW).add(rockW).add(dirtW)
       // Grass gaps use the blade family (#b8b62e…), not dark dirt.
       const grass = this.grassPaletteNode(position)
-      // Plain #ebd1a3 sand — no sandWet (#eec3af) pink mix (that was the halo).
-      const sandCol = sand
+      const wet = smoothstep(0.025, 0.27, aboveSea).oneMinus()
+      const sandCol = mix(sand, sandWet, wet)
       const dirtCol = mix(
         dirt,
         dirtWarm,
@@ -409,16 +410,16 @@ export class IslandTerrain {
       const meadow = grassW.max(smoothstep(0.15, 0.55, data.g)).clamp(0, 1)
       let land = mix(blended, grass, meadow.max(0.7)).toVar()
 
-      // Shore band: plain sand #ebd1a3. Lighting is MeshDefault sun × intensity.
+      // Wet sand at the waterline fades into the dry beach and then meadow.
       const shore = float(1).sub(smoothstep(0.04, 0.52, aboveSea.add(dither)))
       const sandAmt = shore.mul(float(1).sub(rockW))
-      land.assign(mix(land, sand, sandAmt))
+      land.assign(mix(land, sandCol, sandAmt))
       land.assign(
         mix(land, grassSolid, smoothstep(0.32, 0.58, aboveSea.add(dither)).mul(sandAmt).mul(0.45)),
       )
 
       const under = float(1).sub(smoothstep(-0.04, 0.0, aboveSea))
-      land.assign(mix(land, sand, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
+      land.assign(mix(land, sandWet, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
 
       return land
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
@@ -435,9 +436,6 @@ export class IslandTerrain {
     this.writeTextures(true)
     if (import.meta.env.DEV) {
       console.info('[render3d] terrain grass colour', GRASS_HEX, '(Palette.grassMain)')
-      console.info(
-        '[render3d] shore halo source: IslandTerrain.groundColorNode sand band only (#ebd1a3, no emissive mesh)',
-      )
     }
   }
 
