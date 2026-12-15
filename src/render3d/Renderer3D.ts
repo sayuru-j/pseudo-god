@@ -5,8 +5,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Man } from '../man';
-import type { TileType, World } from '../world';
-import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS } from '../world';
+import type { TileType } from '../world';
+import { isWaterTile, ROCK_VARIANT_COUNT, SIGHT_RADIUS, World } from '../world';
 import { createRng } from '../worldgen';
 import { ManController } from './manController';
 
@@ -230,12 +230,16 @@ export class Renderer3D {
   /** Numbered ping markers for the Story map editor timeline. */
   private readonly editorPingRoot = new THREE.Group();
   private readonly editorPingMeshes: THREE.Mesh[] = [];
-  /** Menu Play: hide world content for an empty Three.js view. */
+  /** Menu Play: sample meadow (terrain + grass only). */
   private emptyPlay = false;
   private readonly emptyPlayHidden: { obj: THREE.Object3D; visible: boolean }[] =
     [];
-  /** Bare sample ground used only in empty Play (no foliage/props). */
-  private emptyPlayRoot: THREE.Group | null = null;
+  /** Cached all-grass world for empty Play. */
+  private emptyPlayWorld: World | null = null;
+  /** World to restore when leaving empty Play. */
+  private emptyPlayPrevWorld: World | null = null;
+  private readonly emptyPlayManPos = new THREE.Vector3();
+  private readonly emptyPlayManVel = new THREE.Vector3();
 
   private readonly propMeshes: THREE.InstancedMesh[] = [];
   private readonly propGeometry = new Map<PropKind, THREE.BufferGeometry>();
@@ -438,30 +442,38 @@ export class Renderer3D {
   }
 
   /**
-   * Empty Play mode: hide world content and show a bare sample terrain plane
-   * (no trees, grass, water, or props). Restores prior visibility on exit.
+   * Empty Play mode: swap in a small all-grass meadow and keep only terrain +
+   * grass blades (+ lights). No trees, water, props, or man.
    */
   setEmptyPlay(on: boolean): void {
     if (this.emptyPlay === on) return;
     this.emptyPlay = on;
     if (on) {
+      this.emptyPlayPrevWorld = this.world;
+      const meadow = this.ensureEmptyPlayWorld();
+      this.world = meadow;
+      this.env.setWorld(meadow, meadow.seed);
+      this.clearProps();
+      this.manOutline.setEnabled(false);
+      this.manGroup.visible = false;
+
+      const keep = this.emptyPlayKeepObjects();
       this.emptyPlayHidden.length = 0;
       for (const child of this.scene.children) {
-        if (child === this.amb) continue;
+        if (keep.has(child)) {
+          child.visible = true;
+          continue;
+        }
         this.emptyPlayHidden.push({ obj: child, visible: child.visible });
         child.visible = false;
       }
-      this.manOutline.setEnabled(false);
-      this.ensureEmptyPlayTerrain();
-      if (this.emptyPlayRoot) {
-        this.emptyPlayRoot.visible = true;
-        this.scene.add(this.emptyPlayRoot);
-      }
-      this.renderer.setClearColor(0x87a0b8, 1);
+
+      const centre = meadow.size * 0.5;
+      this.emptyPlayManPos.set(centre, this.env.sampleSurfaceY(centre, centre), centre);
       this.cam.setFollow(false);
       this.cam.setOrbit(false);
-      this.cam.focus.set(0, 0, 0);
-      this.cam.setWorldSize(32);
+      this.cam.focus.set(centre, 0, centre);
+      this.cam.setWorldSize(meadow.size);
       this.cam.setFraming({
         baseRatio: 0.35,
         phi: Math.PI * 0.32,
@@ -469,56 +481,49 @@ export class Renderer3D {
         immediate: true,
       });
       this.cam.setPanningEnabled(true);
+      this.updateViewRadius();
     } else {
-      if (this.emptyPlayRoot) {
-        this.emptyPlayRoot.visible = false;
-        this.emptyPlayRoot.removeFromParent();
-      }
       for (const entry of this.emptyPlayHidden) {
-        entry.obj.visible = entry.visible;
+        if (entry.obj.parent) entry.obj.visible = entry.visible;
       }
       this.emptyPlayHidden.length = 0;
+      const prev = this.emptyPlayPrevWorld;
+      this.emptyPlayPrevWorld = null;
+      if (prev) this.setWorld(prev);
       this.renderer.setClearColor(PaletteHex.fog, 1);
     }
   }
 
-  /** Sample ground for Play — terrain mesh only (no trees, grass, water, props). */
-  private ensureEmptyPlayTerrain(): void {
-    if (this.emptyPlayRoot) return;
-    const root = new THREE.Group();
-    root.name = 'empty-play-root';
-
-    const size = 48;
-    const segments = 48;
-    const geo = new THREE.PlaneGeometry(size, size, segments, segments);
-    geo.rotateX(-Math.PI * 0.5);
-    const pos = geo.attributes['position'] as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      const h =
-        Math.sin(x * 0.22) * Math.cos(z * 0.18) * 0.55 +
-        Math.sin(x * 0.08 + z * 0.11) * 0.35;
-      pos.setY(i, h);
-    }
-    pos.needsUpdate = true;
-    geo.computeVertexNormals();
-
-    const mat = new THREE.MeshLambertMaterial({
-      color: PaletteHex.grassMain,
+  /** 32×32 grass meadow used only by empty Play. */
+  private ensureEmptyPlayWorld(): World {
+    if (this.emptyPlayWorld) return this.emptyPlayWorld;
+    const size = 32;
+    const tiles: TileType[][] = Array.from({ length: size }, () =>
+      Array.from({ length: size }, () => 'grass' as TileType),
+    );
+    this.emptyPlayWorld = new World(0xec01a7, {
+      size,
+      tiles,
+      start: { x: size >> 1, y: size >> 1 },
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.name = 'empty-play-terrain';
-    mesh.receiveShadow = false;
-    mesh.castShadow = false;
-    root.add(mesh);
+    return this.emptyPlayWorld;
+  }
 
-    const sun = new THREE.DirectionalLight(0xfff2d6, 1.15);
-    sun.position.set(18, 28, 12);
-    root.add(sun);
-    root.add(new THREE.AmbientLight(0xffffff, 0.35));
-
-    this.emptyPlayRoot = root;
+  /** Scene objects that stay visible in empty Play. */
+  private emptyPlayKeepObjects(): Set<THREE.Object3D> {
+    const keep = new Set<THREE.Object3D>();
+    keep.add(this.amb);
+    const light = this.env.ctx.lighting.light;
+    keep.add(light);
+    keep.add(light.target);
+    const terrain = this.env.terrainMesh?.mesh;
+    if (terrain) keep.add(terrain);
+    const grass = this.env.grass?.mesh;
+    if (grass) {
+      grass.visible = true;
+      keep.add(grass);
+    }
+    return keep;
   }
 
   isEmptyPlay(): boolean {
@@ -864,6 +869,24 @@ export class Renderer3D {
     if (!world) return;
     this.simSpeed = Math.max(0, simSpeed);
     void velHint;
+
+    if (this.emptyPlay) {
+      this.cam.update(this.cam.focus, dt);
+      this.updateViewRadius();
+      this.env.setDofStrength(this.cam.dofStrength);
+      this._dofFocus.copy(this.cam.focus);
+      this._dofFocus.project(this.cam.camera);
+      this.env.setDofCenter(this._dofFocus.y * 0.5 + 0.5);
+      this.env.sync(
+        this.emptyPlayManPos,
+        this.emptyPlayManVel,
+        this.cam.focus,
+        dt,
+        false,
+        extras,
+      );
+      return;
+    }
 
     const scared = this.updateScare(man, world);
     // ManController is the only writer of manGroup.position / rotation.
