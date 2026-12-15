@@ -697,8 +697,9 @@ export class Renderer3D {
       this.cam.setOrbit(false);
       this.cam.setFraming({
         baseRatio: 0.54,
-        phi: Math.PI * 0.32,
-        theta: -Math.PI * 0.65,
+        // Slightly more oblique + yawed so folio tree cards read less flat.
+        phi: Math.PI * 0.31,
+        theta: Math.PI * 0.25,
         immediate: true,
       });
       this.cam.setPanningEnabled(false);
