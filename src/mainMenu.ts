@@ -1,5 +1,6 @@
 /** Main menu + in-game pause overlay (DOM only). */
 
+import { loadPlaySettings, savePlaySettings } from './playSettings';
 import { loadStoryIndex, type StoryIndexEntry } from './story/storyIndex';
 
 export interface MainMenuCallbacks {
@@ -10,10 +11,13 @@ export interface MainMenuCallbacks {
   onEditorNew: (size: number) => void;
   /** Open the map editor loading `/stories/<id>/map.json`. */
   onEditorOpen: (id: string) => void;
-  /** Open an empty Three.js environment. */
+  /** Open empty Play (manual WASD sandbox). */
   onPlay: () => void;
   onOpenRecorderSettings: () => void;
   rollSeed: () => number;
+  getMuted: () => boolean;
+  onMuteChange: (muted: boolean) => void;
+  onShowDevToolsChange: (on: boolean) => void;
 }
 
 const EDITOR_DEFAULT_SIZE = 48;
@@ -27,19 +31,23 @@ export interface PauseMenuCallbacks {
 const ADVENTURE_DEFAULT_SEED = 69;
 
 /**
- * Title screen over the 3D backdrop. Adventure opens a seed sub-panel;
- * Story opens a catalog panel; Recorder settings opens the cine panel.
+ * Title screen over the 3D backdrop.
+ * Play (Manual) → sandbox; Play (A.I) → Story catalog; Options → prefs;
+ * Editor / Recorder settings hidden for now (DOM + handlers kept).
  */
 export class MainMenu {
   readonly root: HTMLElement;
   private readonly adventurePanel: HTMLElement;
   private readonly storyPanel: HTMLElement;
   private readonly editorPanel: HTMLElement;
+  private readonly optionsPanel: HTMLElement;
   private readonly storyList: HTMLElement;
   private readonly editorStoryList: HTMLElement;
   private readonly storyStartBtn: HTMLButtonElement;
   private readonly editorOpenBtn: HTMLButtonElement;
   private readonly editorSizeInput: HTMLInputElement;
+  private readonly optionsMute: HTMLInputElement;
+  private readonly optionsDevTools: HTMLInputElement;
   private readonly mainNav: HTMLElement;
   private readonly seedInput: HTMLInputElement;
   private readonly callbacks: MainMenuCallbacks;
@@ -58,9 +66,9 @@ export class MainMenu {
     this.root.setAttribute('aria-modal', 'true');
     this.root.setAttribute('aria-labelledby', 'main-menu-title');
     this.root.innerHTML = `
-      <div class="menu-card">
-        <img class="menu-frame-art" src="/ui/menu_frame.png" alt="" draggable="false" />
-        <div class="menu-card-inner">
+      <div class="menu-shell">
+        <div class="menu-vignette" aria-hidden="true"></div>
+        <header class="menu-brand">
           <h1 id="main-menu-title" class="menu-title">
             <img
               class="menu-title-art"
@@ -69,13 +77,34 @@ export class MainMenu {
               draggable="false"
             />
           </h1>
-          <nav class="menu-nav" aria-label="Main menu">
-            <button type="button" class="menu-btn" data-menu-play>Play</button>
-            <button type="button" class="menu-btn" data-menu-adventure>Adventure</button>
-            <button type="button" class="menu-btn" data-menu-story>Story</button>
-            <button type="button" class="menu-btn" data-menu-editor>Editor</button>
-            <button type="button" class="menu-btn" data-menu-recorder>Recorder settings</button>
-          </nav>
+        </header>
+        <nav class="menu-nav" aria-label="Main menu">
+          <button type="button" class="menu-link" data-menu-play>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Play (Manual)</span>
+          </button>
+          <button type="button" class="menu-link" data-menu-play-ai>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Play (A.I)</span>
+          </button>
+          <button type="button" class="menu-link" data-menu-options>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Options</span>
+          </button>
+          <button type="button" class="menu-link" data-menu-story hidden>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Story</span>
+          </button>
+          <button type="button" class="menu-link" data-menu-editor hidden>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Editor</span>
+          </button>
+          <button type="button" class="menu-link" data-menu-recorder hidden>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Recorder settings</span>
+          </button>
+        </nav>
+        <div class="menu-panels">
           <div class="menu-adventure" data-adventure-panel hidden>
             <label class="menu-seed-label">Seed
               <input type="number" data-adventure-seed min="0" step="1" value="${ADVENTURE_DEFAULT_SEED}" />
@@ -87,7 +116,7 @@ export class MainMenu {
             </div>
           </div>
           <div class="menu-story" data-story-panel hidden>
-            <div class="menu-story-list" data-story-list role="listbox" aria-label="Stories"></div>
+            <div class="menu-story-list" data-story-list role="listbox" aria-label="Play (A.I) stories"></div>
             <div class="menu-adventure-actions">
               <button type="button" class="menu-btn menu-primary" data-story-start disabled>Start</button>
               <button type="button" class="menu-btn" data-story-back>Back</button>
@@ -108,6 +137,23 @@ export class MainMenu {
             </div>
           </div>
         </div>
+        <nav class="menu-options" data-options-panel hidden aria-label="Options">
+          <p class="menu-options-heading">Options</p>
+          <label class="menu-options-row">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-mute />
+            <span class="menu-link-label">Mute audio</span>
+          </label>
+          <label class="menu-options-row">
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <input type="checkbox" data-options-devtools />
+            <span class="menu-link-label">Show dev tools</span>
+          </label>
+          <button type="button" class="menu-link" data-options-back>
+            <span class="menu-link-mark" aria-hidden="true"></span>
+            <span class="menu-link-label">Back</span>
+          </button>
+        </nav>
       </div>
     `;
     parent.appendChild(this.root);
@@ -115,20 +161,25 @@ export class MainMenu {
     this.adventurePanel = this.root.querySelector('[data-adventure-panel]')!;
     this.storyPanel = this.root.querySelector('[data-story-panel]')!;
     this.editorPanel = this.root.querySelector('[data-editor-panel]')!;
+    this.optionsPanel = this.root.querySelector('[data-options-panel]')!;
     this.storyList = this.root.querySelector('[data-story-list]')!;
     this.editorStoryList = this.root.querySelector('[data-editor-story-list]')!;
     this.storyStartBtn = this.root.querySelector('[data-story-start]')!;
     this.editorOpenBtn = this.root.querySelector('[data-editor-open]')!;
     this.editorSizeInput = this.root.querySelector('[data-editor-size]')!;
+    this.optionsMute = this.root.querySelector('[data-options-mute]')!;
+    this.optionsDevTools = this.root.querySelector('[data-options-devtools]')!;
     this.mainNav = this.root.querySelector('[aria-label="Main menu"]')!;
     this.seedInput = this.root.querySelector('[data-adventure-seed]')!;
 
     this.root.querySelector('[data-menu-play]')!.addEventListener('click', () => {
       this.callbacks.onPlay();
     });
-    this.root.querySelector('[data-menu-adventure]')!.addEventListener('click', () => {
-      this.setSubPanel('adventure');
-      queueMicrotask(() => this.seedInput.focus());
+    this.root.querySelector('[data-menu-play-ai]')!.addEventListener('click', () => {
+      void this.openStoryPanel();
+    });
+    this.root.querySelector('[data-menu-options]')!.addEventListener('click', () => {
+      this.openOptionsPanel();
     });
     this.root.querySelector('[data-menu-story]')!.addEventListener('click', () => {
       void this.openStoryPanel();
@@ -139,6 +190,18 @@ export class MainMenu {
     this.root.querySelector('[data-menu-recorder]')!.addEventListener('click', () => {
       this.callbacks.onOpenRecorderSettings();
     });
+    this.optionsMute.addEventListener('change', () => {
+      this.callbacks.onMuteChange(this.optionsMute.checked);
+    });
+    this.optionsDevTools.addEventListener('change', () => {
+      const on = this.optionsDevTools.checked;
+      savePlaySettings({ showDevTools: on });
+      this.callbacks.onShowDevToolsChange(on);
+    });
+    this.root.querySelector('[data-options-back]')!.addEventListener('click', () => {
+      this.setSubPanel('none');
+      (this.root.querySelector('[data-menu-options]') as HTMLButtonElement).focus();
+    });
     this.root.querySelector('[data-adventure-random]')!.addEventListener('click', () => {
       this.seedInput.value = String(this.callbacks.rollSeed() >>> 0);
       this.seedInput.focus();
@@ -148,14 +211,14 @@ export class MainMenu {
     });
     this.root.querySelector('[data-adventure-back]')!.addEventListener('click', () => {
       this.setSubPanel('none');
-      (this.root.querySelector('[data-menu-adventure]') as HTMLButtonElement).focus();
+      (this.root.querySelector('[data-menu-play-ai]') as HTMLButtonElement).focus();
     });
     this.storyStartBtn.addEventListener('click', () => {
       this.emitStoryStart();
     });
     this.root.querySelector('[data-story-back]')!.addEventListener('click', () => {
       this.setSubPanel('none');
-      (this.root.querySelector('[data-menu-story]') as HTMLButtonElement).focus();
+      (this.root.querySelector('[data-menu-play-ai]') as HTMLButtonElement).focus();
     });
     this.root.querySelector('[data-editor-new]')!.addEventListener('click', () => {
       this.emitEditorNew();
@@ -197,6 +260,10 @@ export class MainMenu {
     return !this.editorPanel.hidden;
   }
 
+  isOptionsOpen(): boolean {
+    return !this.optionsPanel.hidden;
+  }
+
   setOpen(on: boolean): void {
     this.open = on;
     this.root.hidden = !on;
@@ -205,17 +272,18 @@ export class MainMenu {
       this.seedInput.value = String(ADVENTURE_DEFAULT_SEED);
       this.editorSizeInput.value = String(EDITOR_DEFAULT_SIZE);
       queueMicrotask(() => {
-        (this.root.querySelector('[data-menu-adventure]') as HTMLButtonElement | null)?.focus();
+        (this.root.querySelector('[data-menu-play]') as HTMLButtonElement | null)?.focus();
       });
     }
   }
 
-  /** Close Adventure / Story / Editor sub-panels (Esc). */
+  /** Close seed / Story / Editor / Options sub-panels (Esc). */
   closeAdventurePanel(): void {
     if (
       !this.adventurePanel.hidden ||
       !this.storyPanel.hidden ||
-      !this.editorPanel.hidden
+      !this.editorPanel.hidden ||
+      !this.optionsPanel.hidden
     ) {
       this.setSubPanel('none');
     }
@@ -242,6 +310,13 @@ export class MainMenu {
     await this.ensureIndex();
     this.renderEditorStoryList();
     queueMicrotask(() => this.editorSizeInput.focus());
+  }
+
+  private openOptionsPanel(): void {
+    this.setSubPanel('options');
+    this.optionsMute.checked = this.callbacks.getMuted();
+    this.optionsDevTools.checked = loadPlaySettings().showDevTools;
+    queueMicrotask(() => this.optionsMute.focus());
   }
 
   private renderStoryList(): void {
@@ -350,10 +425,13 @@ export class MainMenu {
     }
   }
 
-  private setSubPanel(which: 'none' | 'adventure' | 'story' | 'editor'): void {
+  private setSubPanel(
+    which: 'none' | 'adventure' | 'story' | 'editor' | 'options',
+  ): void {
     this.adventurePanel.hidden = which !== 'adventure';
     this.storyPanel.hidden = which !== 'story';
     this.editorPanel.hidden = which !== 'editor';
+    this.optionsPanel.hidden = which !== 'options';
     this.mainNav.hidden = which !== 'none';
   }
 

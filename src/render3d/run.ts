@@ -1053,6 +1053,19 @@ export async function runRenderer3D(
       cinePanel.setOpen(true);
     },
     rollSeed,
+    getMuted: () => gameAudio.muted,
+    onMuteChange: (muted) => {
+      gameAudio.setMuted(muted);
+      ui.setMuted(muted);
+      view.syncPlayMuteButton();
+      if (!muted) {
+        void gameAudio.unlock();
+        unlockDialogueSpeech();
+      }
+    },
+    onShowDevToolsChange: (on) => {
+      view.setShowDevTools(on);
+    },
   });
 
   pauseMenu = new PauseMenu(appRoot, {
@@ -1437,7 +1450,8 @@ export async function runRenderer3D(
         if (
           mainMenu.isAdventureOpen() ||
           mainMenu.isStoryOpen() ||
-          mainMenu.isEditorOpen()
+          mainMenu.isEditorOpen() ||
+          mainMenu.isOptionsOpen()
         ) {
           mainMenu.closeAdventurePanel();
         }

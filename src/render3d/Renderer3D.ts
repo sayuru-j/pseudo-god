@@ -1582,6 +1582,11 @@ export class Renderer3D {
     this.syncEmptyPlaySettingsUi();
   }
 
+  /** Apply Show dev tools from the main-menu Options panel. */
+  setShowDevTools(on: boolean): void {
+    this.setEmptyPlayShowDevTools(on);
+  }
+
   private ensureEmptyPlayActionUi(): void {
     if (this.emptyPlayActionEl) return;
     const parent = this.host.parentElement ?? this.host;
