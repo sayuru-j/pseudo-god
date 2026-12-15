@@ -110,6 +110,12 @@ const MENU_UI_GAP_MS: Record<MenuUiKind, number> = {
   back: 120,
 };
 
+const CHRONICLE_CUES = {
+  discovery: { file: 'discovery_sfx.mp3', gapMs: 1250, gain: 0.6 },
+  major: { file: 'discovery_major.mp3', gapMs: 2400, gain: 0.52 },
+  write: { file: 'chronicle_write.mp3', gapMs: 1250, gain: 0.85 },
+};
+
 /** Effort / reaction clips under `public/sounds/the_man/`. */
 export type ManVoiceKind =
   | 'idle'
@@ -400,15 +406,16 @@ export class GameAudio {
    * Fire-and-forget; respects mute and does not interrupt dialogue.
    */
   playManVoice(kind: ManVoiceKind): boolean {
+    const voiceKind = kind === 'walk' || kind === 'run' ? 'movement' : kind === 'idle' ? 'idle' : 'action';
     // Temp: walk/run effort VO off (see ENABLE_MAN_MOVEMENT_VOICE in Renderer3D).
-    if (kind === 'walk' || kind === 'run') return false;
+    if (voiceKind === 'movement') return false;
     const files = MAN_VOICE_FILES[kind];
     const file = files[Math.floor(Math.random() * files.length)]!;
     return this.playManSfxUrl(manVoiceUrl(file), {
       gateId: `manVoice:${kind}`,
       gapMs: MAN_VOICE_GAP_MS[kind],
       gain: kind === 'die' ? 1.05 : 0.85,
-      kind: kind === 'walk' || kind === 'run' ? 'movement' : kind === 'idle' ? 'idle' : 'action',
+      kind: voiceKind,
     });
   }
 
@@ -760,6 +767,7 @@ export class GameAudio {
         buffer = await ctxReady.decodeAudioData(raw.slice(0));
         this.dialogueCache.set(url, buffer);
       }
+      if (this.muted || this.pauseSuspendDepth > 0 || ctxReady.state !== 'running') return;
       const src = ctxReady.createBufferSource();
       src.buffer = buffer;
       const gain = ctxReady.createGain();
@@ -836,11 +844,18 @@ export class GameAudio {
     this.blip(520, 980, 0.12, 'square', 0.12);
   }
 
-  playDiscovery(name: string): void {
-    if (!this.gated('chime', 220)) return;
-    const freq = chimeFreq(name);
-    this.blip(freq, freq * 1.01, 0.22, 'sine', 0.14);
-    this.blip(freq * 1.5, freq * 1.5, 0.18, 'triangle', 0.06, 0.04);
+  playDiscovery(major: boolean): void {
+    this.playChronicleCue(major ? 'major' : 'discovery');
+  }
+
+  playChronicleWrite(): void {
+    this.playChronicleCue('write');
+  }
+
+  private playChronicleCue(kind: keyof typeof CHRONICLE_CUES): void {
+    if (this.muted || this.pauseSuspendDepth > 0 || this.ctx?.state !== 'running') return;
+    const { file, gapMs, gain } = CHRONICLE_CUES[kind];
+    void this.playOneShotUrl(`/sounds/ui/${file}`, { gateId: `chronicle:${kind}`, gapMs, gain });
   }
 
   /** Thunder after the flash. `delaySec` is real time. */
@@ -1016,24 +1031,6 @@ function noiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
     d[i] = s * 3.2;
   }
   return buf;
-}
-
-function chimeFreq(name: string): number {
-  const key = name.toUpperCase();
-  if (key.includes('FRESH')) return 587;
-  if (key.includes('SEA') || key.includes('WATER')) return 523;
-  if (key.includes('FIRE') || key.includes('CAMP')) return 659;
-  if (key.includes('BERRY') && key.includes('RED')) return 415;
-  if (key.includes('BERRY')) return 494;
-  if (key.includes('TREE')) return 392;
-  if (key.includes('STONE')) return 330;
-  if (key.includes('SAND')) return 349;
-  if (key.includes('ASH')) return 294;
-  if (key.includes('RECIPE') || key.includes('!')) return 784;
-  if (key.includes('SICK')) return 247;
-  let h = 0;
-  for (let i = 0; i < key.length; i++) h = (h * 33 + key.charCodeAt(i)) >>> 0;
-  return 360 + (h % 8) * 40;
 }
 
 export const gameAudio = new GameAudio();

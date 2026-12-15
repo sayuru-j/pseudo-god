@@ -159,7 +159,9 @@ export async function runRenderer3D(
   appRoot.innerHTML = '';
   const canvasHost = document.createElement('div');
   canvasHost.id = 'stage';
-  appRoot.appendChild(canvasHost);
+  const playSidebar = document.createElement('div');
+  playSidebar.id = 'play-sidebar';
+  appRoot.append(canvasHost, playSidebar);
 
   let viewSettings: ViewSettings = loadViewSettings();
   /** `?time=HH:MM` freezes the sim clock and day-cycle lighting. */
@@ -531,6 +533,10 @@ export async function runRenderer3D(
   // Restore persisted mute / volume into the HUD (GameAudio loads prefs at construct).
   ui.setVolume(gameAudio.userVolume);
   ui.setMuted(gameAudio.muted);
+  view.setEmptyPlayDiscoveryHandlers({
+    onReset: () => ui.clearLog(),
+    onDiscovery: (type, gameHours) => ui.logDiscovery(formatGameClock(gameHours), { type }),
+  });
   view.setOnMuteChange((muted) => {
     ui.setMuted(muted);
     // Mute only silences VO — don't abort the intro sleep sequence.
@@ -650,12 +656,18 @@ export async function runRenderer3D(
     },
   });
 
-  const enterMenuBackdrop = (): void => {
-    appMode = 'menu';
-    paused = true;
+  const leaveEmptyPlay = (): void => {
+    if (emptyPlayActive) ui.setPlayLog(null);
     emptyPlayActive = false;
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
+  };
+
+  const enterMenuBackdrop = (): void => {
+    ui.clearDiscoveryToast();
+    appMode = 'menu';
+    paused = true;
+    leaveEmptyPlay();
     appRoot.classList.remove('app-exit');
     clearPlayParam();
     pauseMenu.setOpen(false);
@@ -693,9 +705,7 @@ export async function runRenderer3D(
 
   const startAdventure = (seed: number): void => {
     leaveMenuAudio({ gameStart: true });
-    emptyPlayActive = false;
-    view.setEmptyPlay(false);
-    appRoot.classList.remove('app-empty-play');
+    leaveEmptyPlay();
     editorDoc = null;
     editorReturnDoc = null;
     editorPanel.setOpen(false);
@@ -749,6 +759,7 @@ export async function runRenderer3D(
     emptyPlayKeys.d = false;
     emptyPlayKeys.shift = false;
     canvasHost.classList.remove('hover-map-item');
+    ui.setPlayLog(playSidebar);
     view.setEmptyPlay(true);
     view.setOrbit(false);
     view.setFollow(true);
@@ -766,9 +777,7 @@ export async function runRenderer3D(
       await ensureStoryTitles();
       const story = await loadStory(name);
       leaveMenuAudio({ gameStart: true });
-      emptyPlayActive = false;
-      view.setEmptyPlay(false);
-      appRoot.classList.remove('app-empty-play');
+      leaveEmptyPlay();
       clearPlayParam();
       appMode = 'play';
       appRoot.classList.remove('app-menu');
@@ -820,9 +829,7 @@ export async function runRenderer3D(
   const enterEditorMode = (doc: EditorDocument): void => {
     leaveMenuAudio();
     leaveStoryPlay();
-    emptyPlayActive = false;
-    view.setEmptyPlay(false);
-    appRoot.classList.remove('app-empty-play');
+    leaveEmptyPlay();
     clearPlayParam();
     editorDoc = doc;
     editorReturnDoc = null;
@@ -1032,7 +1039,6 @@ export async function runRenderer3D(
     cinePanel.setOpen(false);
     photo.close();
     closePauseMenu(false);
-    emptyPlayActive = false;
     emptyPlayKeys.w = false;
     emptyPlayKeys.a = false;
     emptyPlayKeys.s = false;
@@ -1041,8 +1047,7 @@ export async function runRenderer3D(
     canvasHost.classList.remove('hover-map-item');
     view.setEmptyPlayMoveInput(0, 0, false);
     view.setEmptyPlayTimePaused(false);
-    view.setEmptyPlay(false);
-    appRoot.classList.remove('app-empty-play');
+    leaveEmptyPlay();
     clearPlayParam();
     editorDoc = null;
     editorReturnDoc = null;
@@ -1323,6 +1328,7 @@ export async function runRenderer3D(
     ui.setStoryTitle(activeStoryTitle);
     writeStoryParam(story.name);
     ui.clearLog();
+    if (!editorReturnDoc) ui.setPlayLog(playSidebar);
     ui.logMessage(
       clockLabel(sim),
       `Story “${activeStoryTitle}” · ${story.name}`,
@@ -1335,7 +1341,6 @@ export async function runRenderer3D(
     } else {
       storyPlayActive = true;
       appRoot.classList.add('app-story-play');
-      ui.setPlayLog(appRoot);
       ui.setHoverLabel(null);
       view.setStoryPlay({
         getSpeed: () => speed,
@@ -2240,9 +2245,8 @@ function noteEvent(
     return;
   }
   if (ev.kind === 'discovery') {
-    if (ev.message) ui.logMessage(clock, ev.message);
-    else if (ev.type) ui.logDiscovery(clock, ev.type);
-    video?.noteEvent(ev.type ? `discover_${ev.type}` : 'discovery', clock, true);
+    ui.logDiscovery(clock, ev);
+    if (ev.type) video?.noteEvent(`discover_${ev.type}`, clock, true);
     return;
   }
   if (ev.kind === 'say') {

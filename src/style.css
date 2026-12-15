@@ -1170,6 +1170,19 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
 }
 
 /* Empty Play: bout distance (resets after 2s idle) + collapsible log. */
+#play-sidebar {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
+  z-index: 40;
+  display: grid;
+  justify-items: end;
+  align-content: start;
+  gap: 8px;
+  max-width: min(14rem, calc(100vw - 10rem));
+  pointer-events: none;
+}
+
 :is(#play-dist-debug, #play-story-log) {
   position: absolute;
   top: max(10px, env(safe-area-inset-top, 0px));
@@ -1188,6 +1201,12 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   pointer-events: auto;
 }
 
+#play-sidebar > :is(#play-dist-debug, #play-story-log) {
+  position: relative;
+  inset: auto;
+  max-width: 100%;
+}
+
 #play-story-log {
   display: block;
   min-width: 0;
@@ -1198,6 +1217,42 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   align-content: center;
   min-height: 44px;
   cursor: pointer;
+}
+
+.play-log-unread {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #f0cf83;
+  color: #33240e;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.play-log-unread[hidden] {
+  display: none;
+}
+
+#discovery-toast {
+  position: absolute;
+  right: max(10px, env(safe-area-inset-right, 0px));
+  bottom: calc(max(7rem, 16dvh) + env(safe-area-inset-bottom, 0px));
+  z-index: 47;
+  max-width: min(18rem, calc(100vw - 20px));
+  padding: 12px 14px;
+  background: url("./assets/stats/stat_panel.webp") center / 100% 100% no-repeat;
+  color: #fff2d9;
+  font: 700 0.9rem/1.4 var(--font-menu);
+  text-shadow: 0 1px 3px #22170f;
+  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 45%));
+  white-space: pre-line;
+  pointer-events: none;
+}
+
+#discovery-toast:empty,
+#app:is(.app-menu, .app-exit, .app-settings, .photo-capturing, .cine-capturing) #discovery-toast,
+#app:is(.photo-capturing, .cine-capturing) #play-sidebar {
+  visibility: hidden;
 }
 
 #play-story-log ul {
@@ -2061,6 +2116,12 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
     padding-top: 4px;
   }
 
+  #play-sidebar {
+    top: max(8px, env(safe-area-inset-top, 0px));
+    right: max(8px, env(safe-area-inset-right, 0px));
+    max-width: min(8.75rem, 30vw);
+  }
+
   :is(#play-dist-debug, #play-story-log) {
     top: max(8px, env(safe-area-inset-top, 0px));
     right: max(8px, env(safe-area-inset-right, 0px));
@@ -2245,7 +2306,7 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
     max-width: 26vw;
   }
 
-  :is(#play-dist-debug, #play-story-log) {
+  :is(#play-sidebar, #play-dist-debug, #play-story-log) {
     max-width: min(8rem, 26vw);
   }
 

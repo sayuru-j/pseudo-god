@@ -115,6 +115,11 @@ type EmptyPlayInvEntry = {
   count: number;
 };
 
+type EmptyPlayDiscoveryHandlers = {
+  onReset: () => void;
+  onDiscovery: (type: TileType, gameHours: number) => void;
+};
+
 type StoryPlayControls = {
   getSpeed: () => number;
   setSpeed: (speed: number) => void;
@@ -464,6 +469,8 @@ export class Renderer3D {
   private emptyPlayGameHours = START_GAME_HOURS;
   /** When true (Esc exit panel), freeze Empty Play clock / needs / movement. */
   private emptyPlayTimePaused = false;
+  private readonly emptyPlaySeenTypes = new Set<TileType>();
+  private emptyPlayDiscoveryHandlers: EmptyPlayDiscoveryHandlers | null = null;
   private emptyPlayClockEl: HTMLDivElement | null = null;
   private emptyPlayClockFaceEl: HTMLDivElement | null = null;
   private emptyPlayClockSkipEl: HTMLButtonElement | null = null;
@@ -950,11 +957,17 @@ export class Renderer3D {
     this.removeEmptyPlayCornerUi();
   }
 
+  setEmptyPlayDiscoveryHandlers(handlers: EmptyPlayDiscoveryHandlers): void {
+    this.emptyPlayDiscoveryHandlers = handlers;
+  }
+
   /** Swap in the Play island and hand movement control to the player. */
   setEmptyPlay(on: boolean): void {
     if (this.emptyPlay === on) return;
     this.emptyPlay = on;
     if (on) {
+      this.emptyPlaySeenTypes.clear();
+      this.emptyPlayDiscoveryHandlers?.onReset();
       this.emptyPlayPrevWorld = this.world;
       const world = this.createPlayWorld();
       this.setWorld(world);
@@ -1136,7 +1149,11 @@ export class Renderer3D {
       y: Math.round(this.emptyPlayTileY),
     };
     if (world.updateSight(pos, radius)) {
-      world.revealAround(pos, radius);
+      for (const { type } of world.revealAround(pos, radius)) {
+        if (this.emptyPlaySeenTypes.has(type)) continue;
+        this.emptyPlaySeenTypes.add(type);
+        this.emptyPlayDiscoveryHandlers?.onDiscovery(type, this.emptyPlayGameHours);
+      }
     }
   }
 
@@ -1752,7 +1769,8 @@ export class Renderer3D {
 
   private ensureEmptyPlayDistOverlay(): void {
     if (this.emptyPlayDistEl) return;
-    const parent = this.host.parentElement ?? this.host;
+    const root = this.host.parentElement ?? this.host;
+    const parent = root.querySelector('#play-sidebar') ?? root;
     const el = document.createElement('div');
     el.id = 'play-dist-debug';
 

@@ -349,7 +349,7 @@ function applyDiscoveries(
 
 function flushLogs(sim: SimCore, events: SimStepEvent[]): void {
   for (const msg of sim.brain.takePendingLogs()) {
-    events.push({ kind: 'log', message: msg });
+    events.push({ kind: msg.startsWith('Discovered ') ? 'discovery' : 'log', message: msg });
   }
   for (const phase of sim.brain.takePendingPingReactions()) {
     // label distinguishes VO cues from apply-time {x,y} and chronicle messages.

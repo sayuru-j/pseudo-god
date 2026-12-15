@@ -1,7 +1,8 @@
+import { gameAudio } from './audio';
 import type { ManStats } from './man';
 import { INVENTORY_SIZE } from './man';
 import { setStatMeter, statMeterMarkup } from './statMeter';
-import { ITEM_LABELS, TOTAL_RECIPES, type ItemId } from './recipes';
+import { ITEM_LABELS, PLACE_RECIPES, RECIPES, TOTAL_RECIPES, WORLD_RECIPES, type ItemId } from './recipes';
 import type { LogEntry, LogKind } from './save';
 import type { TileType } from './world';
 import { DEFAULT_SEED, TILE_LABELS } from './world';
@@ -78,6 +79,13 @@ export class Ui {
   private seedEl: HTMLElement;
   private logEl: HTMLElement;
   private playLog: HTMLDetailsElement | null = null;
+  private playLogBadge: HTMLSpanElement | null = null;
+  private unreadDiscoveries = 0;
+  private readonly discoveryToast: HTMLElement;
+  private readonly recentDiscoveries = new Set<string>();
+  private majorDiscoveryInFrame = false;
+  private discoveryToastFrame = 0;
+  private discoveryToastTimer = 0;
   private pauseBtn: HTMLButtonElement;
   private followBtn: HTMLButtonElement;
   private speedBtns: HTMLButtonElement[] = [];
@@ -127,6 +135,11 @@ export class Ui {
     this.thoughtEl.id = 'thought-bubble';
     this.thoughtEl.hidden = true;
     parent.appendChild(this.thoughtEl);
+
+    this.discoveryToast = document.createElement('div');
+    this.discoveryToast.id = 'discovery-toast';
+    this.discoveryToast.setAttribute('role', 'status');
+    parent.appendChild(this.discoveryToast);
 
     this.root = document.createElement('div');
     this.root.id = 'hud';
@@ -758,7 +771,10 @@ export class Ui {
     this.tooltipEl.classList.toggle('rec-hidden', on);
     this.thoughtEl.classList.toggle('rec-hidden', on);
     this.vidToolbar.hidden = !on;
-    if (on) this.setHoverLabel(null);
+    if (on) {
+      this.setHoverLabel(null);
+      this.clearDiscoveryToast();
+    }
     this.syncVideoButtons();
   }
 
@@ -814,6 +830,8 @@ export class Ui {
   clearLog(): void {
     this.logEntries = [];
     this.logEl.replaceChildren();
+    this.setUnreadDiscoveries(0);
+    this.clearDiscoveryToast();
   }
 
   setPlayLog(parent: HTMLElement | null): void {
@@ -823,13 +841,24 @@ export class Ui {
       details.className = 'log-panel';
       const title = document.createElement('summary');
       title.textContent = 'Discoveries';
+      const badge = document.createElement('span');
+      badge.className = 'play-log-unread';
+      badge.hidden = true;
+      title.append(' ', badge);
+      details.addEventListener('toggle', () => {
+        if (this.playLog === details && details.open) this.setUnreadDiscoveries(0);
+      });
       details.append(title, this.logEl);
       parent.appendChild(details);
       this.playLog = details;
+      this.playLogBadge = badge;
     } else if (!parent && this.playLog) {
       this.root.querySelector('.log-panel')!.appendChild(this.logEl);
       this.playLog.remove();
       this.playLog = null;
+      this.playLogBadge = null;
+      this.unreadDiscoveries = 0;
+      this.clearDiscoveryToast();
     }
   }
 
@@ -839,8 +868,8 @@ export class Ui {
 
   /** Replace discovery log from a saved game (newest first in DOM). */
   restoreLog(entries: LogEntry[]): void {
+    this.clearLog();
     this.logEntries = entries.slice(0, 200);
-    this.logEl.replaceChildren();
     for (const e of this.logEntries) {
       this.logEl.appendChild(this.makeLogLi(e));
     }
@@ -862,25 +891,57 @@ export class Ui {
     this.tooltipEl.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
   }
 
-  /** Log first sighting of a tile type. */
-  logDiscovery(clockLabel: string, type: TileType): void {
-    const name =
-      type === 'berry'
-        ? 'BERRY'
-        : type === 'poisonBerry'
-          ? 'RED BERRY'
-          : type === 'sea'
-            ? 'SEA'
-            : type === 'freshwater'
-              ? 'FRESHWATER'
-              : type === 'burningTree'
-                ? 'FIRE'
-                : type === 'burntStump'
-                  ? 'ASH'
-                  : type === 'campfire'
-                    ? 'CAMPFIRE'
-                    : TILE_LABELS[type].toUpperCase();
-    this.pushLog('discovery', clockLabel, `Discovered ${name}`);
+  /** Record and announce a new tile, item, or recipe discovery. */
+  logDiscovery(clockLabel: string, discovery: { type?: TileType; message?: string }): void {
+    const { type, message } = discovery;
+    const text = message ?? (type ? `Discovered ${(DISCOVERY_NAMES[type] ?? TILE_LABELS[type]).toUpperCase()}` : '');
+    if (!text) return;
+    this.pushLog('discovery', clockLabel, text);
+    if (this.playLog && !this.playLog.open) {
+      this.setUnreadDiscoveries(this.unreadDiscoveries + 1);
+    }
+    if (!this.canShowDiscoveryFeedback()) return;
+    if (this.recentDiscoveries.has(text)) return;
+    this.recentDiscoveries.add(text);
+    this.majorDiscoveryInFrame ||= type === 'freshwater' || type === 'burningTree' ||
+      type === 'campfire' || RECIPE_DISCOVERIES.has(text);
+    if (this.discoveryToastFrame) return;
+    this.discoveryToastFrame = requestAnimationFrame(() => {
+      this.discoveryToastFrame = 0;
+      const lines = [...this.recentDiscoveries];
+      const visible = lines.slice(-4);
+      if (lines.length > visible.length) {
+        visible.unshift(`+${lines.length - visible.length} more in Discoveries`);
+      }
+      this.discoveryToast.textContent = visible.join('\n');
+      if (this.canShowDiscoveryFeedback()) gameAudio.playDiscovery(this.majorDiscoveryInFrame);
+      this.majorDiscoveryInFrame = false;
+      window.clearTimeout(this.discoveryToastTimer);
+      this.discoveryToastTimer = window.setTimeout(() => this.clearDiscoveryToast(), 4500);
+    });
+  }
+
+  clearDiscoveryToast(): void {
+    cancelAnimationFrame(this.discoveryToastFrame);
+    window.clearTimeout(this.discoveryToastTimer);
+    this.discoveryToastFrame = 0;
+    this.discoveryToastTimer = 0;
+    this.majorDiscoveryInFrame = false;
+    this.recentDiscoveries.clear();
+    this.discoveryToast.textContent = '';
+  }
+
+  private setUnreadDiscoveries(count: number): void {
+    this.unreadDiscoveries = count;
+    if (!this.playLogBadge) return;
+    this.playLogBadge.textContent = count ? `${count} new` : '';
+    this.playLogBadge.hidden = count === 0;
+  }
+
+  private canShowDiscoveryFeedback(): boolean {
+    return !this.recModeOn && !this.root.parentElement?.matches(
+      '.cine-capturing, .photo-capturing, .app-menu, .app-exit, .app-settings',
+    );
   }
 
   logMessage(clockLabel: string, message: string): void {
@@ -890,6 +951,10 @@ export class Ui {
   /** World events (lightning, god strike) — gold, with full clock label. */
   logEvent(clockLabel: string, message: string): void {
     this.pushLog('event', clockLabel, message);
+    if (!this.canShowDiscoveryFeedback()) return;
+    queueMicrotask(() => {
+      if (!this.discoveryToastFrame && this.canShowDiscoveryFeedback()) gameAudio.playChronicleWrite();
+    });
   }
 
   private pushLog(kind: LogKind, clock: string, text: string): void {
@@ -946,6 +1011,17 @@ export class Ui {
     return this.speed;
   }
 }
+
+const DISCOVERY_NAMES: Partial<Record<TileType, string>> = {
+  berry: 'Berry',
+  poisonBerry: 'Red berry',
+  burningTree: 'Fire',
+  burntStump: 'Ash',
+};
+
+const RECIPE_DISCOVERIES = new Set(
+  [...RECIPES, ...WORLD_RECIPES, ...PLACE_RECIPES].map((recipe) => `Discovered ${recipe.name.toUpperCase()}`),
+);
 
 /** View-panel preset clock hours (matches DayCycles PRESET_HOURS). */
 const PRESET_CLOCK_HOURS: Record<string, number> = {
