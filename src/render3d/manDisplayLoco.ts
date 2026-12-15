@@ -117,6 +117,25 @@ export class ManDisplayLoco {
       }
     }
 
+    // Pick/gather: freeze on the sim tile so the pick clip isn't walked over.
+    if (man.isGathering || man.action === 'gather') {
+      this.waypoints.length = 0
+      this.samples = []
+      this.sampleI = 0
+      this.visualSpeed = 0
+      this.x = man.x
+      this.y = man.y
+      this.lastSimX = man.x
+      this.lastSimY = man.y
+      return {
+        x: this.x,
+        y: this.y,
+        yaw: this.yaw,
+        groundSpeed: 0,
+        arrived: true,
+      }
+    }
+
     const paused = simSpeed <= 1e-6
     if (paused) {
       return {

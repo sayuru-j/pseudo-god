@@ -44,6 +44,10 @@ export const RATES = {
   sickWalkFactor: 0.45,
   /** Lit torch lasts this many in-game hours. */
   torchBurnHours: 4,
+  /**
+   * Stand still for the pick clip (~6s at 1×: 1 game minute ≈ 1 real second).
+   */
+  gatherHoldHours: 6 / 60,
 } as const;
 
 export const INVENTORY_SIZE = 6;
@@ -111,6 +115,8 @@ export class Man {
   moveT = 1;
   fromX: number;
   fromY: number;
+  /** Remaining in-game hours to hold the gather/pick pose (blocks walking). */
+  gatherHoldHours = 0;
 
   /** Carried items (max INVENTORY_SIZE). */
   inventory: ItemId[] = [];
@@ -152,6 +158,11 @@ export class Man {
 
   get moving(): boolean {
     return this.moveT < 1;
+  }
+
+  /** True while the pick/gather pose must finish before walking again. */
+  get isGathering(): boolean {
+    return this.gatherHoldHours > 0;
   }
 
   get isSick(): boolean {
@@ -338,13 +349,20 @@ export class Man {
     this.thirst = Math.min(100, this.thirst + RATES.thirstPerHour * gameHours);
     this.hunger = Math.min(100, this.hunger + RATES.hungerPerHour * gameHours);
 
+    if (this.gatherHoldHours > 0) {
+      this.gatherHoldHours = Math.max(0, this.gatherHoldHours - gameHours);
+    }
+
     if (sleeping) {
       this.energy = Math.min(100, this.energy + RATES.energySleepPerHour * gameHours);
       this.action = 'sleep';
     } else {
       this.energy = Math.max(0, this.energy - RATES.energyDrainPerHour * gameHours);
-      if (this.moving) this.action = 'walk';
-      else if (
+      if (this.isGathering) {
+        this.action = 'gather';
+      } else if (this.moving) {
+        this.action = 'walk';
+      } else if (
         this.action === 'drink' ||
         this.action === 'eat' ||
         this.action === 'craft' ||
@@ -361,12 +379,29 @@ export class Man {
   }
 
   beginMove(to: GridPos): void {
+    this.gatherHoldHours = 0;
     this.fromX = this.x;
     this.fromY = this.y;
     this.x = to.x;
     this.y = to.y;
     this.moveT = 0;
     this.action = 'walk';
+  }
+
+  /** Snap to the current destination tile and clear in-progress walk. */
+  cancelMove(): void {
+    this.moveT = 1;
+    this.fromX = this.x;
+    this.fromY = this.y;
+  }
+
+  /**
+   * Stop walking and hold the gather/pick pose long enough for the clip.
+   */
+  beginGather(holdHours: number = RATES.gatherHoldHours): void {
+    this.cancelMove();
+    this.gatherHoldHours = Math.max(this.gatherHoldHours, holdHours);
+    this.action = 'gather';
   }
 
   advanceMove(amount: number): void {
@@ -485,6 +520,8 @@ export class Man {
   }
 
   startSleep(): void {
+    this.gatherHoldHours = 0;
+    this.cancelMove();
     this.action = 'sleep';
   }
 

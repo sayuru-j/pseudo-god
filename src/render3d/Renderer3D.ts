@@ -1274,7 +1274,7 @@ export class Renderer3D {
       if (!src) continue;
       const clip = inplaceClip(src, locked, hipsBindXZ);
       const action = this.mixer.clipAction(clip);
-      if (key === 'die') {
+      if (key === 'die' || key === 'pick') {
         action.setLoop(THREE.LoopOnce, 1);
         action.clampWhenFinished = true;
       } else {
@@ -1625,18 +1625,7 @@ export class Renderer3D {
     if (!man.alive || man.action === 'dead') {
       return this.manActions.has('die') ? 'die' : 'idle';
     }
-    // Hysteresis: once walking, keep the walk clip until we truly stop so the
-    // 0.2s crossfade isn't cancelled by a one-frame speed lull.
-    const wasLoco = this.animKey !== null && LOCO_KEYS.has(this.animKey);
-    const wantLoco =
-      !arrived &&
-      (locoSpeed > (wasLoco ? 0.02 : 0.04) || man.moving || man.action === 'walk');
-    if (wantLoco) {
-      if (scared && this.manActions.has('run')) return 'run';
-      if (this.manActions.has('walk')) return 'walk';
-      if (this.manActions.has('run')) return 'run';
-      return 'idle';
-    }
+    // Stationary poses beat locomotion so pick/eat aren't overridden by lag.
     switch (man.action) {
       case 'drink':
         return this.manActions.has('drink') ? 'drink' : 'idle';
@@ -1652,8 +1641,21 @@ export class Renderer3D {
       case 'craft':
         return this.manActions.has('pick') ? 'pick' : 'idle';
       default:
-        return this.pickIdleVariant(man);
+        break;
     }
+    // Hysteresis: once walking, keep the walk clip until we truly stop so the
+    // 0.2s crossfade isn't cancelled by a one-frame speed lull.
+    const wasLoco = this.animKey !== null && LOCO_KEYS.has(this.animKey);
+    const wantLoco =
+      !arrived &&
+      (locoSpeed > (wasLoco ? 0.02 : 0.04) || man.moving || man.action === 'walk');
+    if (wantLoco) {
+      if (scared && this.manActions.has('run')) return 'run';
+      if (this.manActions.has('walk')) return 'walk';
+      if (this.manActions.has('run')) return 'run';
+      return 'idle';
+    }
+    return this.pickIdleVariant(man);
   }
 
   /** Prefer a look-around idle clip when the pack has one (seeded rare use). */

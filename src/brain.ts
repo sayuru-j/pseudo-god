@@ -286,6 +286,15 @@ export class Brain {
     const hungerCrit = man.satCritical(man.hungerSat);
     const energyCrit = man.satCritical(man.energySat);
 
+    // Finish pick/gather pose before pathing again (critical needs may interrupt).
+    if (man.isGathering) {
+      if (!thirstCrit && !hungerCrit) {
+        this.lastDecision = { urgency: 'gather', detail: 'picking' };
+        return this.lastDecision;
+      }
+      man.gatherHoldHours = 0;
+    }
+
     // Critical thirst/hunger interrupt sleep.
     if (this.sleeping && !thirstCrit && !hungerCrit) {
       if (man.isRested()) {
@@ -671,7 +680,7 @@ export class Brain {
   }
 
   private tryBeginMove(man: Man, step: GridPos): boolean {
-    if (this.moveLocked) return false;
+    if (this.moveLocked || man.isGathering) return false;
     man.beginMove(step);
     return true;
   }
@@ -1445,7 +1454,7 @@ export class Brain {
     if (added.newDiscovery) {
       this.pendingLogs.push(`Discovered ${man.itemLabel(item).toUpperCase()}`);
     }
-    man.action = 'gather';
+    man.beginGather();
     this.lastDecision = { urgency: 'gather', detail };
     return this.lastDecision;
   }
