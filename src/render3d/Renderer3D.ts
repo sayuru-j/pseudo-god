@@ -26,6 +26,17 @@ const EMPTY_PLAY_PICK_RANGE = 1.35;
 const EMPTY_PLAY_PICK_DURATION_S = 2;
 /** Empty Play pack size (Adventure uses INVENTORY_SIZE = 6). */
 const EMPTY_PLAY_INVENTORY_SIZE = 5;
+/** Berries taken per Pick (also the inventory stack unit). */
+const EMPTY_PLAY_PICK_YIELD = 5;
+/** Bush stock is always a multiple of {@link EMPTY_PLAY_PICK_YIELD}. */
+const EMPTY_PLAY_BUSH_STOCK = [5, 10, 15, 20, 25] as const;
+
+type EmptyPlayInvEntry = {
+  id: 'berry' | 'red-berry';
+  label: string;
+  /** Berry count (multiples of {@link EMPTY_PLAY_PICK_YIELD}). */
+  count: number;
+};
 
 /** Idle seconds before the empty-Play distance bout resets. */
 const EMPTY_PLAY_DIST_RESET_S = 2;
@@ -301,8 +312,10 @@ export class Renderer3D {
   private emptyPlayActionEl: HTMLDivElement | null = null;
   private emptyPlayPickBtn: HTMLButtonElement | null = null;
   private emptyPlayPickLabel: HTMLSpanElement | null = null;
-  /** Play-only pack (max {@link EMPTY_PLAY_INVENTORY_SIZE}). */
-  private readonly emptyPlayInventory: { id: string; label: string }[] = [];
+  /** Play-only pack (max {@link EMPTY_PLAY_INVENTORY_SIZE} stacks). */
+  private readonly emptyPlayInventory: EmptyPlayInvEntry[] = [];
+  /** Remaining berries on each bush (`"x,y"` → 5..25). */
+  private readonly emptyPlayBushStock = new Map<string, number>();
   private emptyPlayInvOpen = false;
   private emptyPlayInvRoot: HTMLDivElement | null = null;
   private emptyPlayInvToggle: HTMLButtonElement | null = null;
@@ -374,6 +387,9 @@ export class Renderer3D {
   private readonly manVel = new THREE.Vector3();
   private readonly rawVel = new THREE.Vector3();
   private hasPrevFeet = false;
+  /** Terrain-mesh pick (avoids y=0 plane offset on heightfields). */
+  private readonly pickRaycaster = new THREE.Raycaster();
+  private readonly pickNdc = new THREE.Vector2();
 
   private fps = 0;
   private winTime = 0;
@@ -592,6 +608,7 @@ export class Renderer3D {
       this.emptyPlayPendingEmpty = null;
       this.emptyPlayPickRemainS = 0;
       this.emptyPlayInventory.length = 0;
+      this.emptyPlayBushStock.clear();
       this.emptyPlayInvOpen = false;
       this.removeEmptyPlayDistOverlay();
       this.removeEmptyPlayActionUi();
@@ -622,6 +639,7 @@ export class Renderer3D {
     const tiles: TileType[][] = Array.from({ length: size }, () =>
       Array.from({ length: size }, () => 'grass' as TileType),
     );
+    this.emptyPlayBushStock.clear();
     const rng = createRng(0xec01a7 ^ 0xb01d);
     const target = 14 + Math.floor(rng() * 8);
     let placed = 0;
@@ -639,6 +657,11 @@ export class Renderer3D {
       if (tiles[y]![x] !== 'grass') continue;
       // `berry` = blue bush, `poisonBerry` = red bush (TILE_LABELS / env props).
       tiles[y]![x] = rng() < 0.5 ? 'berry' : 'poisonBerry';
+      const stock =
+        EMPTY_PLAY_BUSH_STOCK[
+          Math.floor(rng() * EMPTY_PLAY_BUSH_STOCK.length)
+        ]!;
+      this.emptyPlayBushStock.set(this.emptyPlayBushKey(x, y), stock);
       placed += 1;
     }
     this.emptyPlayWorld = new World(0xec01a7, {
@@ -647,6 +670,43 @@ export class Renderer3D {
       start,
     });
     return this.emptyPlayWorld;
+  }
+
+  private emptyPlayBushKey(x: number, y: number): string {
+    return `${x},${y}`;
+  }
+
+  private emptyPlayBushRemaining(x: number, y: number): number {
+    return this.emptyPlayBushStock.get(this.emptyPlayBushKey(x, y)) ?? 0;
+  }
+
+  /** True if pack can take another Pick yield of this berry kind. */
+  private emptyPlayCanStow(id: EmptyPlayInvEntry['id']): boolean {
+    if (this.emptyPlayInventory.some((e) => e.id === id)) return true;
+    return this.emptyPlayInventory.length < EMPTY_PLAY_INVENTORY_SIZE;
+  }
+
+  /** Add {@link EMPTY_PLAY_PICK_YIELD} berries (one inventory unit / stack bump). */
+  private emptyPlayAddBerryYield(id: EmptyPlayInvEntry['id'], label: string): void {
+    const existing = this.emptyPlayInventory.find((e) => e.id === id);
+    if (existing) {
+      existing.count += EMPTY_PLAY_PICK_YIELD;
+      return;
+    }
+    if (this.emptyPlayInventory.length >= EMPTY_PLAY_INVENTORY_SIZE) return;
+    this.emptyPlayInventory.push({
+      id,
+      label,
+      count: EMPTY_PLAY_PICK_YIELD,
+    });
+  }
+
+  private emptyPlayConsumeBerryYield(index: number): boolean {
+    const entry = this.emptyPlayInventory[index];
+    if (!entry || entry.count < EMPTY_PLAY_PICK_YIELD) return false;
+    entry.count -= EMPTY_PLAY_PICK_YIELD;
+    if (entry.count <= 0) this.emptyPlayInventory.splice(index, 1);
+    return true;
   }
 
   private ensureEmptyPlayDistOverlay(): void {
@@ -790,9 +850,16 @@ export class Renderer3D {
     const label = this.emptyPlayPickLabel;
     if (!el || !btn || !label) return;
     const picking = this.emptyPlayPickRemainS > 0;
-    const nearFull = this.emptyPlayNearBerry !== null;
-    const packFull =
-      this.emptyPlayInventory.length >= EMPTY_PLAY_INVENTORY_SIZE;
+    const near = this.emptyPlayNearBerry;
+    const nearFull = near !== null;
+    const world = this.world;
+    const stowId: EmptyPlayInvEntry['id'] | null =
+      near && world
+        ? world.get(near.x, near.y) === 'poisonBerry'
+          ? 'red-berry'
+          : 'berry'
+        : null;
+    const packFull = stowId ? !this.emptyPlayCanStow(stowId) : false;
     // Stay visible while picking so the loader can finish in place.
     el.hidden = !nearFull && !picking;
     btn.disabled = picking || !nearFull || packFull;
@@ -875,8 +942,37 @@ export class Renderer3D {
       if (entry) {
         li.className = 'filled';
         li.dataset.item = entry.id;
-        li.title = entry.label;
-        li.textContent = entry.label;
+        li.dataset.index = String(i);
+        li.title = `${entry.label} ×${entry.count}`;
+
+        const name = document.createElement('span');
+        name.className = 'play-inv-name';
+        name.textContent = entry.label;
+
+        const qty = document.createElement('span');
+        qty.className = 'play-inv-qty';
+        qty.textContent = String(entry.count);
+
+        const actions = document.createElement('div');
+        actions.className = 'play-inv-actions';
+        const eat = document.createElement('button');
+        eat.type = 'button';
+        eat.textContent = 'Eat';
+        eat.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.emptyPlayEatAt(i);
+        });
+        const drop = document.createElement('button');
+        drop.type = 'button';
+        drop.textContent = 'Drop';
+        drop.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.emptyPlayDropAt(i);
+        });
+        actions.append(eat, drop);
+        li.append(name, qty, actions);
       } else {
         li.className = 'empty';
         li.textContent = '·';
@@ -885,14 +981,30 @@ export class Renderer3D {
     }
   }
 
+  private emptyPlayEatAt(index: number): void {
+    if (!this.emptyPlayConsumeBerryYield(index)) return;
+    this.updateEmptyPlayInventoryUi();
+    this.updateEmptyPlayActionUi();
+  }
+
+  private emptyPlayDropAt(index: number): void {
+    if (!this.emptyPlayConsumeBerryYield(index)) return;
+    this.updateEmptyPlayInventoryUi();
+    this.updateEmptyPlayActionUi();
+  }
+
   /** Start the pick clip while next to a berry bush. */
   private triggerEmptyPlayPick(): void {
     const bush = this.emptyPlayNearBerry;
     const man = this.emptyPlayMan;
     const world = this.world;
     if (!bush || !man || !world || this.emptyPlayPickRemainS > 0) return;
-    if (!world.hasBerries[bush.y]?.[bush.x]) return;
-    if (this.emptyPlayInventory.length >= EMPTY_PLAY_INVENTORY_SIZE) return;
+    if (this.emptyPlayBushRemaining(bush.x, bush.y) < EMPTY_PLAY_PICK_YIELD) {
+      return;
+    }
+    const red = world.get(bush.x, bush.y) === 'poisonBerry';
+    const stowId: EmptyPlayInvEntry['id'] = red ? 'red-berry' : 'berry';
+    if (!this.emptyPlayCanStow(stowId)) return;
 
     const pick = this.manActions.get('pick');
     const clipDur = pick?.getClip().duration ?? EMPTY_PLAY_PICK_DURATION_S;
@@ -917,7 +1029,7 @@ export class Renderer3D {
     this.updateEmptyPlayActionUi();
   }
 
-  /** After the pick clip: mark bush empty and swap to the empty GLB variant. */
+  /** After the pick clip: take 5 berries; empty bush mesh only when stock hits 0. */
   private finishEmptyPlayPick(): void {
     const bush = this.emptyPlayPendingEmpty;
     const world = this.world;
@@ -925,26 +1037,34 @@ export class Renderer3D {
     const pick = this.manActions.get('pick');
     if (pick) pick.timeScale = 1;
     if (!bush || !world) return;
+
+    const key = this.emptyPlayBushKey(bush.x, bush.y);
+    const left = this.emptyPlayBushRemaining(bush.x, bush.y);
+    if (left < EMPTY_PLAY_PICK_YIELD) return;
+
     const tile = world.get(bush.x, bush.y);
-    if (!world.pickBerries(bush.x, bush.y)) return;
-    if (this.emptyPlayInventory.length < EMPTY_PLAY_INVENTORY_SIZE) {
-      const red = tile === 'poisonBerry';
-      this.emptyPlayInventory.push({
-        id: red ? 'red-berry' : 'berry',
-        label: red ? 'red berry' : 'berry',
-      });
-      this.updateEmptyPlayInventoryUi();
+    const red = tile === 'poisonBerry';
+    const stowId: EmptyPlayInvEntry['id'] = red ? 'red-berry' : 'berry';
+    if (!this.emptyPlayCanStow(stowId)) return;
+
+    const next = left - EMPTY_PLAY_PICK_YIELD;
+    if (next > 0) this.emptyPlayBushStock.set(key, next);
+    else {
+      this.emptyPlayBushStock.delete(key);
+      world.pickBerries(bush.x, bush.y);
+      this.env.refreshProps();
+      for (const child of this.scene.children) {
+        if (child.name === 'world-berry-bush') child.visible = true;
+      }
     }
-    this.env.refreshProps();
-    // New berry instances are added visible; keep them in empty-Play view.
-    for (const child of this.scene.children) {
-      if (child.name === 'world-berry-bush') child.visible = true;
-    }
+
+    this.emptyPlayAddBerryYield(stowId, red ? 'red berry' : 'berry');
+    this.updateEmptyPlayInventoryUi();
     this.emptyPlayNearBerry = this.findEmptyPlayNearBerry();
     this.updateEmptyPlayActionUi();
   }
 
-  /** Nearest full berry tile within pick range, or null. */
+  /** Nearest berry bush with ≥1 Pick yield left, or null. */
   private findEmptyPlayNearBerry(): { x: number; y: number } | null {
     const world = this.world;
     if (!world) return null;
@@ -960,7 +1080,7 @@ export class Renderer3D {
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         if (!isBerryTile(world.get(x, y))) continue;
-        if (!world.hasBerries[y]![x]) continue;
+        if (this.emptyPlayBushRemaining(x, y) < EMPTY_PLAY_PICK_YIELD) continue;
         const d = Math.hypot(x + 0.5 - (cx + 0.5), y + 0.5 - (cy + 0.5));
         if (d > r || d >= bestD) continue;
         bestD = d;
@@ -1003,6 +1123,20 @@ export class Renderer3D {
 
   isEmptyPlay(): boolean {
     return this.emptyPlay;
+  }
+
+  /**
+   * Empty Play map hover text for a tile (e.g. `Blue berry (15)`), or null
+   * when there is nothing labeled there.
+   */
+  getEmptyPlayHoverLabel(tileX: number, tileY: number): string | null {
+    if (!this.emptyPlay || !this.world) return null;
+    if (!this.world.inBounds(tileX, tileY)) return null;
+    const type = this.world.get(tileX, tileY);
+    if (!isBerryTile(type)) return null;
+    const count = this.emptyPlayBushRemaining(tileX, tileY);
+    if (type === 'poisonBerry') return `Red berry (${count})`;
+    return `Blue berry (${count})`;
   }
 
   /** WASD free-move + follow camera on the meadow (no Adventure sim). */
@@ -1305,7 +1439,29 @@ export class Renderer3D {
   pickTile(clientX: number, clientY: number): { x: number; y: number } | null {
     const world = this.world;
     if (!world) return null;
-    return this.cam.pickTile(this.host, clientX, clientY, (x, y) => world.inBounds(x, y));
+    // Prefer the real terrain mesh so hover/pick matches what you see (y=0
+    // plane picks drift on slopes / raised meadows).
+    const terrain = this.env.terrainMesh?.mesh;
+    if (terrain) {
+      const rect = this.host.getBoundingClientRect();
+      const w = rect.width || 1;
+      const h = rect.height || 1;
+      this.pickNdc.set(
+        ((clientX - rect.left) / w) * 2 - 1,
+        -((clientY - rect.top) / h) * 2 + 1,
+      );
+      this.pickRaycaster.setFromCamera(this.pickNdc, this.camera);
+      const hits = this.pickRaycaster.intersectObject(terrain, false);
+      const hit = hits[0];
+      if (hit) {
+        const tx = Math.floor(hit.point.x);
+        const ty = Math.floor(hit.point.z);
+        if (world.inBounds(tx, ty)) return { x: tx, y: ty };
+      }
+    }
+    return this.cam.pickTile(this.host, clientX, clientY, (x, y) =>
+      world.inBounds(x, y),
+    );
   }
 
   setOverview(on: boolean): void {

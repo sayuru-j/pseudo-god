@@ -657,6 +657,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     emptyPlayKeys.s = false;
     emptyPlayKeys.d = false;
     emptyPlayKeys.shift = false;
+    canvasHost.classList.remove('hover-map-item');
     view.setEmptyPlay(true);
     view.setOrbit(false);
     view.setFollow(true);
@@ -902,6 +903,7 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
     emptyPlayKeys.s = false;
     emptyPlayKeys.d = false;
     emptyPlayKeys.shift = false;
+    canvasHost.classList.remove('hover-map-item');
     view.setEmptyPlayMoveInput(0, 0, false);
     view.setEmptyPlay(false);
     appRoot.classList.remove('app-empty-play');
@@ -1372,6 +1374,18 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
       );
       return;
     }
+    if (emptyPlayActive) {
+      const tile = view.pickTile(e.clientX, e.clientY);
+      if (!tile) {
+        ui.setHoverLabel(null);
+        canvasHost.classList.remove('hover-map-item');
+        return;
+      }
+      const label = view.getEmptyPlayHoverLabel(tile.x, tile.y);
+      ui.setHoverLabel(label, e.clientX, e.clientY);
+      canvasHost.classList.toggle('hover-map-item', label !== null);
+      return;
+    }
     if (appMode !== 'play' || pauseMenu.isOpen() || recording || strikeMode || pingMode) {
       ui.setHoverLabel(null);
       return;
@@ -1388,7 +1402,10 @@ export async function runRenderer3D(appRoot: HTMLElement): Promise<void> {
         : TILE_LABELS[known as TileType] ?? String(known);
     ui.setHoverLabel(`${label} (${tile.x},${tile.y})`, e.clientX, e.clientY);
   });
-  canvasHost.addEventListener('pointerleave', () => ui.setHoverLabel(null));
+  canvasHost.addEventListener('pointerleave', () => {
+    ui.setHoverLabel(null);
+    canvasHost.classList.remove('hover-map-item');
+  });
 
   window.addEventListener('keydown', (e) => {
     const inField =

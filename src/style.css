@@ -77,6 +77,12 @@ body {
   cursor: grabbing;
 }
 
+/* Empty Play: inspect/interact cursor over labeled map items (berry bushes). */
+#stage.hover-map-item,
+#stage.hover-map-item:active {
+  cursor: pointer;
+}
+
 #stage canvas {
   display: block;
   width: 100%;
@@ -918,7 +924,6 @@ body {
 #app.app-menu #vid-toolbar,
 #app.app-menu #vid-rec-badge,
 #app.app-empty-play #hud,
-#app.app-empty-play #hover-label,
 #app.app-empty-play #thought-bubble,
 #app.app-empty-play #vid-toolbar,
 #app.app-empty-play #vid-rec-badge,
@@ -927,6 +932,12 @@ body {
 #app.app-empty-play #photo-overlay,
 #app.app-empty-play #photo-flash {
   visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Empty Play keeps #hover-label for map item tooltips (berry counts, etc.). */
+#app.app-empty-play #hover-label {
+  visibility: visible !important;
   pointer-events: none !important;
 }
 
@@ -1166,11 +1177,14 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 }
 
 #play-inventory .play-inv-slots li {
-  min-height: 36px;
+  position: relative;
+  min-height: 40px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4px 2px;
+  gap: 2px;
+  padding: 6px 4px 4px;
   border: 1px solid #2e3a46;
   border-radius: 4px;
   background: #0d1116;
@@ -1194,6 +1208,64 @@ body:has(#app.app-menu, #app.app-empty-play, #pause-menu:not([hidden])) > #r3d-s
 #play-inventory .play-inv-slots li[data-item="berry"].filled {
   border-color: #3d5a8a;
   color: #c4d4f0;
+}
+
+#play-inventory .play-inv-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+#play-inventory .play-inv-qty {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  min-width: 0.9rem;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgb(8 12 16 / 82%);
+  color: #e6edf3;
+  font: 700 9px/1.3 var(--font-mono);
+  pointer-events: none;
+}
+
+#play-inventory .play-inv-actions {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 4px);
+  z-index: 2;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 4.5rem;
+  padding: 4px;
+  border: 1px solid #2e3a46;
+  border-radius: 6px;
+  background: rgb(12 16 20 / 96%);
+  transform: translateX(-50%);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 35%);
+}
+
+#play-inventory .play-inv-slots li.filled:hover .play-inv-actions,
+#play-inventory .play-inv-slots li.filled:focus-within .play-inv-actions {
+  display: flex;
+}
+
+#play-inventory .play-inv-actions button {
+  padding: 4px 6px;
+  border: 1px solid #3d4d5c;
+  border-radius: 4px;
+  background: #141a20;
+  color: #e6edf3;
+  font: 600 10px/1.2 var(--font-menu);
+  cursor: pointer;
+}
+
+#play-inventory .play-inv-actions button:hover {
+  border-color: #6a8f4a;
+  background: #1c281c;
 }
 
 #main-menu,
