@@ -299,7 +299,7 @@ function biomeWeights(
  *
  * Textures (linear filtered, clamped, `size × size` tiles unless noted):
  * - `data`   RGBA8: R elevation / 2.5, G grass density, B water depth 0..1
- *            (0 on land), A freshwater flag.
+ *            (0 on land), A normalised distance from shore for water colour.
  * - `biome`  RGBA8: grass / sand / rock / dirt weights.
  * - `elevation` R16F, `(size·RES + 1)²` vertices: the height field itself.
  */
@@ -309,7 +309,7 @@ export class IslandTerrain {
   readonly gridSizeUniform = uniform(1)
   readonly surfaceLevel = uniform(SEA_LEVEL)
 
-  /** Returns vec4 (r: elevation/2.5, g: grass density, b: water depth, a: freshwater). */
+  /** Returns vec4 (elevation, grass density, water depth, distance from shore). */
   readonly terrainNode: (position: THREE.Node<'vec2'>) => THREE.TextureNode
   /** Smooth surface height (world y) for a world xz position -> float. */
   readonly elevationNode: (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
@@ -812,7 +812,14 @@ export class IslandTerrain {
         const depth = Math.min(1, Math.max(0, (SEA_LEVEL - elevation) / DEEP_METRES))
         this.depth[i] = depth
         data[i4 + 2] = Math.round(depth * 255)
-        data[i4 + 3] = type === 'freshwater' ? 255 : 0
+        if (includeElevation) {
+          // Colour the water from a smooth coastal shelf. Keep the real depth
+          // in B for effects that need to know how far below water the mesh is.
+          const shoreDistance = type === 'sea' || type === 'freshwater'
+            ? distToLand(world, x, y)
+            : 0
+          data[i4 + 3] = Math.round(Math.min(1, shoreDistance / 5) * 255)
+        }
 
         const bare = bareGroundMask(world, x, y, type)
         // Inland sand (no water neighbour) → grass meadow, not dry pits.

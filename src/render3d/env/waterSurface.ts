@@ -3,10 +3,11 @@ import {
   Fn,
   If,
   float,
+  interleavedGradientNoise,
   max,
   mix,
   positionWorld,
-  select,
+  screenCoordinate,
   smoothstep,
   texture,
   uniform,
@@ -17,8 +18,8 @@ import { Palette } from '../palette'
 import type { EnvContext } from './context'
 import type { Water } from './water'
 
-/** Shallow #5bc2b9 only in the first 0.3 m; deeper is #13375f. */
-const SHALLOW_METRES = 0.3
+/** Fade across the five-tile shelf encoded by IslandTerrain. */
+const SHELF_ATTENUATION = 3.5
 
 /** Base mesh; scaled to 4× the map in `fitToView`. */
 const WATER_SHEET = 1
@@ -33,10 +34,8 @@ function debugWaterEnabled(): boolean {
 }
 
 /**
- * Sea / pond plane. Colour from depth (sea level − smoothed terrain height):
- * shallow #5bc2b9 → deep #13375f over 0…1.5 m. Unlit (MeshBasic) so lighting
- * cannot flatten the ramp into one tone. No foam rings. Fixed 2000×2000 sheet
- * centred on the island; outside the heightfield the bed is forced deep.
+ * Sea and pond plane. The shallow colour attenuates continuously with depth
+ * and blends into the open ocean at the edge of the heightfield.
  */
 export class WaterSurface {
   readonly geometry: THREE.PlaneGeometry
@@ -65,10 +64,8 @@ export class WaterSurface {
     const wind = ctx.wind
     const fog = ctx.fog
     const mapSizeU = terrain.worldSizeUniform
-    const deepBed = float(1.5)
-
     if (this.debug) {
-      console.info('[render3d] water debug (?debugWater=1): greyscale depth 0…0.3 m')
+      console.info('[render3d] water debug (?debugWater=1): greyscale depth attenuation')
     }
 
     this.material = new THREE.MeshBasicNodeMaterial({
@@ -89,22 +86,17 @@ export class WaterSurface {
       const outZ = max(float(0).sub(xz.y), xz.y.sub(mapSizeU)).max(0)
       const outside = max(outX, outZ)
       const inMap = outside.lessThan(0.001)
-      const elev = terrain.elevationNode(xz)
-      const elevSafe = select(inMap, elev, water.surfaceElevationUniform.sub(deepBed))
-      const localDepth = water.surfaceElevationUniform.sub(elevSafe)
+      const localDepth = water.surfaceElevationUniform.sub(terrain.elevationNode(xz))
       If(inMap, () => {
         localDepth.lessThan(0.003).discard()
       })
 
-      // 0 at the waterline → 1 by 0.3 m. Blend to full deep before the map
-      // border so the 4× sheet has no rectangular seam.
       const edgeDist = xz.x.min(mapSizeU.sub(xz.x)).min(xz.y.min(mapSizeU.sub(xz.y)))
-      const toDeep = smoothstep(float(24), float(4), edgeDist)
-      const depth01 = select(
-        inMap,
-        mix(localDepth.div(SHALLOW_METRES).clamp(0, 1), float(1), toDeep),
-        float(1),
-      )
+      // Use the depth from the mesh for coverage, and the coastal shelf for
+      // colour. Small heightfield corrections no longer draw bright rings.
+      const shallow = terrain.terrainNode(xz).a.mul(-SHELF_ATTENUATION).exp()
+        .mul(smoothstep(0, 6, edgeDist))
+      const depth01 = shallow.oneMinus()
 
       if (this.debug) {
         return vec4(vec3(depth01), float(1))
@@ -112,15 +104,16 @@ export class WaterSurface {
 
       const rgb = mix(this.seaShallow, this.seaDeep, depth01).toVar()
 
-      const scrollSlow = wind.direction.mul(wind.localTime.mul(0.35))
-      const deepRipple = texture(perlin, xz.mul(0.02).add(scrollSlow)).r
-      rgb.addAssign(deepRipple.sub(0.5).mul(0.015).mul(depth01.add(0.2)))
+      const scroll = wind.direction.mul(wind.localTime.mul(0.025))
+      const ripple = texture(perlin, xz.mul(0.14).add(scroll)).r
+      rgb.addAssign(ripple.sub(0.5).mul(0.006))
 
       // Same fog factor as MeshDefaultMaterial — sea is not foggier than land.
       if (fog) rgb.assign(mix(rgb, fog.color, fog.strength))
 
-      // Opaque so the violet slope shadow under the sheet doesn't read as a milky rim.
-      return vec4(rgb.min(vec3(1)), float(1))
+      // Break up colour quantisation without putting another contour in world space.
+      const dither = interleavedGradientNoise(screenCoordinate.xy).sub(0.5).mul(0.002)
+      return vec4(rgb.add(dither).clamp(0, 1), float(1))
     })()
 
     this.mesh = new THREE.Mesh(this.geometry, this.material)
