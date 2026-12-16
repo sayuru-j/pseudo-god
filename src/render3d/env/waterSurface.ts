@@ -11,7 +11,6 @@ import {
   screenCoordinate,
   smoothstep,
   texture,
-  uniform,
   vec3,
   vec4,
 } from 'three/tsl'
@@ -19,14 +18,11 @@ import { Palette } from '../palette'
 import type { EnvContext } from './context'
 import type { Water } from './water'
 
-/** Fade across the five-tile shelf encoded by IslandTerrain. */
-const SHELF_ATTENUATION = 3.5
-
 /** Base mesh; scaled to 4× the map in `fitToView`. */
 const WATER_SHEET = 1
 
 /** `?debugWater=1` — greyscale depth to prove the shader reads the heightfield. */
-function debugWaterEnabled(): boolean {
+export function debugWaterEnabled(): boolean {
   try {
     return new URLSearchParams(window.location.search).get('debugWater') === '1'
   } catch {
@@ -42,10 +38,6 @@ export class WaterSurface {
   readonly geometry: THREE.PlaneGeometry
   readonly material: THREE.MeshBasicNodeMaterial
   readonly mesh: THREE.Mesh
-
-  readonly time = uniform(0)
-  readonly seaShallow = uniform(new THREE.Color(Palette.seaShallow))
-  readonly seaDeep = uniform(new THREE.Color(Palette.seaDeep))
 
   private readonly ctx: EnvContext
   private readonly surfaceY: number
@@ -93,34 +85,31 @@ export class WaterSurface {
       })
 
       const edgeDist = xz.x.min(mapSizeU.sub(xz.x)).min(xz.y.min(mapSizeU.sub(xz.y)))
-      // Use the depth from the mesh for coverage, and the coastal shelf for
-      // colour. Small heightfield corrections no longer draw bright rings.
-      const shallow = terrain.terrainNode(xz).a.mul(-SHELF_ATTENUATION).exp()
-        .mul(smoothstep(0, 6, edgeDist))
-      const depth01 = shallow.oneMinus()
-
       if (this.debug) {
-        return vec4(vec3(depth01), float(1))
+        return vec4(vec3(terrain.waterShelfNode(xz).oneMinus()), float(1))
       }
 
-      const rgb = mix(this.seaShallow, this.seaDeep, depth01).toVar()
-
+      const rgb = terrain.waterColorNode(xz).toVar()
       const scroll = wind.direction.mul(wind.localTime.mul(0.025))
       const ripple = texture(perlin, xz.mul(0.14).add(scroll)).r
-      rgb.addAssign(ripple.sub(0.5).mul(0.006))
+      const exposure = terrain.seaExposureNode(xz)
       const foamDepth = localDepth.add(ripple.sub(0.5).mul(0.022))
-      const foam = smoothstep(0.004, 0.018, foamDepth)
+      const pondFoam = smoothstep(0.004, 0.018, foamDepth)
         .mul(smoothstep(0.021, 0.062, foamDepth).oneMinus())
         .mul(ripple.mul(0.58))
         .mul(smoothstep(0, 0.5, edgeDist))
-      rgb.assign(mix(rgb, color(Palette.seaFoam), foam))
+        .mul(exposure.oneMinus())
+      rgb.assign(mix(rgb, color(Palette.seaFoam), pondFoam))
 
       // Same fog factor as MeshDefaultMaterial — sea is not foggier than land.
       if (fog) rgb.assign(mix(rgb, fog.color, fog.strength))
 
       // Break up colour quantisation without putting another contour in world space.
       const dither = interleavedGradientNoise(screenCoordinate.xy).sub(0.5).mul(0.002)
-      return vec4(rgb.add(dither).clamp(0, 1), float(1))
+      // Fade the flat sheet out before the surf zone. The terrain shader
+      // supplies water there, so a retreating wave can uncover the seabed.
+      const coast = smoothstep(0.43, 0.79, localDepth).oneMinus()
+      return vec4(rgb.add(dither).clamp(0, 1), exposure.mul(coast).oneMinus())
     })()
 
     this.mesh = new THREE.Mesh(this.geometry, this.material)
@@ -149,7 +138,7 @@ export class WaterSurface {
   }
 
   update(): void {
-    this.time.value += this.ctx.ticker.deltaScaled
+    this.ctx.terrain.shoreTime.value = this.ctx.ticker.elapsedScaled
     this.fitToView()
   }
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu'
-import { Fn, color, float, mix, smoothstep, texture, uniform, vec2 } from 'three/tsl'
-import type { TileType, World } from '../../world'
+import { Fn, If, color, float, mix, smoothstep, texture, uniform, vec2, vec3 } from 'three/tsl'
+import { isWaterTile, type TileType, type World } from '../../world'
 import { createRng } from '../../worldgen'
 import { Palette } from '../palette'
 import type { EnvContext } from './context'
@@ -308,19 +308,34 @@ export class IslandTerrain {
   /** Vertices along one edge of the height grid. */
   readonly gridSizeUniform = uniform(1)
   readonly surfaceLevel = uniform(SEA_LEVEL)
+  readonly shoreTime = uniform(0)
 
   /** Returns vec4 (elevation, grass density, water depth, distance from shore). */
   readonly terrainNode: (position: THREE.Node<'vec2'>) => THREE.TextureNode
   /** Smooth surface height (world y) for a world xz position -> float. */
   readonly elevationNode: (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
+  readonly seaExposureNode: (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
+  readonly waterShelfNode: (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
+  readonly waterColorNode: (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
+  /** Sea surf at a signed height above the waterline: wash, foam, ocean exposure. */
+  readonly shoreWashNode: (
+    position: THREE.Node<'vec2'>,
+    aboveSea: THREE.Node<'float'>,
+  ) => THREE.Node<'vec3'>
   /** Grass palette (olive -> yellow-green with orange patches) at a world xz -> vec3. */
   readonly grassPaletteNode: (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
+  /** How strongly grass grows on the dry side of the beach. */
+  readonly grassFringeNode: (
+    position: THREE.Node<'vec2'>,
+    aboveSea: THREE.Node<'float'>,
+  ) => THREE.Node<'float'>
   /** Soft biome-blended ground colour at a world xz -> vec3. */
   readonly groundColorNode: (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
 
   readonly dataTexture: THREE.DataTexture
   readonly biomeTexture: THREE.DataTexture
   readonly elevationTexture: THREE.DataTexture
+  private readonly seaExposureTexture: THREE.DataTexture
 
   private world: World | null = null
   private size = 0
@@ -336,6 +351,7 @@ export class IslandTerrain {
     this.dataTexture = this.createLinearTexture(THREE.RGBAFormat, new Uint8Array(4), THREE.UnsignedByteType)
     this.biomeTexture = this.createLinearTexture(THREE.RGBAFormat, new Uint8Array(4), THREE.UnsignedByteType)
     this.elevationTexture = this.createLinearTexture(THREE.RedFormat, new Uint16Array(1), THREE.HalfFloatType)
+    this.seaExposureTexture = this.createLinearTexture(THREE.RedFormat, new Uint8Array(1), THREE.UnsignedByteType)
 
     const worldPositionToUv = (position: THREE.Node<'vec2'>): THREE.Node<'vec2'> =>
       position.div(this.worldSizeUniform)
@@ -351,11 +367,68 @@ export class IslandTerrain {
       return texture(this.elevationTexture, uvNode).r
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'float'>
 
+    this.seaExposureNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
+      const size = this.worldSizeUniform
+      const edge = position.x.min(position.y).min(size.sub(position.x)).min(size.sub(position.y))
+      const exposure = texture(this.seaExposureTexture, worldPositionToUv(position)).level(float(0)).r
+      return smoothstep(0.15, 0.9, exposure)
+        .mul(smoothstep(0, 1.5, edge))
+    }) as unknown as typeof this.seaExposureNode
+
+    this.waterShelfNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
+      const size = this.worldSizeUniform
+      const edge = position.x.min(position.y).min(size.sub(position.x)).min(size.sub(position.y))
+      const shelf = texture(this.dataTexture, worldPositionToUv(position)).level(float(0)).a
+      return shelf.mul(-3.5).exp().mul(smoothstep(0, 6, edge))
+    }) as unknown as typeof this.waterShelfNode
+
+    this.waterColorNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
+      const wind = ctx.wind
+      const scroll = wind.direction.mul(wind.localTime.mul(0.025))
+      const ripple = texture(ctx.noises.perlin, position.mul(0.14).add(scroll)).level(float(0)).r
+      return mix(color(Palette.seaDeep), color(Palette.seaShallow), this.waterShelfNode(position))
+        .add(ripple.sub(0.5).mul(0.006))
+    }) as unknown as typeof this.waterColorNode
+
+    this.shoreWashNode = Fn(([position, aboveSea]: [THREE.Node<'vec2'>, THREE.Node<'float'>]) => {
+      const exposure = this.seaExposureNode(position)
+      const deepWash = smoothstep(-0.62, -0.48, aboveSea).oneMinus()
+      const result = vec3(deepWash.mul(exposure), 0, exposure).toVar()
+      If(exposure.greaterThan(0.01).and(aboveSea.greaterThan(-0.62)).and(aboveSea.lessThan(0.48)), () => {
+        const perlin = this.ctx.noises.perlin
+        const swell = texture(perlin, position.mul(0.055)).level(float(0)).r
+        const bubbles = texture(perlin, position.mul(0.48)).level(float(0)).r
+        // Stagger neighbouring waves and let them recede more slowly than they arrive.
+        const phase = this.shoreTime.mul(0.23).add(swell.mul(0.65)).fract()
+        const surge = smoothstep(0.01, 0.42, phase)
+          .mul(smoothstep(0.45, 0.99, phase).oneMinus())
+        const reach = surge.mul(0.47).sub(0.17).add(bubbles.sub(0.5).mul(0.07))
+        const behindFront = reach.sub(aboveSea)
+        const wash = smoothstep(-0.035, 0.047, behindFront)
+        const foam = smoothstep(-0.025, 0.016, behindFront)
+          .mul(smoothstep(0.019, 0.085, behindFront).oneMinus())
+          .mul(smoothstep(0.25, 0.64, bubbles).mul(0.64).add(0.36))
+          .mul(mix(0.34, 1, surge))
+        result.assign(vec3(wash.mul(exposure), foam.mul(exposure), exposure))
+      })
+      return result
+    }) as unknown as typeof this.shoreWashNode
+
     const grassBase = uniform(color(GRASS_HEX))
     this.grassPaletteNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
       const grain = texture(this.ctx.noises.perlin, position.mul(1.6)).r
       return grassBase.mul(mix(0.91, 1.05, grain))
     }) as unknown as (position: THREE.Node<'vec2'>) => THREE.Node<'vec3'>
+
+    this.grassFringeNode = Fn(([position, aboveSea]: [THREE.Node<'vec2'>, THREE.Node<'float'>]) => {
+      const patches = texture(ctx.noises.perlin, position.mul(0.115).add(vec2(0.19, 0.61)))
+        .level(float(0)).r.clamp(0, 1)
+      // The waves top out below this band. World-space patches break up
+      // the dry-side edge without tracing the tile grid.
+      const dry = smoothstep(0.35, 0.54, aboveSea)
+      const patchHeight = aboveSea.add(patches.sub(0.5).mul(0.40))
+      return dry.mul(smoothstep(0.42, 0.90, patchHeight))
+    }) as unknown as typeof this.grassFringeNode
 
     const dirt = uniform(color(DIRT_HEX))
     const dirtWarm = uniform(color(Palette.groundWarm))
@@ -363,7 +436,6 @@ export class IslandTerrain {
     const sandWet = uniform(color(Palette.sandWet))
     const rock = uniform(color(ROCK_HEX))
     const rockShaded = uniform(color(Palette.rockShaded))
-    const grassSolid = uniform(color(GRASS_HEX))
     this.groundColorNode = Fn(([position]: [THREE.Node<'vec2'>]) => {
       const weights = texture(this.biomeTexture, worldPositionToUv(position))
       const data = texture(this.dataTexture, worldPositionToUv(position))
@@ -378,8 +450,6 @@ export class IslandTerrain {
       const noiseLarge = texture(perlin, position.mul(0.028)).r
       const noiseFine = texture(perlin, position.mul(0.09).add(vec2(0.41, 0.17))).r
       const dirtNoise = smoothstep(0.25, 0.75, noiseLarge.mul(0.7).add(noiseFine.mul(0.3)))
-      // Noise-dithered beach blend so sand→dirt→grass edges are not a hard ring.
-      const dither = noiseFine.sub(0.5).mul(0.08)
 
       // Soft edges on biome blend (no hard blobs).
       const grassW = smoothstep(0.08, 0.78, weights.x)
@@ -410,13 +480,10 @@ export class IslandTerrain {
       const meadow = grassW.max(smoothstep(0.15, 0.55, data.g)).clamp(0, 1)
       let land = mix(blended, grass, meadow.max(0.7)).toVar()
 
-      // Wet sand at the waterline fades into the dry beach and then meadow.
-      const shore = float(1).sub(smoothstep(0.04, 0.52, aboveSea.add(dither)))
-      const sandAmt = shore.mul(float(1).sub(rockW))
+      // Match the ground's patches to the blades, leaving sand between tufts.
+      const fringe = this.grassFringeNode(position, aboveSea)
+      const sandAmt = fringe.oneMinus().max(sandW).mul(rockW.oneMinus())
       land.assign(mix(land, sandCol, sandAmt))
-      land.assign(
-        mix(land, grassSolid, smoothstep(0.32, 0.58, aboveSea.add(dither)).mul(sandAmt).mul(0.45)),
-      )
 
       const under = float(1).sub(smoothstep(-0.04, 0.0, aboveSea))
       land.assign(mix(land, sandWet, under.mul(0.85).mul(float(1).sub(rockW.mul(0.35)))))
@@ -514,6 +581,7 @@ export class IslandTerrain {
     this.dataTexture.dispose()
     this.biomeTexture.dispose()
     this.elevationTexture.dispose()
+    this.seaExposureTexture.dispose()
     this.world = null
   }
 
@@ -550,6 +618,7 @@ export class IslandTerrain {
     this.dataTexture.dispose()
     this.biomeTexture.dispose()
     this.elevationTexture.dispose()
+    this.seaExposureTexture.dispose()
     this.dataTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
     this.dataTexture.needsUpdate = true
     this.biomeTexture.image = { data: new Uint8Array(size * size * 4), width: size, height: size }
@@ -560,6 +629,8 @@ export class IslandTerrain {
       height: this.grid,
     }
     this.elevationTexture.needsUpdate = true
+    this.seaExposureTexture.image = { data: new Uint8Array(size * size), width: size, height: size }
+    this.seaExposureTexture.needsUpdate = true
   }
 
   /**
@@ -791,6 +862,7 @@ export class IslandTerrain {
     const size = world.size
     const data = this.dataTexture.image.data as Uint8Array
     const biome = this.biomeTexture.image.data as Uint8Array
+    const seaExposure = this.seaExposureTexture.image.data as Uint8Array
     const weights: [number, number, number, number] = [0, 0, 0, 0]
 
     const spawn = world.findSpawn()
@@ -817,6 +889,18 @@ export class IslandTerrain {
             ? distToLand(world, x, y)
             : 0
           data[i4 + 3] = Math.round(Math.min(1, shoreDistance / 5) * 255)
+          // Give the wave room to run up the sand while keeping ponds quiet.
+          let exposure = type === 'sea' ? 255 : 0
+          if (!isWaterTile(type)) {
+            for (let dy = -2; dy <= 2; dy++) {
+              for (let dx = -2; dx <= 2; dx++) {
+                if (!world.inBounds(x + dx, y + dy) || world.get(x + dx, y + dy) !== 'sea') continue
+                const neighborExposure = Math.max(Math.abs(dx), Math.abs(dy)) === 1 ? 255 : 160
+                exposure = Math.max(exposure, neighborExposure)
+              }
+            }
+          }
+          seaExposure[i] = exposure
         }
 
         const bare = bareGroundMask(world, x, y, type)
@@ -839,6 +923,9 @@ export class IslandTerrain {
 
     this.dataTexture.needsUpdate = true
     this.biomeTexture.needsUpdate = true
-    if (includeElevation) this.elevationTexture.needsUpdate = true
+    if (includeElevation) {
+      this.elevationTexture.needsUpdate = true
+      this.seaExposureTexture.needsUpdate = true
+    }
   }
 }

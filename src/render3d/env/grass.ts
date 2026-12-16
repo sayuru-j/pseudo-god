@@ -139,10 +139,6 @@ export class Grass {
       bladeShape.element(index) as unknown as THREE.Node<'float'>
 
     const terrainDataGrass = mix(0.8, 1, terrain.terrainNode(bladePosition).g)
-    // Read the tile's own biome weight. The legacy density channel also clears
-    // around props, the spawn and low ground, so use it only to shape blades.
-    const tileUv = bladePosition.floor().add(0.5).div(terrain.worldSizeUniform)
-    const grassTile = step(0.1, texture(terrain.biomeTexture, tileUv).r)
     const trample = ctx.tracks
       ? ctx.tracks.trampleNode(bladePosition).clamp(0, 1)
       : float(0)
@@ -168,7 +164,13 @@ export class Grass {
       bladePosition.assign(attribute('position', 'vec2'))
       const elevation = terrain.elevationNode(bladePosition)
       const position3 = vec3(bladePosition.x, elevation.add(0.004), bladePosition.y)
-      const visible = grassTile.mul(step(SEA_LEVEL + 0.003, elevation))
+      const biomeUv = bladePosition.div(terrain.worldSizeUniform)
+      const grassWeight = texture(terrain.biomeTexture, biomeUv).r
+      const biomeCover = smoothstep(0.10, 0.82, grassWeight)
+      const fringe = terrain.grassFringeNode(bladePosition, elevation.sub(SEA_LEVEL))
+      const cover = biomeCover.mul(fringe)
+      // Thin the meadow gradually at its edge with a stable per-blade sample.
+      const visible = step(bladeVariation.mul(0.98).add(0.02), cover)
 
       const heightRand = attribute('heightRandomness', 'float')
       const heightVariation = mix(0.84, 1.16, texture(ctx.noises.perlin, bladePosition.mul(0.0321)).r)
@@ -177,6 +179,7 @@ export class Grass {
         .mul(this.bladeHeightRandomness.mul(heightRand).add(this.bladeHeightRandomness.oneMinus()))
         .mul(heightVariation)
         .mul(terrainDataGrass)
+        .mul(mix(0.45, 1, cover))
         .mul(mix(float(1), float(0.12), tramp))
         .mul(visible)
 
@@ -185,6 +188,7 @@ export class Grass {
       const localX = shapeAt(shapeIndex).add(tipLean)
         .mul(this.bladeWidth)
         .mul(terrainDataGrass)
+        .mul(mix(0.28, 1, cover))
         .mul(visible)
       const localY = shapeAt(shapeIndex.add(1)).mul(height)
 

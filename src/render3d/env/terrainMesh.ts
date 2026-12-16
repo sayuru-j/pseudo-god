@@ -1,9 +1,10 @@
 import * as THREE from 'three/webgpu'
-import { color, mix, normalWorld, normalWorldGeometry, positionWorld, smoothstep, texture, vec3 } from 'three/tsl'
+import { Fn, If, color, mix, normalWorld, normalWorldGeometry, positionWorld, smoothstep, texture, vec3, vec4 } from 'three/tsl'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import { SEA_LEVEL } from './terrain'
 import { Palette } from '../palette'
+import { debugWaterEnabled } from './waterSurface'
 
 function debugLightOn(): boolean {
   try {
@@ -57,6 +58,26 @@ export class TerrainMesh {
       shadowNode: shadowMix,
       shadowTintNode: mix(shoreTint, color(Palette.grassShadow).mul(light.shadowColor.b), turf).rgb,
     })
+    if (!debugWaterEnabled()) {
+      const ground = this.material.outputNode as THREE.Node<'vec4'>
+      const fog = ctx.fog
+      this.material.outputNode = Fn(() => {
+        const dry = ground.toVar()
+        const aboveSea = positionWorld.y.sub(SEA_LEVEL)
+        const surf = ctx.terrain.shoreWashNode(positionWorld.xz, aboveSea)
+        const rgb = dry.rgb.toVar()
+        If(surf.z.greaterThan(0.001).and(aboveSea.lessThan(0.48)), () => {
+          const damp = smoothstep(0, 0.28, aboveSea).oneMinus().mul(surf.z)
+          const sand = dry.rgb.mul(mix(1, 0.84, damp))
+          const water = mix(ctx.terrain.waterColorNode(positionWorld.xz), fog.color, fog.strength)
+          const foam = mix(color(Palette.seaFoam), fog.color, fog.strength)
+          const opacity = mix(1, 0.66, smoothstep(0.02, 0.28, aboveSea))
+          const wash = mix(sand, water, surf.x.mul(opacity))
+          rgb.assign(mix(wash, foam, surf.y))
+        })
+        return vec4(rgb, dry.a)
+      })()
+    }
   }
 
   /** (Re)build the mesh from the terrain's current height field. */
