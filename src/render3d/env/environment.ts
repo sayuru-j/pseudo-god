@@ -57,6 +57,8 @@ export interface EnvSyncExtras {
   forceDayCycle?: boolean
   raining?: boolean
   storming?: boolean
+  /** Dark sky / storm mood without rain (god Thunder). */
+  thundering?: boolean
   /** Not produced by the sim yet: snow stays off unless this is true. */
   snowing?: boolean
 }
@@ -490,8 +492,12 @@ export class Environment {
         this.dayCycles?.setGameHours(extras.gameHours, extras.forceDayCycle === true)
       }
       const storming = extras.storming === true
+      const thundering = extras.thundering === true
+      // Storm rains; thunder alone is dry lightning + dark sky.
       const raining = extras.raining === true || storming
-      this.dayCycles?.setStorm(storming ? 1 : raining ? 0.5 : 0)
+      this.dayCycles?.setStorm(
+        storming ? 1 : thundering ? 0.75 : raining ? 0.5 : 0,
+      )
       this.rainLines?.setWeather(raining, storming, extras.snowing === true)
       this.snow?.setSnowing(extras.snowing === true)
     }

@@ -41,6 +41,8 @@ export interface UiCallbacks {
   onEmptyInventory?: () => void;
   /** God typed (or picked) a line to the man. */
   onGodChat?: (text: string) => void;
+  /** God weather override (visual + ambience). */
+  onGodWeather?: (mode: GodWeatherMode) => void;
   onSave?: () => void;
   onLoadFile?: (file: File) => void;
   /** Toggle clean Recording Mode (R). */
@@ -61,6 +63,29 @@ export interface UiCallbacks {
 }
 
 export type UiQuality = 'low' | 'high';
+
+/** God-panel weather override (Thunder = lightning, no rain). */
+export type GodWeatherMode = 'auto' | 'clear' | 'rain' | 'thunder' | 'storm';
+
+const GOD_WEATHER_ICONS: Record<GodWeatherMode, string> = {
+  auto: '/ui/weather_auto.png',
+  clear: '/ui/weather_clear.png',
+  rain: '/ui/weather_rain.png',
+  thunder: '/ui/weather_thunder.png',
+  storm: '/ui/weather_storm.png',
+};
+
+const GOD_WEATHER_LABELS: Record<GodWeatherMode, string> = {
+  auto: 'Auto',
+  clear: 'Clear',
+  rain: 'Rain',
+  thunder: 'Thunder',
+  storm: 'Storm',
+};
+
+function weatherOptLabel(mode: GodWeatherMode): string {
+  return `<img class="god-weather-opt-icon" src="${GOD_WEATHER_ICONS[mode]}" alt="" draggable="false" /><span>${GOD_WEATHER_LABELS[mode]}</span>`;
+}
 
 export interface UiOptions {
   quality?: UiQuality;
@@ -97,6 +122,11 @@ export class Ui {
   private strikeBtn: HTMLButtonElement | null = null;
   private pingBtn: HTMLButtonElement | null = null;
   private emptyBtn: HTMLButtonElement | null = null;
+  private weatherToggles: HTMLButtonElement[] = [];
+  private weatherMenu: HTMLElement | null = null;
+  private weatherMenuAnchor: HTMLElement | null = null;
+  private godWeather: GodWeatherMode = 'auto';
+  private onGodWeather: ((mode: GodWeatherMode) => void) | null = null;
   private godChatLog: HTMLElement | null = null;
   private godChatInput: HTMLInputElement | null = null;
   private godChatDock: HTMLElement | null = null;
@@ -181,9 +211,14 @@ export class Ui {
             <h2 id="hud-inventory-heading" class="inventory-heading">Inventory</h2>
             ${
               GOD_MODE
-                ? `<button type="button" class="play-inv-toggle god-chat-inv-btn" data-god-chat-open title="Speak to him" aria-label="Speak to him" aria-controls="god-chat-dock">
-              <img class="play-inv-icon" src="/ui/god_chat_icon.png" alt="" draggable="false" />
-            </button>`
+                ? `<div class="inventory-god-icons">
+              <button type="button" class="play-inv-toggle god-chat-inv-btn" data-god-chat-open title="Speak to him" aria-label="Speak to him" aria-controls="god-chat-dock">
+                <img class="play-inv-icon" src="/ui/god_chat_icon.png" alt="" draggable="false" />
+              </button>
+              <button type="button" class="play-inv-toggle god-weather-inv-btn" data-god-weather-toggle title="Weather (Auto)" aria-label="Weather" aria-expanded="false">
+                <img class="play-inv-icon" data-god-weather-icon src="/ui/weather_auto.png" alt="" draggable="false" />
+              </button>
+            </div>`
                 : ''
             }
           </div>
@@ -262,6 +297,7 @@ export class Ui {
                       <option value="clear">Clear</option>
                       <option value="cloudy">Cloudy</option>
                       <option value="rain">Rain</option>
+                      <option value="thunder">Thunder</option>
                       <option value="storm">Storm</option>
                     </select>
                   </label>
@@ -298,6 +334,22 @@ export class Ui {
     parent.appendChild(this.root);
 
     if (GOD_MODE) {
+      this.weatherMenu = document.createElement('div');
+      this.weatherMenu.id = 'god-weather-panel';
+      this.weatherMenu.className = 'god-weather-menu';
+      this.weatherMenu.dataset.godWeatherMenu = '';
+      this.weatherMenu.hidden = true;
+      this.weatherMenu.setAttribute('role', 'group');
+      this.weatherMenu.setAttribute('aria-label', 'Weather');
+      this.weatherMenu.innerHTML = `
+        <button type="button" data-god-weather-opt="auto">${weatherOptLabel('auto')}</button>
+        <button type="button" data-god-weather-opt="clear">${weatherOptLabel('clear')}</button>
+        <button type="button" data-god-weather-opt="rain">${weatherOptLabel('rain')}</button>
+        <button type="button" data-god-weather-opt="thunder">${weatherOptLabel('thunder')}</button>
+        <button type="button" data-god-weather-opt="storm">${weatherOptLabel('storm')}</button>
+      `;
+      parent.appendChild(this.weatherMenu);
+
       this.godChatDock = document.createElement('aside');
       this.godChatDock.id = 'god-chat-dock';
       this.godChatDock.hidden = true;
@@ -414,6 +466,37 @@ export class Ui {
       this.emptyBtn.addEventListener('click', () => {
         callbacks.onEmptyInventory!();
       });
+    }
+
+    if (this.weatherMenu && callbacks.onGodWeather) {
+      this.onGodWeather = callbacks.onGodWeather;
+      this.bindWeatherToggle(
+        this.root.querySelector<HTMLButtonElement>('[data-god-weather-toggle]'),
+      );
+      this.weatherMenu.querySelectorAll<HTMLButtonElement>('[data-god-weather-opt]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const mode = btn.dataset.godWeatherOpt as GodWeatherMode | undefined;
+          if (!mode || !(mode in GOD_WEATHER_ICONS)) return;
+          this.setGodWeather(mode);
+          this.setWeatherMenuOpen(false, true);
+          this.onGodWeather?.(mode);
+        });
+      });
+      this.weatherMenu.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.setWeatherMenuOpen(false, true);
+        }
+      });
+      document.addEventListener('click', (e) => {
+        if (e.target instanceof Node && !this.weatherMenu?.contains(e.target)) {
+          this.setWeatherMenuOpen(false);
+        }
+      });
+      window.addEventListener('resize', () => this.positionWeatherMenu());
+      this.syncWeatherToggle();
     }
 
     const openChatBtns = [
@@ -831,6 +914,89 @@ export class Ui {
   setEmptyEnabled(on: boolean): void {
     if (!this.emptyBtn) return;
     this.emptyBtn.disabled = !on;
+  }
+
+  setGodWeather(mode: GodWeatherMode): void {
+    this.godWeather = mode;
+    this.syncWeatherToggle();
+  }
+
+  getGodWeather(): GodWeatherMode {
+    return this.godWeather;
+  }
+
+  /** Extra weather icon (play-inventory toolbar). */
+  bindWeatherToggle(btn: HTMLButtonElement | null): void {
+    if (!btn || !this.weatherMenu || !this.onGodWeather) return;
+    if (this.weatherToggles.includes(btn)) return;
+    this.weatherToggles.push(btn);
+    btn.setAttribute('aria-controls', this.weatherMenu.id);
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter') e.stopPropagation();
+    });
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const open = this.weatherMenu!.hasAttribute('hidden') || this.weatherMenuAnchor !== btn;
+      if (open) this.weatherMenuAnchor = btn;
+      this.setWeatherMenuOpen(open);
+    });
+    this.syncWeatherToggle();
+  }
+
+  private setWeatherMenuOpen(open: boolean, restoreFocus = false): void {
+    if (!this.weatherMenu) return;
+    const anchor = this.weatherMenuAnchor;
+    this.weatherMenu.hidden = !open;
+    if (open) {
+      this.positionWeatherMenu();
+      this.weatherMenu.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+        ?.focus({ preventScroll: true });
+    } else {
+      this.weatherMenuAnchor = null;
+      if (restoreFocus) anchor?.focus({ preventScroll: true });
+    }
+    for (const btn of this.weatherToggles) {
+      btn.setAttribute('aria-expanded', open && this.weatherMenuAnchor === btn ? 'true' : 'false');
+      btn.classList.toggle('is-open', open && this.weatherMenuAnchor === btn);
+    }
+  }
+
+  private positionWeatherMenu(): void {
+    const menu = this.weatherMenu;
+    const anchor = this.weatherMenuAnchor;
+    if (!menu || menu.hidden || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const margin = 8;
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const above = rect.top - height - margin;
+    const left = rect.left + (rect.width - width) / 2;
+    menu.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
+    const top = above >= margin ? above : rect.bottom + margin;
+    menu.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+  }
+
+  private syncWeatherToggle(): void {
+    const mode = this.godWeather;
+    const label = GOD_WEATHER_LABELS[mode];
+    const icon = GOD_WEATHER_ICONS[mode];
+    for (const btn of this.weatherToggles) {
+      btn.title = `Weather (${label})`;
+      btn.setAttribute('aria-label', btn.title);
+      btn.classList.toggle('active', mode !== 'auto');
+      const img =
+        btn.querySelector<HTMLImageElement>('[data-god-weather-icon]') ??
+        btn.querySelector<HTMLImageElement>('img.play-inv-icon');
+      if (img) img.src = icon;
+    }
+    this.weatherMenu
+      ?.querySelectorAll<HTMLButtonElement>('[data-god-weather-opt]')
+      .forEach((btn) => {
+        const selected = btn.dataset.godWeatherOpt === mode;
+        btn.classList.toggle('active', selected);
+        btn.setAttribute('aria-pressed', String(selected));
+      });
   }
 
   /** Append a line to the god ↔ man chat transcript. */

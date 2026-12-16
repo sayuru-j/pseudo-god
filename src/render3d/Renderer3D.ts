@@ -553,6 +553,7 @@ export class Renderer3D {
   private emptyPlayInvSlots: HTMLUListElement | null = null;
   /** God-mode chat open (from inventory icon). */
   private onGodChatOpen: (() => void) | null = null;
+  private onGodWeatherBind: ((btn: HTMLButtonElement) => void) | null = null;
   private emptyPlayCornerEl: HTMLDivElement | null = null;
   private emptyPlayMuteBtn: HTMLButtonElement | null = null;
   private emptyPlaySettingsBtn: HTMLButtonElement | null = null;
@@ -969,6 +970,14 @@ export class Renderer3D {
     this.ensurePlayInvChatButton();
   }
 
+  /** Wire the play-inventory weather icon (god weather popover). */
+  setGodWeatherBindHandler(
+    handler: ((btn: HTMLButtonElement) => void) | null,
+  ): void {
+    this.onGodWeatherBind = handler;
+    this.ensurePlayInvWeatherButton();
+  }
+
   private ensurePlayInvChatButton(): void {
     if (!this.onGodChatOpen || !this.emptyPlayInvRoot) return;
     const toolbar = this.emptyPlayInvRoot.querySelector('.play-inv-toolbar');
@@ -989,6 +998,23 @@ export class Renderer3D {
       this.onGodChatOpen?.();
     });
     toolbar.appendChild(chatBtn);
+  }
+
+  private ensurePlayInvWeatherButton(): void {
+    if (!this.onGodWeatherBind || !this.emptyPlayInvRoot) return;
+    const toolbar = this.emptyPlayInvRoot.querySelector('.play-inv-toolbar');
+    if (!toolbar || toolbar.querySelector('[data-god-weather-toggle]')) return;
+    const weatherBtn = document.createElement('button');
+    weatherBtn.type = 'button';
+    weatherBtn.className = 'play-inv-toggle god-weather-inv-btn';
+    weatherBtn.title = 'Weather (Auto)';
+    weatherBtn.setAttribute('aria-label', 'Weather');
+    weatherBtn.setAttribute('aria-expanded', 'false');
+    weatherBtn.dataset.godWeatherToggle = '';
+    weatherBtn.innerHTML =
+      '<img class="play-inv-icon" data-god-weather-icon src="/ui/weather_auto.png" alt="" draggable="false" />';
+    toolbar.appendChild(weatherBtn);
+    this.onGodWeatherBind(weatherBtn);
   }
 
   /** Swap in the Play island and hand movement control to the player. */
@@ -2212,6 +2238,7 @@ export class Renderer3D {
     this.emptyPlayInvPanel = panel;
     this.emptyPlayInvSlots = slots;
     this.ensurePlayInvChatButton();
+    this.ensurePlayInvWeatherButton();
   }
 
   private ensureEmptyPlayCornerUi(): void {
@@ -3387,7 +3414,15 @@ export class Renderer3D {
       }
       if (s.weather && s.weather !== 'auto') {
         const storm =
-          s.weather === 'storm' ? 1 : s.weather === 'rain' ? 0.55 : s.weather === 'cloudy' ? 0.35 : 0;
+          s.weather === 'storm'
+            ? 1
+            : s.weather === 'thunder'
+              ? 0.75
+              : s.weather === 'rain'
+                ? 0.55
+                : s.weather === 'cloudy'
+                  ? 0.35
+                  : 0;
         cycles.setStorm(storm);
       }
     }

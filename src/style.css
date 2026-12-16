@@ -409,17 +409,32 @@ body {
 }
 
 /* HUD inventory: same icon button, scaled to the heading row. */
-.inventory-heading-row .god-chat-inv-btn.play-inv-toggle {
+.inventory-heading-row .god-chat-inv-btn.play-inv-toggle,
+.inventory-heading-row .god-weather-inv-btn.play-inv-toggle {
   flex: 0 0 auto;
   width: 36px;
   height: 36px;
   filter: drop-shadow(0 1px 3px rgb(0 0 0 / 40%));
 }
 
-.inventory-heading-row .god-chat-inv-btn .play-inv-icon {
+.inventory-heading-row .god-chat-inv-btn .play-inv-icon,
+.inventory-heading-row .god-weather-inv-btn .play-inv-icon {
   width: 28px;
   height: 28px;
   margin: 4px auto;
+}
+
+.inventory-god-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.god-weather-inv-btn.active,
+.god-weather-inv-btn.is-open,
+.god-weather-inv-btn[aria-expanded='true'] {
+  filter: drop-shadow(0 2px 6px rgb(235 194 114 / 55%)) brightness(1.08);
 }
 
 .inventory {
@@ -658,6 +673,65 @@ body {
 .god-panel [data-god-empty]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.god-weather-menu {
+  --weather-width: min(23rem, calc(100vw - 16px));
+  position: fixed;
+  z-index: 70;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: center;
+  width: var(--weather-width);
+  aspect-ratio: 1892 / 411;
+  padding-inline: calc(var(--weather-width) * 0.0225);
+  /* Match the painted sockets after trimming the transparent outer canvas. */
+  background: url('/ui/weather_panel/weather_panel.png') center / 108% 124% no-repeat;
+  filter: drop-shadow(0 6px 10px rgb(10 8 6 / 55%));
+}
+
+.god-weather-menu[hidden] {
+  display: none;
+}
+
+.god-weather-menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  aspect-ratio: 1;
+  font: 600 clamp(0.59rem, 2.65vw, 0.7rem)/1 var(--font-display);
+  color: #fff1d6;
+  text-shadow: 0 1px 2px #14110d;
+  background: url('/ui/weather_panel/weather_slot.png') center / 111% no-repeat;
+  border: 0;
+  border-radius: 18%;
+  padding: 3px 0 2px;
+  cursor: pointer;
+}
+
+.god-weather-opt-icon {
+  width: 53%;
+  height: 53%;
+  object-fit: contain;
+  flex: 0 0 auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+.god-weather-menu button:hover {
+  filter: brightness(1.19);
+}
+
+.god-weather-menu button[aria-pressed='true'] {
+  background-image: url('/ui/weather_panel/weather_slot_active.png');
+}
+
+.god-weather-menu button:focus-visible {
+  outline: 2px solid #f4d396;
+  outline-offset: -3px;
 }
 
 #god-chat-dock {
@@ -1309,6 +1383,7 @@ body {
 #app.app-menu #vid-toolbar,
 #app.app-menu #vid-rec-badge,
 #app.app-menu #god-chat-dock,
+#app.app-menu #god-weather-panel,
 #app.app-story-play #hud,
 #app.app-story-play #minimap,
 #app.app-story-play #vid-toolbar[hidden],
@@ -1348,6 +1423,7 @@ body {
 #app.app-exit #play-corner,
 #app.app-exit #play-inventory,
 #app.app-exit #god-chat-dock,
+#app.app-exit #god-weather-panel,
 #app.app-exit #play-action-bar,
 #app.app-exit #play-default-actions,
 #app.app-exit #play-sick-icon,
@@ -1365,6 +1441,7 @@ body {
 #app.app-settings #hover-label,
 #app.app-settings #thought-bubble,
 #app.app-settings #god-chat-dock,
+#app.app-settings #god-weather-panel,
 #app.app-settings #vid-toolbar,
 #app.app-settings #vid-rec-badge,
 #app.app-settings #play-clock,

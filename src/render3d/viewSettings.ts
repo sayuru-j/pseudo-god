@@ -3,7 +3,7 @@ import type { EnvQuality } from './env/context'
 
 const STORAGE_KEY = 'totpg.viewSettings.v1'
 
-export type WeatherPreview = 'auto' | 'clear' | 'cloudy' | 'rain' | 'storm'
+export type WeatherPreview = 'auto' | 'clear' | 'cloudy' | 'rain' | 'thunder' | 'storm'
 export type TimeMode = 'auto' | DayPresetName | 'manual'
 
 export interface ViewSettings {

@@ -40,7 +40,7 @@ import {
   type StoryMap,
 } from '../story/types';
 import { replyToGod } from '../godChat';
-import { GOD_MODE, Ui } from '../ui';
+import { GOD_MODE, Ui, type GodWeatherMode } from '../ui';
 import {
   readDebugGodFlag,
   readDebugPingFlag,
@@ -71,6 +71,7 @@ import {
   loadViewSettings,
   saveViewSettings,
   type ViewSettings,
+  type WeatherPreview,
 } from './viewSettings';
 
 declare global {
@@ -227,6 +228,10 @@ export async function runRenderer3D(
   let diedLogged = false;
   let strikeMode = false;
   let pingMode = false;
+  /** God-panel weather override; `auto` defers to View / sim. */
+  let godWeather: GodWeatherMode = 'auto';
+  let godThunderAcc = 0;
+  let godThunderNext = 4;
   const debugPing = readDebugPingFlag();
   const debugGod = readDebugGodFlag();
   let pendingTilesDirty = false;
@@ -485,6 +490,14 @@ export async function runRenderer3D(
             );
           }
         : undefined,
+      onGodWeather: GOD_MODE
+        ? (mode) => {
+            godWeather = mode;
+            ui.setGodWeather(mode);
+            godThunderAcc = 0;
+            godThunderNext = 1.2 + Math.random() * 2;
+          }
+        : undefined,
       onGodChat: GOD_MODE
         ? (text) => {
             const reply = replyToGod(text, {
@@ -564,6 +577,7 @@ export async function runRenderer3D(
   ui.setMuted(gameAudio.muted);
   if (GOD_MODE) {
     view.setGodChatOpenHandler(() => ui.toggleGodChat());
+    view.setGodWeatherBindHandler((btn) => ui.bindWeatherToggle(btn));
   }
   view.setEmptyPlayDiscoveryHandlers({
     onReset: () => ui.clearLog(),
@@ -2154,15 +2168,31 @@ export async function runRenderer3D(
         : { x: 0, y: 0 };
     prevPos = { x: cur.x, y: cur.y };
     const simStorm = sim.weather.isStorming(sim.gameHours);
-    const weather = viewSettings.weather;
-    const storming =
-      weather === 'auto'
-        ? simStorm
-        : weather === 'storm';
-    const raining =
-      weather === 'auto'
-        ? simStorm
-        : weather === 'rain' || weather === 'storm';
+    const { raining, storming, thundering } = resolveWeatherFlags(
+      simStorm,
+      viewSettings.weather,
+      godWeather,
+    );
+    if (
+      (godWeather === 'thunder' ||
+        godWeather === 'storm' ||
+        (godWeather === 'auto' &&
+          (viewSettings.weather === 'thunder' || viewSettings.weather === 'storm'))) &&
+      (thundering || storming) &&
+      !pauseMenu.isOpen()
+    ) {
+      godThunderAcc += dt;
+      if (godThunderAcc >= godThunderNext) {
+        godThunderAcc = 0;
+        godThunderNext = (storming ? 2.5 : 4.5) + Math.random() * (storming ? 5 : 8);
+        const p = sim.man.renderPos();
+        view.strikeLightning(
+          p.x + (Math.random() - 0.5) * 12,
+          p.y + (Math.random() - 0.5) * 12,
+        );
+        gameAudio.playThunder(0.3 + Math.random() * 0.45, storming ? 0.48 : 0.28);
+      }
+    }
     if (emptyPlayActive) {
       let ix = 0;
       let iz = 0;
@@ -2191,6 +2221,7 @@ export async function runRenderer3D(
         gameHours: displayHours,
         raining,
         storming,
+        thundering,
         snowing: false,
         ...extrasOverride,
       },
@@ -2199,7 +2230,7 @@ export async function runRenderer3D(
     syncAmbienceFromWorld(sim.world, sim.man.x, sim.man.y, {
       gameHours: displayHours,
       raining,
-      storming,
+      storming: storming || thundering,
       windStrength: viewSettings.windStrength,
     });
     if (storyPoisoned) view.showStoryPoisonToast();
@@ -2280,6 +2311,29 @@ function nearestTileDist(
 function proximityAmount(dist: number | null, scale: number): number {
   if (dist == null) return 0;
   return Math.exp(-dist / scale);
+}
+
+/** God weather wins over View preview; both win over sim storm. */
+function resolveWeatherFlags(
+  simStorm: boolean,
+  viewWeather: WeatherPreview,
+  god: GodWeatherMode,
+): { raining: boolean; storming: boolean; thundering: boolean } {
+  const mode: WeatherPreview | GodWeatherMode =
+    god !== 'auto' ? god : viewWeather;
+  if (mode === 'auto') {
+    return { raining: simStorm, storming: simStorm, thundering: false };
+  }
+  if (mode === 'clear' || mode === 'cloudy') {
+    return { raining: false, storming: false, thundering: false };
+  }
+  if (mode === 'rain') {
+    return { raining: true, storming: false, thundering: false };
+  }
+  if (mode === 'thunder') {
+    return { raining: false, storming: false, thundering: true };
+  }
+  return { raining: true, storming: true, thundering: true };
 }
 
 function syncAmbienceFromWorld(
