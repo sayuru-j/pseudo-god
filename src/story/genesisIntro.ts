@@ -6,6 +6,8 @@ const LINE_MS = 3000;
 const GIFT_INTERVAL_MS = 1200;
 const HOLD_MS = 2000;
 const REVEAL_MS = 780;
+/** Full-screen fade into gameplay after gifts fly / on skip. */
+const EXIT_MS = 1100;
 
 /** Story presentation only. The caller holds the clock and starts the story on completion. */
 export class GenesisIntro {
@@ -39,11 +41,12 @@ export class GenesisIntro {
 
     const previousFocus = document.activeElement;
     let timer: ReturnType<typeof setTimeout>;
-    const finish = (): void => {
+    let exiting = false;
+    const reduceMotion = (): boolean =>
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const exitMs = (): number => (reduceMotion() ? 1 : EXIT_MS);
+    const teardown = (): void => {
       if (this.root !== root) return;
-      clearTimeout(timer);
-      gameAudio.stopDialogueClip();
-      window.removeEventListener('keydown', keydown, true);
       root.remove();
       this.root = null;
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
@@ -51,15 +54,33 @@ export class GenesisIntro {
       }
       complete();
     };
+    /** Fade the veil into play, then start the story. */
+    const finish = (): void => {
+      if (this.root !== root || exiting) return;
+      exiting = true;
+      clearTimeout(timer);
+      gameAudio.stopDialogueClip();
+      window.removeEventListener('keydown', keydown, true);
+      root.style.pointerEvents = 'none';
+      // Natural end already dissolved via is-revealing — just hand off.
+      if (root.classList.contains('is-revealing')) {
+        timer = setTimeout(teardown, exitMs());
+        return;
+      }
+      // Skip / early exit: fade the black screen into the world.
+      root.classList.add('is-exiting');
+      timer = setTimeout(teardown, exitMs());
+    };
     const keydown = (event: KeyboardEvent): void => {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (['Escape', 'Enter', ' '].includes(event.key) && !event.repeat) finish();
     };
     const fly = (): void => {
+      if (exiting) return;
       root.classList.add('is-revealing');
       const anchor = target()?.getBoundingClientRect();
-      if (anchor?.width && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (anchor?.width && !reduceMotion()) {
         gifts.forEach((gift) => {
           const start = gift.getBoundingClientRect();
           const x = anchor.left + anchor.width / 2 - start.left - start.width / 2;
@@ -70,7 +91,8 @@ export class GenesisIntro {
           ], { duration: REVEAL_MS, easing: 'cubic-bezier(0.52, 0, 0.32, 1)', fill: 'forwards' });
         });
       }
-      timer = setTimeout(finish, REVEAL_MS);
+      // Hold until the black veil has faded into gameplay.
+      timer = setTimeout(finish, exitMs());
     };
     const revealGift = (index: number): void => {
       if (index === 0) root.classList.add('is-giving');

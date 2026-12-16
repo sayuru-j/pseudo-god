@@ -1617,7 +1617,24 @@ export async function runRenderer3D(
     }
     lastAutosaveHour = Math.floor(sim.gameHours);
     if (introduce) {
-      genesisIntro.play(appRoot, genesis, () => playSidebar.querySelector('summary'), startOpening);
+      // Hold the world still until Genesis hands off to opening dialogue.
+      if (sim.man.alive) sim.man.action = 'sleep';
+      view.setForcedManAnim('sleep', { silent: true });
+      genesisIntro.play(
+        appRoot,
+        genesis,
+        () => playSidebar.querySelector('summary'),
+        () => {
+          startOpening();
+          // Opening VO keeps the sleep hold; otherwise release into play.
+          if (!storyIntroHold) {
+            view.setForcedManAnim(null);
+            if (sim.man.alive && sim.man.action === 'sleep') {
+              sim.man.action = 'idle';
+            }
+          }
+        },
+      );
     }
   };
 
@@ -2340,12 +2357,17 @@ export async function runRenderer3D(
       view.setCameraFraming({ baseRatio });
     }
 
-    if (storyIntroHold && sim.man.alive) {
+    const genesisHold = genesisIntro.active;
+    if ((storyIntroHold || genesisHold) && sim.man.alive) {
       sim.man.action = 'sleep';
     }
 
+    // Genesis + opening VO: no sim minutes, no story timeline, no clock advance.
     const simRunning =
-      !paused && !pauseMenu.isOpen() && !storyIntroHold && !genesisIntro.active;
+      !paused &&
+      !pauseMenu.isOpen() &&
+      !storyIntroHold &&
+      !genesisHold;
     let storyPoisoned = false;
     if (simRunning && speed > 0 && sim.man.alive) {
       hourAcc += realMsToGameHours(dtMs * speed);
@@ -2398,12 +2420,14 @@ export async function runRenderer3D(
       viewSettings.weather,
       godWeather,
     );
-    if (!pauseMenu.isOpen()) syncWeatherThunder(dt, storming, thundering);
+    if (!pauseMenu.isOpen() && !genesisHold) {
+      syncWeatherThunder(dt, storming, thundering);
+    }
     if (emptyPlayActive) syncManualMoveInput();
 
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
-    // Esc panel: freeze visuals (mixer / loco / day particles) like Manual Play.
-    const viewDt = pauseMenu.isOpen() ? 0 : dt;
+    // Esc / Genesis: freeze visuals (mixer / loco / day particles).
+    const viewDt = pauseMenu.isOpen() || genesisHold ? 0 : dt;
     const displayHours = sim.gameHours + hourAcc;
     view.sync(
       sim.man,

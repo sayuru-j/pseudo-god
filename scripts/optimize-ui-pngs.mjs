@@ -11,6 +11,7 @@ const root = path.resolve('public/ui')
 const RULES = [
   { test: (f) => /weather_(auto|clear|rain|thunder|storm)\.png$/i.test(f), max: 256 },
   { test: (f) => /god_chat_icon\.png$/i.test(f), max: 256 },
+  { test: (f) => /genesis[/\\](voice|senses|body|instinct|memory)\.png$/i.test(f), max: 256 },
   { test: (f) => /chat_panel[/\\](send_button|man_avatar|god_avatar)\.png$/i.test(f), max: 256 },
   { test: (f) => /weather_panel[/\\]weather_slot(_active)?\.png$/i.test(f), max: 256 },
   {
