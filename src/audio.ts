@@ -499,6 +499,28 @@ export class GameAudio {
     }
   }
 
+  /** Fetch + decode a dialogue clip into cache (no play). */
+  async preloadDialogueUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    if (!trimmed || this.muted) return;
+    await this.unlock();
+    if (!this.ctx) return;
+    if (this.ctx.state !== 'running') {
+      await this.waitUntilRunning(6000);
+      await this.unlock();
+    }
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    if (this.dialogueCache.has(trimmed)) return;
+    const res = await fetch(trimmed);
+    if (!res.ok) {
+      throw new Error(`Dialogue audio HTTP ${res.status}: ${trimmed}`);
+    }
+    const raw = await res.arrayBuffer();
+    const buffer = await ctx.decodeAudioData(raw.slice(0));
+    this.dialogueCache.set(trimmed, buffer);
+  }
+
   /**
    * Play a public MP3 through the master bus (mute/volume + recorder).
    * Resolves when the clip ends or is stopped. No-ops when muted.
@@ -850,6 +872,11 @@ export class GameAudio {
 
   playChronicleWrite(): void {
     this.playChronicleCue('write');
+  }
+
+  playGenesisChime(): void {
+    if (this.muted || this.pauseSuspendDepth > 0 || this.ctx?.state !== 'running') return;
+    this.blip(660, 880, 0.27, 'sine', 0.06);
   }
 
   private playChronicleCue(kind: keyof typeof CHRONICLE_CUES): void {

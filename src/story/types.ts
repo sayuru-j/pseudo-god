@@ -95,6 +95,7 @@ export interface LoadedStory {
   startHours: number;
   map: StoryMap;
   timeline: StoryTimelineEvent[];
+  genesis?: StoryGenesis;
 }
 
 export class StoryLoadError extends Error {
@@ -103,3 +104,4 @@ export class StoryLoadError extends Error {
     this.name = 'StoryLoadError';
   }
 }
+import type { StoryGenesis } from './genesis';

@@ -341,6 +341,17 @@ async function fetchJson(url: string, label: string): Promise<unknown> {
   }
 }
 
+async function loadGenesis(base: string): Promise<StoryGenesis> {
+  const url = `${base}/genesis.json`;
+  const response = await fetch(url);
+  // When served with SPA fallback, a missing story file can return index.html.
+  if (response.status === 404 || (response.ok && response.headers.get('content-type')?.startsWith('text/html'))) {
+    return DEFAULT_GENESIS;
+  }
+  if (!response.ok) throw new StoryLoadError(`Failed to load ${url} (HTTP ${response.status})`);
+  return parseGenesis(await response.json());
+}
+
 /**
  * Load `/stories/<name>/map.json` + `timeline.json`, validate, and return a pack.
  * Throws {@link StoryLoadError} with a clear message on any authoring problem.
@@ -353,9 +364,10 @@ export async function loadStory(name: string): Promise<LoadedStory> {
     );
   }
   const base = `/stories/${trimmed}`;
-  const [mapRaw, timelineRaw] = await Promise.all([
+  const [mapRaw, timelineRaw, genesis] = await Promise.all([
     fetchJson(`${base}/map.json`, `${base}/map.json`),
     fetchJson(`${base}/timeline.json`, `${base}/timeline.json`),
+    loadGenesis(base),
   ]);
   const map = parseStoryMap(mapRaw, trimmed);
   const timeline = parseStoryTimeline(timelineRaw, trimmed, map);
@@ -365,5 +377,7 @@ export async function loadStory(name: string): Promise<LoadedStory> {
     startHours: map.startHours,
     map,
     timeline,
+    genesis,
   };
 }
+import { DEFAULT_GENESIS, parseGenesis, type StoryGenesis } from './genesis';

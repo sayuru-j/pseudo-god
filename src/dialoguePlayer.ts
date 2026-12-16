@@ -52,12 +52,13 @@ function toPublicUrl(audio: string): string {
   if (!raw) return '';
   if (/^https?:\/\//i.test(raw)) return raw;
   // Encode each path segment so spaces / ellipses in filenames work.
+  // Keep commas literal — Vite on Windows 404/SPA-falls-back on %2C.
   const path = raw.startsWith('/') ? raw.slice(1) : raw;
   return (
     '/' +
     path
       .split('/')
-      .map((seg) => encodeURIComponent(seg))
+      .map((seg) => encodeURIComponent(seg).replace(/%2C/gi, ','))
       .join('/')
   );
 }

@@ -1,0 +1,11 @@
+{
+  "line": "I gave him a mind, a body and a voice. Nothing else.",
+  "audio": "sounds/pseudo_god/I gave him a mind a body and a voice. Nothing else.mp3",
+  "gifts": [
+    { "id": "voice", "label": "Voice", "desc": "He can think in words", "icon": "ui/genesis/voice.png" },
+    { "id": "senses", "label": "Senses", "desc": "He feels cold, dark, hunger, thirst, pain", "icon": "ui/genesis/senses.png" },
+    { "id": "body", "label": "Body", "desc": "Walk, look, pick up, eat, sleep", "icon": "ui/genesis/body.png" },
+    { "id": "instinct", "label": "Instinct", "desc": "Stay alive, avoid pain, be curious", "icon": "ui/genesis/instinct.png" },
+    { "id": "memory", "label": "Memory", "desc": "He remembers what happened", "icon": "ui/genesis/memory.png" }
+  ]
+}

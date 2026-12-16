@@ -107,6 +107,7 @@ export class Ui {
   private seedEl: HTMLElement;
   private logEl: HTMLElement;
   private playLog: HTMLDetailsElement | null = null;
+  private storyChronicle = false;
   private playLogBadge: HTMLSpanElement | null = null;
   private unreadDiscoveries = 0;
   private readonly discoveryToast: HTMLElement;
@@ -1156,7 +1157,7 @@ export class Ui {
     this.clearDiscoveryToast();
   }
 
-  setPlayLog(parent: HTMLElement | null): void {
+  setPlayLog(parent: HTMLElement | null, gifts?: readonly GenesisGift[]): void {
     if (parent && !this.playLog) {
       const details = document.createElement('details');
       details.id = 'play-story-log';
@@ -1170,7 +1171,7 @@ export class Ui {
       details.addEventListener('toggle', () => {
         if (this.playLog === details && details.open) this.setUnreadDiscoveries(0);
       });
-      details.append(title, this.logEl);
+      details.append(title);
       parent.appendChild(details);
       this.playLog = details;
       this.playLogBadge = badge;
@@ -1179,22 +1180,58 @@ export class Ui {
       this.playLog.remove();
       this.playLog = null;
       this.playLogBadge = null;
+      const wasChronicle = this.storyChronicle;
+      this.storyChronicle = false;
+      if (wasChronicle) {
+        this.logEntries = this.logEntries.slice(0, 200);
+        this.renderLogEntries();
+      }
       this.unreadDiscoveries = 0;
       this.clearDiscoveryToast();
     }
+    const details = this.playLog;
+    if (!parent || !details) return;
+    const wasChronicle = this.storyChronicle;
+    this.storyChronicle = gifts !== undefined;
+    details.classList.toggle('has-story-chronicle', this.storyChronicle);
+    const title = details.querySelector('summary')!;
+    title.firstChild!.textContent = gifts ? 'Chronicle' : 'Discoveries';
+    if (gifts) {
+      const sections = document.createElement('div');
+      sections.className = 'story-chronicle';
+      const given = document.createElement('section');
+      given.className = 'chronicle-given';
+      const givenTitle = document.createElement('h2');
+      givenTitle.textContent = 'Given';
+      const givenList = document.createElement('ul');
+      givenList.append(...gifts.map(createGenesisGift));
+      given.append(givenTitle, givenList);
+      const discovered = document.createElement('section');
+      const discoveredTitle = document.createElement('h2');
+      discoveredTitle.textContent = 'Discovered';
+      discovered.append(discoveredTitle, this.logEl);
+      sections.append(given, discovered);
+      details.replaceChildren(title, sections);
+    } else {
+      details.replaceChildren(title, this.logEl);
+    }
+    if (wasChronicle !== this.storyChronicle) this.renderLogEntries();
   }
 
   getLogEntries(): LogEntry[] {
     return this.logEntries.slice();
   }
 
-  /** Replace discovery log from a saved game (newest first in DOM). */
+  /** Saved entries are newest first, independently of presentation. */
   restoreLog(entries: LogEntry[]): void {
     this.clearLog();
     this.logEntries = entries.slice(0, 200);
-    for (const e of this.logEntries) {
-      this.logEl.appendChild(this.makeLogLi(e));
-    }
+    this.renderLogEntries();
+  }
+
+  private renderLogEntries(): void {
+    const entries = this.storyChronicle ? [...this.logEntries].reverse() : this.logEntries;
+    this.logEl.replaceChildren(...entries.map((entry) => this.makeLogLi(entry)));
   }
 
   /** Floating label under the cursor; pass null to hide. */
@@ -1282,6 +1319,10 @@ export class Ui {
   private pushLog(kind: LogKind, clock: string, text: string): void {
     const entry: LogEntry = { kind, clock, text };
     this.logEntries.unshift(entry);
+    if (this.storyChronicle) {
+      this.logEl.appendChild(this.makeLogLi(entry));
+      return;
+    }
     if (this.logEntries.length > 200) this.logEntries.length = 200;
     this.logEl.prepend(this.makeLogLi(entry));
     while (this.logEl.children.length > 200) {
@@ -1380,3 +1421,4 @@ function parseClockValue(raw: string): number | null {
   if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
   return h + min / 60;
 }
+import { createGenesisGift, type GenesisGift } from './story/genesis';

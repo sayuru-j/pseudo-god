@@ -35,6 +35,8 @@ import { createEditorSim, EDITOR_WORLD_SEED } from '../editor/createEditorSim';
 import { EditorDocument } from '../editor/editorDocument';
 import { MapEditorPanel } from '../editor/mapEditorPanel';
 import { loadStory } from '../story/loadStory';
+import { DEFAULT_GENESIS } from '../story/genesis';
+import { GenesisIntro } from '../story/genesisIntro';
 import { loadStoryIndex } from '../story/storyIndex';
 import { StoryDirector } from '../story/storyDirector';
 import {
@@ -48,6 +50,7 @@ import {
   readDebugGodFlag,
   readDebugPingFlag,
   readFastFlag,
+  readNoIntroFlag,
   readPlayFlag,
   readRecFlag,
   readStoryFlag,
@@ -167,6 +170,7 @@ export async function runRenderer3D(
   const playSidebar = document.createElement('div');
   playSidebar.id = 'play-sidebar';
   appRoot.append(canvasHost, playSidebar);
+  const genesisIntro = new GenesisIntro();
 
   let viewSettings: ViewSettings = loadViewSettings();
   /** `?time=HH:MM` freezes the sim clock and day-cycle lighting. */
@@ -1017,7 +1021,7 @@ export async function runRenderer3D(
       editorAwaitingPing = null;
       editorDoc = null;
       editorReturnDoc = null;
-      loadFromStory(story, storyTitles.get(name));
+      loadFromStory(story, storyTitles.get(name), undefined, true);
       paused = false;
       if (cinePanel.isOpen()) {
         cinePanel.setOpen(true);
@@ -1258,7 +1262,7 @@ export async function runRenderer3D(
   const restartPlay = (): void => {
     closePauseMenu(false);
     if (activeStory) {
-      loadFromStory(activeStory, activeStoryTitle ?? undefined);
+      loadFromStory(activeStory, activeStoryTitle ?? undefined, undefined, true);
     } else {
       load(sim.seed);
     }
@@ -1533,14 +1537,22 @@ export async function runRenderer3D(
     story: LoadedStory,
     title?: string,
     publishOpening?: (event: SimStepEvent) => void,
+    showGenesis = false,
   ): void => {
     storyIntroHold = false;
     dialogue.cancel();
     dialogue.setFrozen(cinePanel.isOpen() || pauseMenu.isOpen());
     activeStory = story;
+    const genesis = story.genesis ?? DEFAULT_GENESIS;
+    const introduce = showGenesis && !editorReturnDoc && !readNoIntroFlag();
+    // Warm the Genesis VO so text + voice can start together.
+    if (introduce && genesis.audio && !gameAudio.muted) {
+      void gameAudio.preloadDialogueUrl(genesis.audio).catch(() => {});
+    }
     activeStoryTitle =
       title ?? storyTitles.get(story.name) ?? story.name;
-    storyDirector = new StoryDirector(story.timeline, story.startHours);
+    const director = new StoryDirector(story.timeline, story.startHours);
+    storyDirector = director;
     try {
       sim = createSimCore(
         story.seed,
@@ -1564,24 +1576,29 @@ export async function runRenderer3D(
     setStrikeMode(false);
     if (!publishOpening) applyTimeLock();
     const events = revealStartCore(sim);
-    const opening = storyDirector.onStart(sim);
+    const opening = introduce ? null : director.onStart(sim);
     view.setWorld(sim.world);
     view.setFollow(true);
     prevPos = null;
     ui.setStoryTitle(activeStoryTitle);
     writeStoryParam(story.name);
     ui.clearLog();
-    if (!editorReturnDoc) ui.setPlayLog(playSidebar);
+    if (!editorReturnDoc) ui.setPlayLog(playSidebar, genesis.gifts);
     ui.logMessage(
       clockLabel(sim),
       `Story “${activeStoryTitle}” · ${story.name}`,
     );
-    for (const ev of events) noteEvent(ui, sim, ev, video);
-    for (const ev of opening.events) {
-      if (publishOpening) publishOpening(ev);
-      else publishSimEvent(ev);
-    }
-    if (!publishOpening && dialogue.busy) beginStoryIntroHold();
+    const startOpening = (): void => {
+      const result = opening ?? director.onStart(sim);
+      if (introduce && result.tilesDirty) pendingTilesDirty = true;
+      for (const ev of events) noteEvent(ui, sim, ev, video);
+      for (const ev of result.events) {
+        if (publishOpening) publishOpening(ev);
+        else publishSimEvent(ev);
+      }
+      if (!publishOpening && dialogue.busy) beginStoryIntroHold();
+    };
+    if (!introduce) startOpening();
     if (editorReturnDoc) {
       pushHud(ui, sim);
     } else {
@@ -1599,6 +1616,9 @@ export async function runRenderer3D(
       view.syncStoryPlayHud(sim.man, sim.gameHours);
     }
     lastAutosaveHour = Math.floor(sim.gameHours);
+    if (introduce) {
+      genesisIntro.play(appRoot, genesis, () => playSidebar.querySelector('summary'), startOpening);
+    }
   };
 
   const publishSimEvent = (
@@ -1651,7 +1671,7 @@ export async function runRenderer3D(
     try {
       await ensureStoryTitles();
       const story = await loadStory(storyFlag);
-      loadFromStory(story);
+      loadFromStory(story, undefined, undefined, true);
     } catch (err) {
       const message =
         err instanceof StoryLoadError || err instanceof Error
@@ -2325,7 +2345,7 @@ export async function runRenderer3D(
     }
 
     const simRunning =
-      !paused && !pauseMenu.isOpen() && !storyIntroHold;
+      !paused && !pauseMenu.isOpen() && !storyIntroHold && !genesisIntro.active;
     let storyPoisoned = false;
     if (simRunning && speed > 0 && sim.man.alive) {
       hourAcc += realMsToGameHours(dtMs * speed);

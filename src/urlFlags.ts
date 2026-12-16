@@ -67,6 +67,11 @@ export function readIntroFlag(): boolean {
   }
 }
 
+/** Skip the Story Genesis overlay while keeping its Chronicle gifts. */
+export function readNoIntroFlag(): boolean {
+  return new URLSearchParams(window.location.search).get('noIntro') === '1';
+}
+
 export function readSelftestFlag(): boolean {
   try {
     const v = new URLSearchParams(window.location.search).get('selftest');
