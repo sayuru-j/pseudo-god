@@ -5,6 +5,7 @@ import { INVENTORY_SIZE } from './man';
 import { setStatMeter, statMeterMarkup } from './statMeter';
 import { ITEM_LABELS, PLACE_RECIPES, RECIPES, TOTAL_RECIPES, WORLD_RECIPES, type ItemId } from './recipes';
 import type { LogEntry, LogKind } from './save';
+import { createFindingIcon, FINDING_PLACEHOLDER, getFindingIcon } from './ui/findingIcons';
 import type { TileType } from './world';
 import { DEFAULT_SEED, TILE_LABELS } from './world';
 
@@ -863,7 +864,9 @@ export class Ui {
       if (item) {
         li.dataset.item = item;
         li.title = ITEM_LABELS[item];
-        li.textContent = ITEM_LABELS[item];
+        const label = document.createElement('span');
+        label.textContent = ITEM_LABELS[item];
+        li.append(createFindingIcon(item, 48), label);
       } else {
         li.setAttribute('aria-label', 'Empty slot');
       }
@@ -1268,11 +1271,18 @@ export class Ui {
     this.discoveryToastFrame = requestAnimationFrame(() => {
       this.discoveryToastFrame = 0;
       const lines = [...this.recentDiscoveries];
-      const visible = lines.slice(-4);
+      const visible = lines.slice(-4).map((finding) => {
+        const row = document.createElement('div');
+        row.className = 'finding-toast-row';
+        const label = document.createElement('span');
+        label.textContent = finding;
+        row.append(createFindingIcon(finding, 64), label);
+        return row;
+      });
+      this.discoveryToast.replaceChildren(...visible);
       if (lines.length > visible.length) {
-        visible.unshift(`+${lines.length - visible.length} more in Discoveries`);
+        this.discoveryToast.prepend(`+${lines.length - visible.length} more in Discoveries`);
       }
-      this.discoveryToast.textContent = visible.join('\n');
       if (this.canShowDiscoveryFeedback()) gameAudio.playDiscovery(this.majorDiscoveryInFrame);
       this.majorDiscoveryInFrame = false;
       window.clearTimeout(this.discoveryToastTimer);
@@ -1335,6 +1345,11 @@ export class Ui {
     if (entry.kind === 'msg') li.className = 'msg';
     if (entry.kind === 'event') li.className = 'event';
     li.textContent = `${entry.clock}: ${entry.text}`;
+    if (this.storyChronicle && (entry.kind === 'discovery' ||
+      (entry.kind === 'event' && getFindingIcon(entry.text) !== FINDING_PLACEHOLDER))) {
+      li.classList.add('finding-chronicle-row');
+      li.prepend(createFindingIcon(entry.text, 32));
+    }
     return li;
   }
 

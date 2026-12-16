@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { REAL_SECONDS_PER_GAME_HOUR, TILE_METERS } from '../iso';
 import { INVENTORY_SIZE, Man, RATES, type ManStats } from '../man';
 import { ITEM_LABELS, type ItemId } from '../recipes';
+import { createFindingIcon } from '../ui/findingIcons';
 import { START_GAME_HOURS } from '../simCore';
 import { setStatMeter, statMeterMarkup } from '../statMeter';
 import type { TileType } from '../world';
@@ -2566,7 +2567,7 @@ export class Renderer3D {
       const name = document.createElement('span');
       name.className = 'play-inv-name';
       name.textContent = item.label;
-      li.appendChild(name);
+      li.append(createFindingIcon(item.id, 48), name);
       if (entry) {
         const qty = document.createElement('span');
         qty.className = 'play-inv-qty';

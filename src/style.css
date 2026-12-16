@@ -475,6 +475,22 @@ body {
   font-size: 0.75rem;
 }
 
+.finding-icon {
+  display: block;
+  flex: none;
+  object-fit: contain;
+}
+
+.inv-slots > li[data-item] {
+  min-height: 4rem;
+  padding: 2px;
+}
+
+.play-inv-slots > li[data-item] {
+  min-height: 4rem;
+  padding-block: 3px;
+}
+
 .stat label {
   color: var(--muted);
 }
@@ -1648,6 +1664,13 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   margin-bottom: 8px;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
+}
+
+#discovery-toast .finding-toast-row,
+#play-story-log .finding-chronicle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 #play-story-log .story-chronicle {
