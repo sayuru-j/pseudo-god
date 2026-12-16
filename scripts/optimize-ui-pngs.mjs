@@ -15,6 +15,13 @@ const RULES = [
   { test: (f) => /findings[/\\][^/\\]+\.png$/i.test(f), max: 256 },
   { test: (f) => /chat_panel[/\\](send_button|man_avatar|god_avatar)\.png$/i.test(f), max: 256 },
   { test: (f) => /weather_panel[/\\]weather_slot(_active)?\.png$/i.test(f), max: 256 },
+  // Chronicle (~23rem panel) — 2× display headroom
+  { test: (f) => /chronicle_panel[/\\]chronicle_panel\.png$/i.test(f), max: [768, 1536] },
+  { test: (f) => /chronicle_panel[/\\]chronicle_header\.png$/i.test(f), max: [896, 192] },
+  { test: (f) => /chronicle_panel[/\\](concept_card|entry_row|section_divider)\.png$/i.test(f), max: [1024, 128] },
+  { test: (f) => /chronicle_panel[/\\]gift_socket\.png$/i.test(f), max: 256 },
+  { test: (f) => /chronicle_panel[/\\]latest_button\.png$/i.test(f), max: [176, 64] },
+  { test: (f) => /chronicle_panel[/\\]scrollbar_thumb\.png$/i.test(f), max: [48, 512] },
   {
     test: (f) =>
       /(^|[/\\])(bag_pack|settings|sickness|skip|mute_on|mute_off|logo|poison)\.png$/i.test(f),
