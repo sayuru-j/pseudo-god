@@ -64,7 +64,7 @@ export interface SimStepEvent {
   label?: string;
   /** Dialogue line text (`kind: "say"`). */
   text?: string;
-  /** Optional `/dialogues/...` (or other public) audio URL. */
+  /** Optional public clip for dialogue or a staged sound effect. */
   audio?: string;
   /** Optional man animation key for this line. */
   anim?: string;

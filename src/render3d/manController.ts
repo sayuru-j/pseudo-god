@@ -127,8 +127,9 @@ export class ManController {
     simSpeed: number,
     scared: boolean,
     sampleSurfaceY: (x: number, z: number) => number,
+    allowAnimationTravel: boolean,
   ): LocoState {
-    const loco = this.loco.update(man, world, dt, simSpeed, scared)
+    const loco = this.loco.update(man, world, dt, simSpeed, scared, allowAnimationTravel)
     const wx = loco.x + 0.5
     const wz = loco.y + 0.5
     this.terrainY = sampleSurfaceY(wx, wz)

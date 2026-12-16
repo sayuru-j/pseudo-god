@@ -44,6 +44,7 @@
     "type": "say",
     "at": "Day 1 01:26",
     "text": "Too cold... I can't sleep.",
+    "audio": "sounds/the_man/too_cold_cant_sleep.mp3",
     "anim": "wakeLook",
     "animFor": 4,
     "loop": false
@@ -52,6 +53,7 @@
     "type": "say",
     "at": "Day 1 03:06",
     "text": "Too cold... I can't sleep.",
+    "audio": "sounds/the_man/too_cold_cant_sleep.mp3",
     "anim": "feelCold",
     "animFor": 4,
     "loop": false
@@ -59,17 +61,20 @@
   {
     "type": "say",
     "at": "Day 1 06:26",
-    "text": "My mouth is dry..."
+    "text": "My mouth is dry...",
+    "audio": "sounds/the_man/mouth_dry.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 07:29",
-    "text": "This... fills me."
+    "text": "This... fills me.",
+    "audio": "sounds/the_man/this_fills_me.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 08:48",
     "text": "...That one was wrong.",
+    "audio": "sounds/the_man/that_one_was_wrong.mp3",
     "anim": "feelCold",
     "animFor": 4,
     "loop": false
@@ -77,27 +82,32 @@
   {
     "type": "say",
     "at": "Day 1 09:08",
-    "text": "I need... something."
+    "text": "I need... something.",
+    "audio": "sounds/the_man/i_need_something.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 10:01",
-    "text": "Salt... no."
+    "text": "Salt... no.",
+    "audio": "sounds/the_man/salt_no.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 11:56",
-    "text": "Water! ...Lucky."
+    "text": "Water! ...Lucky.",
+    "audio": "sounds/the_man/water_lucky.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 14:50",
-    "text": "It cuts..."
+    "text": "It cuts...",
+    "audio": "sounds/the_man/it_cuts.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 16:55",
     "text": "The sky is... angry.",
+    "audio": "sounds/the_man/sky_is_angry.mp3",
     "anim": "alertLook",
     "animFor": 4,
     "loop": false
@@ -106,6 +116,7 @@
     "type": "say",
     "at": "Day 1 18:03",
     "text": "What... was that?",
+    "audio": "sounds/the_man/what_was_that.mp3",
     "anim": "alertLook",
     "animFor": 4,
     "loop": false
@@ -113,32 +124,38 @@
   {
     "type": "say",
     "at": "Day 1 19:10",
-    "text": "I can carry the light..."
+    "text": "I can carry the light...",
+    "audio": "sounds/the_man/carry_the_light.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 19:44",
-    "text": "Better... than before."
+    "text": "Better... than before.",
+    "audio": "sounds/the_man/better_than_before.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 20:49",
-    "text": "If I keep enough... tomorrow will be easier."
+    "text": "If I keep enough... tomorrow will be easier.",
+    "audio": "sounds/the_man/keep_enough.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 21:51",
-    "text": "It's warm... I'm not cold anymore."
+    "text": "It's warm... I'm not cold anymore.",
+    "audio": "sounds/the_man/its_warm.mp3"
   },
   {
     "type": "say",
     "at": "Day 1 21:59",
-    "text": "Warm... finally."
+    "text": "Warm... finally.",
+    "audio": "sounds/the_man/warm_finally.mp3"
   },
   {
     "type": "say",
     "at": "Day 2 05:02",
     "text": "...Gone. All of it.",
+    "audio": "sounds/the_man/gone_all_of_it.mp3",
     "anim": "wakeLook",
     "animFor": 4,
     "loop": false
@@ -147,6 +164,7 @@
     "type": "say",
     "at": "Day 2 05:12",
     "text": "I did everything right.",
+    "audio": "sounds/the_man/did_everything_right.mp3",
     "anim": "idle",
     "animFor": 5,
     "loop": false
@@ -155,6 +173,7 @@
     "type": "say",
     "at": "Day 2 05:32",
     "text": "The light came back... it always comes back.",
+    "audio": "sounds/the_man/light_came_back.mp3",
     "anim": "wakeStand",
     "animFor": 4,
     "loop": false
@@ -162,12 +181,14 @@
   {
     "type": "say",
     "at": "Day 2 05:53",
-    "text": "The world gives... and the world takes."
+    "text": "The world gives... and the world takes.",
+    "audio": "sounds/the_man/world_gives_takes.mp3"
   },
   {
     "type": "say",
     "at": "Day 2 19:02",
     "text": "...What's out there?",
+    "audio": "sounds/the_man/whats_out_there.mp3",
     "anim": "alertLook",
     "animFor": 4,
     "loop": false

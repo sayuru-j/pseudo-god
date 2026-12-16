@@ -416,7 +416,7 @@ export class Man {
   }
 
   advanceMove(amount: number): void {
-    if (this.moveT >= 1) return;
+    if (this.action !== 'walk' || this.moveT >= 1) return;
     this.moveT = Math.min(1, this.moveT + amount);
   }
 

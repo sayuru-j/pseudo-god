@@ -751,9 +751,9 @@ export class GameAudio {
     });
   }
 
-  playEpisodeCough(): void {
-    void this.playOneShotUrl('/sounds/the_man/episode_cough.wav', {
-      gateId: 'episodeCough', gapMs: 1000, gain: 0.45,
+  playEpisodeSound(url: string): void {
+    void this.playOneShotUrl(url, {
+      gateId: `episode:${url}`, gapMs: 0, gain: 0.65,
     });
   }
 

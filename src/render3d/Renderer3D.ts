@@ -3020,7 +3020,7 @@ export class Renderer3D {
       }
     }
     const hasInput = this.emptyPlayDir.lengthSq() > 1e-6;
-    const canMove = !dead && !busy && this.emptyPlayEnergy > 0;
+    const canMove = !dead && !busy && this.canTravelInForcedAnimation && this.emptyPlayEnergy > 0;
     const wantMove = canMove && hasInput;
     if (wantMove) this.emptyPlayDir.normalize();
     if (dead || busy) this.emptyPlayMoveTarget = null;
@@ -3604,6 +3604,7 @@ export class Renderer3D {
       this.simSpeed,
       scared,
       (x, z) => this.env.sampleSurfaceY(x, z),
+      this.canTravelInForcedAnimation,
     );
     this.displayReady = true;
     const locoSpeed = loco.groundSpeed;
@@ -5050,12 +5051,9 @@ export class Renderer3D {
       default:
         break;
     }
-    // Hysteresis: once walking, keep the walk clip until we truly stop so the
-    // 0.2s crossfade isn't cancelled by a one-frame speed lull.
+    // Even the final, short displacement must still play a locomotion clip.
     const wasLoco = this.animKey !== null && LOCO_KEYS.has(this.animKey);
-    const wantLoco =
-      !arrived &&
-      (locoSpeed > (wasLoco ? 0.02 : 0.04) || man.moving || man.action === 'walk');
+    const wantLoco = locoSpeed > 0 || (!arrived && (wasLoco || man.moving || man.action === 'walk'));
     if (wantLoco) {
       if (scared && this.manActions.has('run')) return 'run';
       if (man.isSick && this.manActions.has('sickWalk')) return 'sickWalk';
@@ -5064,6 +5062,10 @@ export class Renderer3D {
       return 'idle';
     }
     return this.pickIdleVariant(man);
+  }
+
+  private get canTravelInForcedAnimation(): boolean {
+    return this.forcedAnimKey === null || LOCO_KEYS.has(this.forcedAnimKey);
   }
 
   /** Prefer a look-around idle clip when the pack has one (seeded rare use). */

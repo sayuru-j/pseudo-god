@@ -1678,6 +1678,7 @@ export async function runRenderer3D(
       return;
     }
     if (ev.kind === 'episodeCue') {
+      if (ev.audio && live) gameAudio.playEpisodeSound(ev.audio);
       if (ev.label === 'dawn' && live) {
         gameAudio.playEpisodeDawn();
         gameAudio.playManVoice('sleep');
@@ -1685,8 +1686,6 @@ export async function runRenderer3D(
         view.setStoryBagOpen(ev.label === 'openBag');
       } else if (ev.label === 'distantThunder' && live) {
         gameAudio.playThunder(0.2, 0.25);
-      } else if (ev.label === 'cough' && live) {
-        gameAudio.playEpisodeCough();
       } else if (ev.label === 'sit' || ev.label === 'wake') {
         episodeDialoguePose = false;
         view.setForcedManAnim(ev.label === 'sit' ? 'wakeLook' : 'wakeStand', { loop: false, silent: true });
@@ -1722,7 +1721,7 @@ export async function runRenderer3D(
     }
     if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
       view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
-      if (sim.episode && ev.kind === 'lightning' && live) gameAudio.playThunder(0.08, 0.88);
+      if (ev.kind === 'lightning' && ev.audio && live) gameAudio.playEpisodeSound(ev.audio);
     }
   };
 

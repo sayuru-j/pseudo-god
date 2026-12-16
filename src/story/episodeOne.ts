@@ -66,6 +66,7 @@ export class EpisodeOne implements DirectedEpisode {
       result.events.push({ kind: 'discovery', message: `Discovered ${name}` });
     };
     const cue = (label: string) => result.events.push({ kind: 'episodeCue', label });
+    const sound = (file: string) => result.events.push({ kind: 'episodeCue', audio: `/sounds/${file}.mp3` });
     const pose = (action: 'eat' | 'drink' | 'craft' | 'gather') => {
       this.destination = null;
       man.cancelMove();
@@ -83,11 +84,11 @@ export class EpisodeOne implements DirectedEpisode {
       case minute(0, 8): wake(); break;
       case minute(0, 27): discover('DARKNESS'); break;
       case minute(0, 31): walk({ x: 40, y: 80 }); break;
-      case minute(0, 54): cue('sit'); break;
+      case minute(0, 54): cue('sit'); sound('shiver'); break;
       case minute(1, 4): cue('releasePose'); sleep(); break;
       case minute(1, 26): wake(); break;
       case minute(1, 38): walk({ x: 46, y: 80 }); break;
-      case minute(2, 30): cue('sit'); break;
+      case minute(2, 30): cue('sit'); sound('shiver'); break;
       case minute(2, 40): cue('releasePose'); sleep(); break;
       case minute(3, 6): wake(); break;
       case minute(3, 20): walk(BEACH); break;
@@ -111,7 +112,7 @@ export class EpisodeOne implements DirectedEpisode {
         result.tilesDirty = world.pickBerries(BAD_BUSH.x, BAD_BUSH.y) || result.tilesDirty;
         man.energy = Math.max(40, man.energy);
         man.eatPoisonBerry(); pose('eat'); this.health = 45;
-        cue('cough'); discover('POISON'); break;
+        sound('poison_stagger'); discover('POISON'); break;
       case minute(8, 54): discover('DANGER'); break;
       case minute(9, 0):
         man.thirst = 91; man.sickRemainingHours = 0.35; walk(COAST); break;
@@ -134,7 +135,7 @@ export class EpisodeOne implements DirectedEpisode {
       case minute(18, 0):
         if (world.igniteTree(TREE.x, TREE.y, sim.gameHours)) {
           result.tilesDirty = true;
-          result.events.push({ kind: 'lightning', x: TREE.x, y: TREE.y });
+          result.events.push({ kind: 'lightning', x: TREE.x, y: TREE.y, audio: '/sounds/lightning_strike_tree.mp3' });
           discover('LIGHTNING');
           walk({ x: 44, y: 69 });
         }
@@ -142,16 +143,16 @@ export class EpisodeOne implements DirectedEpisode {
       case minute(18, 30): walk(FIRE_SIDE); break;
       case minute(18, 42):
         this.health = Math.max(30, this.health - 15);
-        man.knowsFireIsHot = true; pose('gather'); discover('FIRE'); break;
+        man.knowsFireIsHot = true; pose('gather'); sound('fire_hurt'); discover('FIRE'); break;
       case minute(19, 4):
         man.removeOne('stick'); man.addItem('torch'); man.lightTorch(sim.gameHours);
-        man.foundRecipes.add('torch'); pose('craft'); discover('TORCH'); break;
+        man.foundRecipes.add('torch'); pose('craft'); sound('torch_ignite'); discover('TORCH'); break;
       case minute(19, 15): walk(FIRE_BUSH); break;
       case minute(19, 22):
         result.tilesDirty = world.pickBerries(FIRE_BUSH.x, FIRE_BUSH.y) || result.tilesDirty;
         man.addItem('berry'); pose('gather'); break;
       case minute(19, 25): walk(FIRE_SIDE); break;
-      case minute(19, 31): pose('craft'); break;
+      case minute(19, 31): pose('craft'); sound('berry_roast'); break;
       case minute(19, 38):
         man.removeOne('berry'); man.addItem('cooked berry');
         man.foundRecipes.add('cooked-berry'); pose('craft'); break;
@@ -170,7 +171,7 @@ export class EpisodeOne implements DirectedEpisode {
         man.energy = 9; cue('sit'); break;
       case minute(21, 53): discover('WARMTH'); break;
       case minute(22, 0): cue('releasePose'); sleep(); break;
-      case minute(29, 0): man.clearInventory(); this.quiet = true; break;
+      case minute(29, 0): man.clearInventory(); this.quiet = true; sound('bag_empty'); break;
       case minute(29, 2): wake(); cue('openBag'); break;
       case minute(29, 29): cue('closeBag'); this.quiet = false; break;
       case minute(29, 30): cue('dawn'); break;

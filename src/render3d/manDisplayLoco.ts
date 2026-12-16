@@ -88,6 +88,7 @@ export class ManDisplayLoco {
     dt: number,
     simSpeed: number,
     scared: boolean,
+    allowAnimationTravel = true,
   ): LocoState {
     this.faceYaw = null
     const dtClamped = Math.max(0, dt)
@@ -111,22 +112,13 @@ export class ManDisplayLoco {
       this.lastSimY = man.y
       this.noteWaypointPush()
       this.refreshJitter(man.x, man.y)
-      // Rebuild only when we have look-ahead (or flushing) and no active samples.
-      if (this.samples.length < 2 && this.canAdvance(man)) {
-        this.rebuildSamples(world)
-      }
     }
 
-    // Pick/gather: freeze on the sim tile so the pick clip isn't walked over.
-    if (man.isGathering || man.action === 'gather') {
-      this.waypoints.length = 0
-      this.samples = []
-      this.sampleI = 0
+    // An idle decision can finish a buffered stride with a walking animation.
+    // Explicit stationary poses hold the rendered position, including between tiles.
+    const travelState = man.action === 'walk' || (man.action === 'idle' && !man.moving)
+    if (!allowAnimationTravel || !man.alive || man.isGathering || !travelState) {
       this.visualSpeed = 0
-      this.x = man.x
-      this.y = man.y
-      this.lastSimX = man.x
-      this.lastSimY = man.y
       return {
         x: this.x,
         y: this.y,
