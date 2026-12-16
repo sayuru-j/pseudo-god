@@ -25,6 +25,7 @@ export interface CineRecordOptions {
   /** Duration in seconds (cinematic only). */
   durationSec: number;
   captureKind?: CineCaptureKind;
+  includeHudAndAudio?: boolean;
   fromDay?: number;
   toDay?: number;
   simSpeed?: number;

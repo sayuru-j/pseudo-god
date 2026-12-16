@@ -2870,6 +2870,12 @@ export class Renderer3D {
     return this.emptyPlayGameHours;
   }
 
+  getEmptyPlayAudioOrigin(): { world: World; x: number; y: number } | null {
+    return this.emptyPlay && this.world
+      ? { world: this.world, x: Math.round(this.emptyPlayTileX), y: Math.round(this.emptyPlayTileY) }
+      : null;
+  }
+
   getWorldSeed(): number | undefined {
     return this.world?.seed;
   }

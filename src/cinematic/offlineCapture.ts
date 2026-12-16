@@ -4,6 +4,7 @@ import type { Renderer3D } from '../render3d/Renderer3D';
 import type { EnvSyncExtras } from '../render3d/env/environment';
 import type { StoryDirector } from '../story/storyDirector';
 import type { CinematicDialogue } from './cinematicDialogue';
+import type { TabCapture } from './tabCapture';
 import {
   CINE_RESOLUTIONS,
   type CineProgress,
@@ -19,6 +20,13 @@ export interface OfflineCaptureHooks {
   source: CineSource;
   storyDirector?: StoryDirector | null;
   dialogue?: CinematicDialogue;
+  tab?: TabCapture;
+  tabDialogueActive?: () => boolean;
+  setTabVisible?: (capturing: boolean) => void;
+  setTabPlayback?: (running: boolean) => Promise<void>;
+  onTabFrame?: (gameHours: number, extras: EnvSyncExtras, dt: number) => void;
+  onTabMinute?: (previousSickness: number) => void;
+  shouldStop?: () => boolean;
   dayRange?: CineDayRange;
   clockRemainder?: number;
   onClockRemainder?: (hours: number) => void;
@@ -78,12 +86,22 @@ function yieldCapture(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+async function paintSharedTab(hooks: OfflineCaptureHooks): Promise<void> {
+  hooks.setTabVisible?.(true);
+  hooks.view.render();
+  // Give the compositor time to paint the scene with the recorder hidden.
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  checkCancelled(hooks);
+}
+
 function advanceMinute(hooks: OfflineCaptureHooks, publish: boolean): boolean {
+  const previousSickness = hooks.sim.man.sickRemainingHours;
   const result = stepSimMinute(hooks.sim);
   const story = hooks.storyDirector?.afterSimMinute(hooks.sim);
   if (publish) {
     for (const event of result.events) hooks.publishSimEvent?.(event);
     for (const event of story?.events ?? []) hooks.publishSimEvent?.(event);
+    hooks.onTabMinute?.(previousSickness);
   }
   hooks.sim.brain.takePendingFloats();
   return result.tilesDirty || !!story?.tilesDirty;
@@ -156,7 +174,7 @@ function buildFileStem(opts: CineRecordOptions, source: CineSource): string {
   const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}_${String(d.getMilliseconds()).padStart(3, '0')}`;
   const range = opts.mode !== 'still' && opts.captureKind === 'dayRange'
     ? `_day${opts.fromDay ?? 1}-${opts.toDay ?? 2}` : '';
-  const kind = opts.mode === 'still' ? 'still' : `${opts.fps}fps_cine`;
+  const kind = opts.mode === 'still' ? 'still' : opts.includeHudAndAudio ? 'full-game' : `${opts.fps}fps_cine`;
   return `pseudo-god_${source}_seed${opts.seed}${range}_${opts.resolution}_${kind}_${stamp}`;
 }
 
@@ -176,15 +194,21 @@ export async function runOfflineCapture(
   try {
     hooks.beginCleanOutput();
     if (opts.mode === 'still') {
-      view.beginCaptureSize(res.width, res.height);
+      if (!hooks.tab) view.beginCaptureSize(res.width, res.height);
       return await captureStill(opts, hooks);
     }
     if (hooks.dayRange) await seekStart(hooks, hooks.dayRange);
     checkCancelled(hooks);
-    view.beginCaptureSize(res.width, res.height);
+    if (!hooks.tab) view.beginCaptureSize(res.width, res.height);
     return await captureCinematic(opts, hooks, res, simSpeed);
   } finally {
-    view.endCaptureSize();
+    if (hooks.tab) {
+      hooks.tab.close();
+      hooks.setTabVisible?.(false);
+      await hooks.setTabPlayback?.(false);
+    } else {
+      view.endCaptureSize();
+    }
     view.restoreCameraState(camState);
     hooks.endCleanOutput();
   }
@@ -196,7 +220,8 @@ async function captureStill(
 ): Promise<OfflineCaptureResult> {
   const { view, sim } = hooks;
   checkCancelled(hooks);
-  const frame = await view.captureFrameCanvas();
+  if (hooks.tab) await paintSharedTab(hooks);
+  const frame = hooks.tab ? await hooks.tab.still() : await view.captureFrameCanvas();
   const blob = await new Promise<Blob>((resolve, reject) => {
     frame.toBlob(
       (b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))),
@@ -216,7 +241,7 @@ async function captureCinematic(
   res: { width: number; height: number; label: string },
   simSpeed: number,
 ): Promise<OfflineCaptureResult> {
-  const { view, sim, dayRange, dialogue } = hooks;
+  const { view, sim, dayRange, dialogue, tab } = hooks;
   const manual = hooks.source === 'manual';
   const fps = opts.fps;
   const baseFrames = dayRange?.frames ?? Math.max(1, Math.round(opts.durationSec * fps));
@@ -226,7 +251,7 @@ async function captureCinematic(
   const frameHours = realMsToGameHours(dt * 1000 * simSpeed);
   const beforeEnd = () => !dayRange || (sim.man.alive && sim.gameHours < dayRange.endHours - CLOCK_EPSILON);
 
-  const recorder = new WebCodecsVideoRecorder(res.width, res.height, fps);
+  const recorder = tab ? null : new WebCodecsVideoRecorder(res.width, res.height, fps);
   let hourAcc = hooks.clockRemainder ?? 0;
   let tilesDirty = false;
   let encoded = 0;
@@ -236,10 +261,28 @@ async function captureCinematic(
   let parts = 0;
   let filename = '';
   let codec: string | undefined;
+  const renderTabFrame = (gameHours: number, extras: EnvSyncExtras, dt: number) => {
+    hooks.onTabFrame?.(gameHours, extras, dt);
+    view.render();
+  };
+  const startPart = async (): Promise<void> => {
+    if (tab) {
+      await paintSharedTab(hooks);
+      tab.start();
+      await hooks.setTabPlayback?.(true);
+    } else {
+      await recorder!.start();
+    }
+  };
 
   const savePart = async (numbered: boolean): Promise<void> => {
     checkCancelled(hooks);
-    const file = await recorder.finish(hooks.isCancelled);
+    const finishing = tab ? tab.finish() : recorder!.finish(hooks.isCancelled);
+    if (tab) {
+      await hooks.setTabPlayback?.(false);
+    }
+    const file = await finishing;
+    if (tab) hooks.setTabVisible?.(false);
     checkCancelled(hooks);
     const part = parts + 1;
     const suffix = numbered ? `_part-${String(part).padStart(4, '0')}` : '';
@@ -254,13 +297,20 @@ async function captureCinematic(
   };
 
   try {
-    await recorder.start();
+    if (tab) {
+      const initialHours = manual ? view.getEmptyPlayGameHours() : sim.gameHours;
+      const extras = hooks.getExtras(initialHours);
+      view.sync(sim.man, 0, false, undefined, extras, 0);
+      renderTabFrame(initialHours, extras, 0);
+    }
+    await startPart();
     while (true) {
       checkCancelled(hooks);
+      if (encoded > 0 && hooks.shouldStop?.()) break;
       if (advanceClock) hourAcc += frameHours;
       let steps = 0;
       while (!manual && hourAcc + CLOCK_EPSILON >= GAME_MINUTE_HOURS && sim.man.alive &&
-          beforeEnd() && !dialogue?.pendingFrames) {
+          beforeEnd() && !dialogue?.pendingFrames && !hooks.tabDialogueActive?.()) {
         hourAcc = Math.max(0, hourAcc - GAME_MINUTE_HOURS);
         tilesDirty = advanceMinute(hooks, true) || tilesDirty;
         if (++steps % 120 === 0) {
@@ -275,9 +325,9 @@ async function captureCinematic(
       if (partFrames === partLimit) {
         await savePart(true);
         checkCancelled(hooks);
-        await recorder.start();
+        await startPart();
       }
-      const inBeat = dialogue?.step() ?? false;
+      const inBeat = hooks.tabDialogueActive?.() ?? dialogue?.step() ?? false;
       if (inBeat) beatFrames++;
       const totalFrames = dayRange ? baseFrames + beatFrames + (dialogue?.pendingFrames ?? 0) : baseFrames;
 
@@ -285,13 +335,20 @@ async function captureCinematic(
       // Manual sync reads the renderer-owned man and clock.
       const gameHours = manual ? view.getEmptyPlayGameHours()
         : sim.gameHours + (inBeat || !sim.man.alive ? 0 : hourAcc);
-      view.sync(sim.man, dt, tilesDirty, undefined, hooks.getExtras(gameHours), inBeat || manual ? 1 : simSpeed);
+      const extras = hooks.getExtras(gameHours);
+      view.sync(sim.man, dt, tilesDirty, undefined, extras, inBeat || manual ? 1 : simSpeed);
       tilesDirty = false;
       advanceClock = !manual && !inBeat && sim.man.alive;
 
-      const frameCanvas = await view.captureFrameCanvas();
-      checkCancelled(hooks);
-      await recorder.encodeCanvas(frameCanvas, hooks.isCancelled);
+      if (tab) {
+        renderTabFrame(manual ? view.getEmptyPlayGameHours() : gameHours, extras, dt);
+        await tab.pace(partFrames + 1);
+        checkCancelled(hooks);
+      } else {
+        const frameCanvas = await view.captureFrameCanvas();
+        checkCancelled(hooks);
+        await recorder!.encodeCanvas(frameCanvas, hooks.isCancelled);
+      }
       encoded++;
       partFrames++;
       if (encoded % 4 === 1 || encoded === totalFrames) {
@@ -311,7 +368,7 @@ async function captureCinematic(
       codec,
     };
   } finally {
-    recorder.close();
+    recorder?.close();
     if (!manual) hooks.onClockRemainder?.(beforeEnd() && sim.man.alive ? hourAcc : 0);
     if (tilesDirty) view.sync(sim.man, 0, true, undefined, hooks.getExtras(sim.gameHours), 0);
   }

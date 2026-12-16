@@ -171,6 +171,7 @@ export class DialoguePlayer {
     }
 
     await gameAudio.unlock();
+    await this.waitWhileFrozen();
     if (gen !== this.generation) return;
 
     const sayDelay = next.waitUntilDialogueSaysMs ?? 0;
@@ -189,8 +190,9 @@ export class DialoguePlayer {
     try {
       if (sayDelay > 0) {
         await this.wait(sayDelay);
-        if (gen !== this.generation) return;
       }
+      await this.waitWhileFrozen();
+      if (gen !== this.generation) return;
 
       this.present(next.text, undefined, undefined, undefined);
 
@@ -203,6 +205,7 @@ export class DialoguePlayer {
         waits.push(this.wait(holdMsForText(next.text)));
       }
       await Promise.all(waits);
+      await this.waitWhileFrozen();
     } finally {
       if (gen === this.generation) {
         gameAudio.stopDialogueClip();

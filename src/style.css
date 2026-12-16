@@ -1069,7 +1069,7 @@ body {
   position: absolute;
   right: 14px;
   bottom: 14px;
-  z-index: 45;
+  z-index: 75;
   width: min(320px, calc(100vw - 28px));
   max-height: calc(100dvh - 28px);
   overflow-y: auto;
@@ -1181,7 +1181,11 @@ body {
 #cine-panel.cine-capturing {
   /* Stay visible during encode (not painted into the canvas). */
   opacity: 1;
-  z-index: 75;
+}
+
+#app.cine-tab-recording #cine-panel {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* ── Recording mode ─────────────────────────────────────────────── */

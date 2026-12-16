@@ -5,6 +5,7 @@ export interface CinematicPanelCallbacks {
   getSource: () => CineSource;
   onStart: (opts: CineRecordOptions) => void;
   onCancel: () => void;
+  onOpenChange: (open: boolean) => void;
 }
 
 /**
@@ -14,6 +15,7 @@ export interface CinematicPanelCallbacks {
 export class CinematicPanel {
   readonly root: HTMLElement;
   private readonly modeEl: HTMLSelectElement;
+  private readonly contentEl: HTMLSelectElement;
   private readonly fpsEl: HTMLSelectElement;
   private readonly resEl: HTMLSelectElement;
   private readonly durEl: HTMLInputElement;
@@ -31,6 +33,8 @@ export class CinematicPanel {
   private readonly callbacks: CinematicPanelCallbacks;
   private open = false;
   private recording = false;
+  private inertSiblings: HTMLElement[] = [];
+  private returnFocus: HTMLElement | null = null;
   private pendingDownload: ((save: boolean) => void) | null = null;
   private source: CineSource = 'menu';
 
@@ -50,6 +54,12 @@ export class CinematicPanel {
           <select data-cine-mode>
             <option value="cinematic">Cinematic</option>
             <option value="still">Still</option>
+          </select>
+        </label>
+        <label>Content
+          <select data-cine-content>
+            <option value="full">Full game</option>
+            <option value="scene">Scene only</option>
           </select>
         </label>
         <label>FPS
@@ -85,7 +95,8 @@ export class CinematicPanel {
           <input type="number" data-cine-speed min="1" max="3600" step="1" value="240" />
         </label>
       </div>
-      <p class="cine-source" data-cine-range-help>Restarts the run. One video second advances this many real seconds at 1×. Long exports save as numbered parts. Story animations play at normal pace without recorded audio.</p>
+      <p class="cine-source" data-cine-full-help>Share this tab and enable tab audio for video. Press Esc to stop capture.</p>
+      <p class="cine-source" data-cine-range-help>Restarts the run. One video second advances this many real seconds at 1×. Long exports save as numbered parts.</p>
       <div class="cine-actions">
         <button type="button" data-cine-start>Start</button>
         <button type="button" data-cine-cancel disabled>Cancel</button>
@@ -97,6 +108,7 @@ export class CinematicPanel {
     parent.appendChild(this.root);
 
     this.modeEl = this.root.querySelector('[data-cine-mode]')!;
+    this.contentEl = this.root.querySelector('[data-cine-content]')!;
     this.fpsEl = this.root.querySelector('[data-cine-fps]')!;
     this.resEl = this.root.querySelector('[data-cine-res]')!;
     this.durEl = this.root.querySelector('[data-cine-dur]')!;
@@ -114,6 +126,7 @@ export class CinematicPanel {
 
     this.modeEl.addEventListener('change', () => this.syncModeFields());
     this.kindEl.addEventListener('change', () => this.syncModeFields());
+    this.contentEl.addEventListener('change', () => this.syncModeFields());
     this.root.querySelector('[data-cine-close]')!.addEventListener('click', () => {
       if (!this.recording) this.setOpen(false);
     });
@@ -133,9 +146,30 @@ export class CinematicPanel {
 
   setOpen(on: boolean): void {
     if (this.recording && !on) return;
+    if (on === this.open) {
+      if (on) {
+        this.syncModeFields();
+        this.syncBackgroundInputs();
+      }
+      return;
+    }
+    if (on) {
+      const active = document.activeElement;
+      this.returnFocus = active instanceof HTMLElement ? active : null;
+    }
     this.open = on;
     this.root.hidden = !on;
-    if (on) this.syncModeFields();
+    this.callbacks.onOpenChange(on);
+    if (on) {
+      this.syncModeFields();
+      this.syncBackgroundInputs();
+      this.setStatus('Scene paused · Press Start to capture');
+      if (!this.recording) this.startBtn.focus({ preventScroll: true });
+    } else {
+      this.syncBackgroundInputs();
+      this.returnFocus?.focus({ preventScroll: true });
+      this.returnFocus = null;
+    }
   }
 
   toggle(): void {
@@ -147,6 +181,7 @@ export class CinematicPanel {
     this.startBtn.disabled = on;
     this.cancelBtn.disabled = !on;
     this.modeEl.disabled = on;
+    this.contentEl.disabled = on;
     this.resEl.disabled = on;
     if (on) {
       this.setOpen(true);
@@ -158,6 +193,7 @@ export class CinematicPanel {
       this.root.classList.remove('cine-capturing');
     }
     this.syncModeFields();
+    this.syncBackgroundInputs();
   }
 
   setProgress(ratio: number, label?: string): void {
@@ -193,6 +229,21 @@ export class CinematicPanel {
     this.pendingDownload?.(false);
   }
 
+  private syncBackgroundInputs(): void {
+    // Manual keeps its movement and interaction controls during a take.
+    if (this.open && (!this.recording || this.source !== 'manual')) {
+      for (const sibling of this.root.parentElement?.children ?? []) {
+        if (sibling instanceof HTMLElement && sibling !== this.root && !sibling.inert) {
+          sibling.inert = true;
+          this.inertSiblings.push(sibling);
+        }
+      }
+    } else {
+      for (const sibling of this.inertSiblings) sibling.inert = false;
+      this.inertSiblings.length = 0;
+    }
+  }
+
   private syncModeFields(): void {
     const source = this.callbacks.getSource();
     if (source !== this.source) {
@@ -202,6 +253,7 @@ export class CinematicPanel {
     this.sourceEl.textContent = source === 'manual' ? 'Source · Play (Manual)'
       : source === 'ai' ? 'Source · Play (A.I.)' : 'Source · Menu scene';
     const still = this.modeEl.value === 'still';
+    this.root.querySelector<HTMLElement>('[data-cine-full-help]')!.hidden = this.contentEl.value !== 'full';
     const canPickRange = source === 'ai' && !still;
     const range = canPickRange && this.kindEl.value === 'dayRange';
     for (const [el, enabled] of [
@@ -231,6 +283,7 @@ export class CinematicPanel {
       durationSec: mode === 'still' ? 0 : durationSec,
       seed: this.callbacks.getSeed(),
       captureKind: range ? 'dayRange' : 'timed',
+      includeHudAndAudio: this.contentEl.value === 'full',
       ...(range ? {
         fromDay: this.fromEl.valueAsNumber,
         toDay: this.toEl.valueAsNumber,

@@ -15,6 +15,7 @@ import {
 } from '../save';
 import { CinematicPanel } from '../cinematic/cinematicPanel';
 import { CinematicDialogue } from '../cinematic/cinematicDialogue';
+import { TabCapture } from '../cinematic/tabCapture';
 import { CINE_PART_FRAMES, downloadBlob, planCineDayRange, runOfflineCapture, writeCinePart } from '../cinematic/offlineCapture';
 import type { CineRecordOptions } from '../cinematic/types';
 import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
@@ -243,6 +244,8 @@ export async function runRenderer3D(
   let prevPos: { x: number; y: number } | null = null;
   /** Offline cinematic / still capture owns the sim+renderer while true. */
   let cineBusy = false;
+  let cineStop = false;
+  let storyLoading = false;
   let cineCancel = false;
   /** Menu backdrop: slow zoom-in / zoom-out loop phase (seconds). */
   let menuZoomT = 0;
@@ -627,6 +630,36 @@ export async function runRenderer3D(
     view.setEmptyPlayMoveInput(x / length, z / length, emptyPlayKeys.shift);
   };
 
+  const syncGameThought = (): void => {
+    const screen = view.getManThoughtScreen();
+    if (godChatThought && performance.now() < godChatThought.until) {
+      if (screen) ui.setThought(godChatThought.text, screen.x, screen.y);
+      else ui.setThought(godChatThought.text);
+      return;
+    }
+    godChatThought = null;
+    if (!sim.brain.isConfused) ui.setThought(null);
+    else if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
+    else if (storyPlayActive) ui.setThought(null);
+    else ui.setThought('...where did it all go?');
+  };
+
+  const storyPoisonedThisMinute = (previousSickness: number): boolean =>
+    storyPlayActive && sim.man.action === 'eat' && sim.man.isSick &&
+    sim.man.sickRemainingHours >= previousSickness;
+
+  const syncWeatherThunder = (dt: number, storming: boolean, thundering: boolean): void => {
+    const mode = godWeather === 'auto' ? viewSettings.weather : godWeather;
+    if ((mode !== 'storm' && mode !== 'thunder') || (!storming && !thundering)) return;
+    godThunderAcc += dt;
+    if (godThunderAcc < godThunderNext) return;
+    godThunderAcc = 0;
+    godThunderNext = (storming ? 2.5 : 4.5) + Math.random() * (storming ? 5 : 8);
+    const p = view.getEmptyPlayAudioOrigin() ?? sim.man.renderPos();
+    view.strikeLightning(p.x + (Math.random() - 0.5) * 12, p.y + (Math.random() - 0.5) * 12);
+    gameAudio.playThunder(0.3 + Math.random() * 0.45, storming ? 0.48 : 0.28);
+  };
+
   const cancelCinematicCapture = (): void => {
     cineCancel = true;
     cinePanel.dismissPartDownload();
@@ -635,6 +668,10 @@ export async function runRenderer3D(
 
   const startCinematicCapture = async (opts: CineRecordOptions): Promise<void> => {
     if (cineBusy) return;
+    if (storyLoading) {
+      cinePanel.setStatus('Preparing the story…');
+      return;
+    }
     if (video.isRecording) {
       cinePanel.setStatus('Stop live video capture first');
       return;
@@ -652,10 +689,13 @@ export async function runRenderer3D(
       }
     }
     const story = activeStory;
-    const offlineDialogue = !manual && opts.mode !== 'still' && story
+    const full = opts.includeHudAndAudio === true;
+    const offlineDialogue = !full && !manual && opts.mode !== 'still' && story
       ? new CinematicDialogue(view, opts.fps) : undefined;
-    const publishCaptureEvent = (ev: SimStepEvent): void =>
-      publishSimEvent(ev, (line) => offlineDialogue?.enqueue(line), false);
+    const publishCaptureEvent = (ev: SimStepEvent): void => {
+      if (full) publishSimEvent(ev);
+      else publishSimEvent(ev, (line) => offlineDialogue?.enqueue(line), false);
+    };
     const captureClock = () => formatGameClock((manual ? view.getEmptyPlayGameHours() : sim.gameHours) + 1e-7);
     const camera = view.captureCameraState();
     const liveSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
@@ -663,17 +703,31 @@ export async function runRenderer3D(
     let captureRemainder = manual || opts.mode === 'still' ? hourAcc : 0;
     let savedParts = 0;
     let outputFolder: FileSystemDirectoryHandle | undefined;
+    let tab: TabCapture | undefined;
+    let tabPlaying = false;
+    const setTabPlayback = async (running: boolean): Promise<void> => {
+      if (tabPlaying === running) return;
+      tabPlaying = running;
+      dialogue.setFrozen(!running);
+      if (running) await gameAudio.resumeFromPause();
+      else await gameAudio.suspendForPause();
+    };
     cineBusy = true;
     cineCancel = false;
+    cineStop = false;
     cinePanel.setRecording(true);
     const wasPaused = paused;
     paused = true;
     try {
+      if (full) {
+        cinePanel.setStatus(opts.mode === 'still' ? 'Choose This Tab…' : 'Choose This Tab and enable tab audio…');
+        tab = await TabCapture.request(opts);
+      }
       const plannedFrames = range?.frames ?? Math.round(opts.durationSec * opts.fps);
       const picker = (window as Window & {
         showDirectoryPicker?: (options: { mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
       }).showDirectoryPicker;
-      if (opts.mode !== 'still' && plannedFrames > CINE_PART_FRAMES[opts.resolution] && picker) {
+      if (!full && opts.mode !== 'still' && plannedFrames > CINE_PART_FRAMES[opts.resolution] && picker) {
         cinePanel.setStatus('Choose a folder for the video parts…');
         try {
           outputFolder = await picker.call(window, { mode: 'readwrite' });
@@ -688,6 +742,7 @@ export async function runRenderer3D(
           const showOpening = range.startHours === story.startHours;
           loadFromStory(story, activeStoryTitle ?? undefined, showOpening ? publishCaptureEvent : () => {});
           if (offlineDialogue?.pendingFrames) view.setForcedManAnim('sleep', { silent: true });
+          if (full && showOpening && dialogue.busy) beginStoryIntroHold();
         } else {
           load(sim.seed, { persistUrl: false, ignoreTimeLock: true });
         }
@@ -705,6 +760,30 @@ export async function runRenderer3D(
         dayRange: range,
         storyDirector: storyDirector,
         dialogue: offlineDialogue,
+        tab,
+        tabDialogueActive: full && !manual ? () => storyIntroHold || dialogue.busy : undefined,
+        setTabVisible: (capturing) => appRoot.classList.toggle('cine-tab-recording', capturing),
+        setTabPlayback,
+        shouldStop: () => cineStop,
+        onTabMinute: full ? (previousSickness) => {
+          if (storyPoisonedThisMinute(previousSickness)) view.showStoryPoisonToast();
+        } : undefined,
+        onTabFrame: (gameHours, extras, dt) => {
+          const origin = view.getEmptyPlayAudioOrigin() ?? { world: sim.world, x: sim.man.x, y: sim.man.y };
+          syncWeatherThunder(dt, !!extras.storming, !!extras.thundering);
+          syncAmbienceFromWorld(origin.world, origin.x, origin.y, {
+            gameHours,
+            raining: !!extras.raining,
+            storming: !!(extras.storming || extras.thundering),
+            windStrength: viewSettings.windStrength,
+          });
+          syncGameThought();
+          if (storyPlayActive) {
+            view.syncStoryPlayHud(sim.man, gameHours, sim.man.alive ? undefined : deathLine(sim.man.deathCause));
+          } else if (!manual) {
+            pushHud(ui, sim);
+          }
+        },
         clockRemainder: range || manual ? 0 : hourAcc,
         onClockRemainder: (hours) => { captureRemainder = hours; },
         simSpeed: captureSpeed,
@@ -716,12 +795,14 @@ export async function runRenderer3D(
           forceDayCycle: !!range,
         }),
         beginCleanOutput: () => {
+          if (full) return;
           appRoot.classList.add('cine-capturing');
           view.setCaptureOverlaysVisible(false);
           ui.setThought(null);
           ui.setHoverLabel(null);
         },
         endCleanOutput: () => {
+          if (full) return;
           appRoot.classList.remove('cine-capturing');
           view.setCaptureOverlaysVisible(true);
         },
@@ -748,12 +829,13 @@ export async function runRenderer3D(
       });
       const stop = range ? ` · Run at ${captureClock()}${sim.man.alive ? '' : ' (man died)'}` : '';
       const output = result.parts > 1 ? `${result.parts} numbered parts` : result.filename;
-      cinePanel.setProgress(1, `Saved ${output} (${result.frames} frames)${stop}`);
+      const frameCount = full && result.kind === 'video' ? '' : ` (${result.frames} frames)`;
+      cinePanel.setProgress(1, `Saved ${output}${frameCount}${stop}`);
       ui.logEvent(
         clockLabel(sim),
         result.kind === 'still'
           ? `Still saved: ${result.filename}`
-          : `Cinematic saved: ${output} (${result.frames} frames${result.codec ? `, ${result.codec}` : ''})`,
+          : `Cinematic saved: ${output}${frameCount}${!full && result.codec ? ` · ${result.codec}` : ''}`,
       );
     } catch (err) {
       const cancelled =
@@ -769,11 +851,13 @@ export async function runRenderer3D(
         console.error('[cinematic]', err);
       }
     } finally {
+      tab?.close();
       offlineDialogue?.clear();
       view.restoreCameraState(camera);
       hourAcc = captureRemainder;
       cineBusy = false;
       paused = wasPaused;
+      dialogue.setFrozen(cinePanel.isOpen() || pauseMenu.isOpen());
       cinePanel.setRecording(false);
       prevPos = null;
       ui.setFollowing(view.isFollowing());
@@ -787,6 +871,11 @@ export async function runRenderer3D(
       void startCinematicCapture(opts);
     },
     onCancel: cancelCinematicCapture,
+    onOpenChange: (open) => {
+      dialogue.setFrozen(open || !!pauseMenu?.isOpen());
+      if (open) void gameAudio.suspendForPause();
+      else void gameAudio.resumeFromPause();
+    },
   });
 
   const leaveEmptyPlay = (): void => {
@@ -905,6 +994,8 @@ export async function runRenderer3D(
   };
 
   const startStory = async (name: string): Promise<void> => {
+    if (storyLoading) return;
+    storyLoading = true;
     try {
       // Unlock while still in the menu click gesture so dialogue MP3s can play.
       void gameAudio.unlock();
@@ -918,7 +1009,6 @@ export async function runRenderer3D(
       appRoot.classList.remove('app-menu');
       mainMenu.setOpen(false);
       pauseMenu.setOpen(false);
-      cinePanel.setOpen(false);
       editorPanel.setOpen(false);
       view.setManVisible(true);
       view.setOrbit(false);
@@ -929,12 +1019,23 @@ export async function runRenderer3D(
       editorReturnDoc = null;
       loadFromStory(story, storyTitles.get(name));
       paused = false;
+      if (cinePanel.isOpen()) {
+        cinePanel.setOpen(true);
+        cinePanel.setStatus('Scene paused · Press Start to capture');
+        view.sync(sim.man, 0, false, undefined, {
+          gameHours: sim.gameHours,
+          ...resolveWeatherFlags(sim.weather.isStorming(sim.gameHours), viewSettings.weather, godWeather),
+        }, 0);
+        view.render();
+      }
     } catch (err) {
       const message =
         err instanceof StoryLoadError || err instanceof Error
           ? err.message
           : String(err);
       showStoryBootError(appRoot, message);
+    } finally {
+      storyLoading = false;
     }
   };
 
@@ -1144,7 +1245,7 @@ export async function runRenderer3D(
   const closePauseMenu = (resume: boolean): void => {
     pauseMenu.setOpen(false);
     appRoot.classList.remove('app-exit');
-    dialogue.setFrozen(false);
+    dialogue.setFrozen(cinePanel.isOpen());
     void gameAudio.resumeFromPause();
     if (resume && appMode === 'play' && !emptyPlayActive) paused = false;
     // Empty Play stays "paused" for the Adventure sim; its own clock resumes.
@@ -1435,6 +1536,7 @@ export async function runRenderer3D(
   ): void => {
     storyIntroHold = false;
     dialogue.cancel();
+    dialogue.setFrozen(cinePanel.isOpen() || pauseMenu.isOpen());
     activeStory = story;
     activeStoryTitle =
       title ?? storyTitles.get(story.name) ?? story.name;
@@ -1830,7 +1932,7 @@ export async function runRenderer3D(
     );
 
     window.addEventListener('keydown', (e) => {
-      if (appMode !== 'play' || storyPlayActive || pauseMenu.isOpen()) return;
+      if (appMode !== 'play' || storyPlayActive || pauseMenu.isOpen() || cinePanel.isOpen()) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement
@@ -1929,18 +2031,23 @@ export async function runRenderer3D(
       e.target instanceof HTMLTextAreaElement ||
       e.target instanceof HTMLSelectElement;
 
+    if (cinePanel.isOpen() && !cineBusy) {
+      if (e.key === 'Escape' || (!inField && e.key.toLowerCase() === 'r')) {
+        e.preventDefault();
+        if (!e.repeat) cinePanel.setOpen(false);
+      }
+      return;
+    }
+
     if (e.key === 'Escape') {
       e.preventDefault();
       if (cineBusy) {
-        cancelCinematicCapture();
+        if (appRoot.classList.contains('cine-tab-recording')) cineStop = true;
+        else cancelCinematicCapture();
         return;
       }
       if (photo.isOpen) {
         photo.close();
-        return;
-      }
-      if (cinePanel.isOpen() && !cineBusy) {
-        cinePanel.setOpen(false);
         return;
       }
       if (appMode === 'menu') {
@@ -2154,6 +2261,7 @@ export async function runRenderer3D(
   });
   window.addEventListener('drop', (e) => {
     e.preventDefault();
+    if (cinePanel.isOpen()) return;
     const file = e.dataTransfer?.files?.[0];
     if (file && file.name.endsWith('.json')) void importSaveFile(file);
   });
@@ -2189,8 +2297,9 @@ export async function runRenderer3D(
   let last = performance.now();
   let hudAcc = 1;
   const frame = (now: number): void => {
-    // Offline capture owns stepping + rendering; keep rAF alive for later.
-    if (cineBusy) {
+    // The scene stays still during setup. Only offline capture can step it
+    // while the recorder is open.
+    if (cineBusy || cinePanel.isOpen()) {
       last = now;
       requestAnimationFrame(frame);
       return;
@@ -2230,14 +2339,7 @@ export async function runRenderer3D(
         steps += 1;
         const previousSickness = sim.man.sickRemainingHours;
         const result = stepSimMinute(sim);
-        if (
-          storyPlayActive &&
-          sim.man.action === 'eat' &&
-          sim.man.isSick &&
-          sim.man.sickRemainingHours >= previousSickness
-        ) {
-          storyPoisoned = true;
-        }
+        if (storyPoisonedThisMinute(previousSickness)) storyPoisoned = true;
         const storyResult = storyDirector?.afterSimMinute(sim);
         if (result.tilesDirty || storyResult?.tilesDirty) tilesDirty = true;
         for (const ev of result.events) publishSimEvent(ev);
@@ -2276,26 +2378,7 @@ export async function runRenderer3D(
       viewSettings.weather,
       godWeather,
     );
-    if (
-      (godWeather === 'thunder' ||
-        godWeather === 'storm' ||
-        (godWeather === 'auto' &&
-          (viewSettings.weather === 'thunder' || viewSettings.weather === 'storm'))) &&
-      (thundering || storming) &&
-      !pauseMenu.isOpen()
-    ) {
-      godThunderAcc += dt;
-      if (godThunderAcc >= godThunderNext) {
-        godThunderAcc = 0;
-        godThunderNext = (storming ? 2.5 : 4.5) + Math.random() * (storming ? 5 : 8);
-        const p = sim.man.renderPos();
-        view.strikeLightning(
-          p.x + (Math.random() - 0.5) * 12,
-          p.y + (Math.random() - 0.5) * 12,
-        );
-        gameAudio.playThunder(0.3 + Math.random() * 0.45, storming ? 0.48 : 0.28);
-      }
-    }
+    if (!pauseMenu.isOpen()) syncWeatherThunder(dt, storming, thundering);
     if (emptyPlayActive) syncManualMoveInput();
 
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
@@ -2330,20 +2413,7 @@ export async function runRenderer3D(
     video.tick(dt, stats.fps);
 
     // Sticky thought bubble: update every frame so pan/zoom keeps it on his head.
-    const screen = view.getManThoughtScreen();
-    if (godChatThought && performance.now() < godChatThought.until) {
-      if (screen) ui.setThought(godChatThought.text, screen.x, screen.y);
-      else ui.setThought(godChatThought.text);
-    } else {
-      if (godChatThought) godChatThought = null;
-      if (sim.brain.isConfused) {
-        if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
-        else if (storyPlayActive) ui.setThought(null);
-        else ui.setThought('...where did it all go?');
-      } else {
-        ui.setThought(null);
-      }
-    }
+    syncGameThought();
 
     hudAcc += dt;
     if (hudAcc >= 0.25) {
