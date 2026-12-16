@@ -879,7 +879,7 @@ body {
   min-width: 54px;
   border: solid transparent;
   border-width: 12px 13px 11px 13px;
-  border-image: url('/ui/chat_panel/god_bubble.png') 185 222 150 222 fill;
+  border-image: url('/ui/chat_panel/god_bubble.png') 93 111 75 111 fill;
   background: #f1e9d7 padding-box;
   padding: 0 2px;
   color: #352d24;
@@ -888,7 +888,7 @@ body {
 
 .god-chat-man .god-chat-text {
   border-left-width: 20px;
-  border-image: url('/ui/chat_panel/man_bubble.png') 155 155 245 225 fill;
+  border-image: url('/ui/chat_panel/man_bubble.png') 78 78 123 113 fill;
   background-color: #eed6ac;
 }
 
