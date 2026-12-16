@@ -1507,6 +1507,54 @@ export async function runRenderer3D(
         at: number;
       }
     | null = null;
+  /** Inspect label from left-click (Manual / A.I); auto-clears. */
+  let playInspectClearTimer: ReturnType<typeof setTimeout> | null = null;
+  let playInspectTap:
+    | { pointerId: number; x: number; y: number; at: number }
+    | null = null;
+
+  const clearPlayInspectLabel = (): void => {
+    if (playInspectClearTimer !== null) {
+      clearTimeout(playInspectClearTimer);
+      playInspectClearTimer = null;
+    }
+    ui.setHoverLabel(null);
+  };
+
+  const showPlayInspectLabel = (
+    text: string,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    if (playInspectClearTimer !== null) clearTimeout(playInspectClearTimer);
+    ui.setHoverLabel(text, clientX, clientY);
+    playInspectClearTimer = setTimeout(() => {
+      playInspectClearTimer = null;
+      ui.setHoverLabel(null);
+    }, 2800);
+  };
+
+  /** Clickable map labels for Manual / Story / Adventure play (not every tile). */
+  const playInspectLabelAt = (tileX: number, tileY: number): string | null => {
+    if (emptyPlayActive) return view.getEmptyPlayHoverLabel(tileX, tileY);
+    if (appMode !== 'play' || pauseMenu.isOpen()) return null;
+    const world = sim.world;
+    if (!world.inBounds(tileX, tileY)) return null;
+    let type: TileType | null;
+    if (storyPlayActive) {
+      if (!world.isVisible(tileX, tileY)) return null;
+      type = world.get(tileX, tileY);
+    } else {
+      type = world.known[tileY]![tileX] ?? null;
+      if (type == null) return null;
+    }
+    if (type === 'freshwater') return 'Fresh water';
+    if (type === 'poisonBerry') return 'Red berry';
+    if (type === 'berry') return 'Blue berry';
+    if (type === 'campfire') return 'Campfire';
+    if (type === 'burningTree') return 'Fire';
+    return null;
+  };
   canvasHost.addEventListener('contextmenu', (e) => {
     if (!emptyPlayActive) return;
     e.preventDefault();
@@ -1558,6 +1606,11 @@ export async function runRenderer3D(
     emptyPlayMoveClickX = e.clientX;
     emptyPlayMoveClickY = e.clientY;
     view.setEmptyPlayMoveTarget(tile.x, tile.y, doubleTap);
+    // Left-click / tap on a labeled tile shows its name (no hover spam).
+    if (tap.button === 0) {
+      const label = playInspectLabelAt(tile.x, tile.y);
+      if (label) showPlayInspectLabel(label, e.clientX, e.clientY);
+    }
   };
   canvasHost.addEventListener('pointerup', endEmptyPlayTap);
   canvasHost.addEventListener('pointercancel', (e) => {
@@ -1695,7 +1748,7 @@ export async function runRenderer3D(
     });
   }
 
-  // Tile hover label via terrain raycast (same role as 2D screenToGrid pick).
+  // Editor: keep tile hover. Manual / A.I play: cursor hint only; labels on click.
   canvasHost.addEventListener('pointermove', (e) => {
     if (appMode === 'edit') {
       const tile = view.pickTile(e.clientX, e.clientY);
@@ -1711,37 +1764,51 @@ export async function runRenderer3D(
       );
       return;
     }
-    if (emptyPlayActive) {
+    if (emptyPlayActive || (appMode === 'play' && !pauseMenu.isOpen())) {
       const tile = view.pickTile(e.clientX, e.clientY);
-      if (!tile) {
-        ui.setHoverLabel(null);
-        canvasHost.classList.remove('hover-map-item');
-        return;
-      }
-      const label = view.getEmptyPlayHoverLabel(tile.x, tile.y);
-      ui.setHoverLabel(label, e.clientX, e.clientY);
-      canvasHost.classList.toggle('hover-map-item', label !== null);
+      const clickable =
+        tile != null ? playInspectLabelAt(tile.x, tile.y) !== null : false;
+      canvasHost.classList.toggle('hover-map-item', clickable);
       return;
     }
-    if (appMode !== 'play' || pauseMenu.isOpen() || recording || strikeMode || pingMode) {
-      ui.setHoverLabel(null);
-      return;
-    }
+    canvasHost.classList.remove('hover-map-item');
+  });
+
+  // A.I / Adventure: left-click inspect on berries, water, fire (not every tile).
+  canvasHost.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (emptyPlayActive || appMode !== 'play' || pauseMenu.isOpen()) return;
+    if (recording || strikeMode || pingMode) return;
+    playInspectTap = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      at: performance.now(),
+    };
+  });
+  canvasHost.addEventListener('pointerup', (e) => {
+    const tap = playInspectTap;
+    if (!tap || tap.pointerId !== e.pointerId) return;
+    playInspectTap = null;
+    if (e.button !== 0) return;
+    if (emptyPlayActive || appMode !== 'play' || pauseMenu.isOpen()) return;
+    if (recording || strikeMode || pingMode) return;
+    const dx = e.clientX - tap.x;
+    const dy = e.clientY - tap.y;
+    if (dx * dx + dy * dy > 22 * 22 || performance.now() - tap.at > 450) return;
     const tile = view.pickTile(e.clientX, e.clientY);
-    if (!tile) {
-      ui.setHoverLabel(null);
-      return;
-    }
-    const known = sim.world.known[tile.y]![tile.x];
-    const label =
-      known === null
-        ? 'Unknown'
-        : TILE_LABELS[known as TileType] ?? String(known);
-    ui.setHoverLabel(`${label} (${tile.x},${tile.y})`, e.clientX, e.clientY);
+    if (!tile) return;
+    const label = playInspectLabelAt(tile.x, tile.y);
+    if (label) showPlayInspectLabel(label, e.clientX, e.clientY);
+    else clearPlayInspectLabel();
+  });
+  canvasHost.addEventListener('pointercancel', (e) => {
+    if (playInspectTap?.pointerId === e.pointerId) playInspectTap = null;
   });
   canvasHost.addEventListener('pointerleave', () => {
-    ui.setHoverLabel(null);
     canvasHost.classList.remove('hover-map-item');
+    // Keep a click-inspect label until its timer ends; editor hover still clears.
+    if (appMode === 'edit') ui.setHoverLabel(null);
   });
 
   window.addEventListener('keydown', (e) => {
