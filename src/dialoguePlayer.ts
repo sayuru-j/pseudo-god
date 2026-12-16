@@ -77,6 +77,7 @@ export class DialoguePlayer {
   private generation = 0;
   /** Next pump should wait {@link START_DELAY_MS} before the first line. */
   private pendingStartDelay = true;
+  private releaseManVoice: (() => void) | null = null;
   private readonly pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   /** Esc / exit panel — wall-clock waits hold until resumed. */
   private frozen = false;
@@ -137,6 +138,7 @@ export class DialoguePlayer {
     const waiters = this.freezeWaiters.splice(0);
     for (const resume of waiters) resume();
     gameAudio.stopDialogueClip();
+    this.restoreManVoice();
     this.playing = false;
     this.pendingStartDelay = true;
     this.clear();
@@ -158,12 +160,14 @@ export class DialoguePlayer {
     if (this.playing) return;
     const next = this.queue.shift();
     if (!next) {
+      this.restoreManVoice();
       this.clear();
       return;
     }
     const gen = this.generation;
     this.playing = true;
     this.current = next;
+    this.releaseManVoice ??= gameAudio.suppressManVoiceForDialogue();
 
     if (this.pendingStartDelay) {
       this.pendingStartDelay = false;
@@ -228,9 +232,15 @@ export class DialoguePlayer {
       }
       void this.pump();
     } else {
+      this.restoreManVoice();
       this.clear();
       this.onIdle?.();
     }
+  }
+
+  private restoreManVoice(): void {
+    this.releaseManVoice?.();
+    this.releaseManVoice = null;
   }
 
   private async playAudio(url: string, gen: number): Promise<void> {

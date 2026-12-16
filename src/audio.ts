@@ -234,7 +234,8 @@ export class GameAudio {
   private readonly lastAt = new Map<string, number>();
   /** Active story/character dialogue buffer source (for cancel). */
   private dialogueSrc: AudioBufferSourceNode | null = null;
-  /** Separate from dialogue so man SFX don't cut VO (and vice versa). */
+  /** Dialogue sequences also reserve the channel during animation and pauses. */
+  private readonly dialogueVoiceHolds = new Set<symbol>();
   private manVoiceSrc: AudioBufferSourceNode | null = null;
   private manVoiceRequest: ManVoiceRequest | null = null;
   private readonly dialogueCache = new Map<string, AudioBuffer>();
@@ -402,6 +403,13 @@ export class GameAudio {
     if (this.manVoiceRequest?.kind === 'movement') this.stopManVoice();
   }
 
+  suppressManVoiceForDialogue(): () => void {
+    const hold = Symbol();
+    this.dialogueVoiceHolds.add(hold);
+    this.stopManVoice();
+    return () => { this.dialogueVoiceHolds.delete(hold); };
+  }
+
   /**
    * Play a random variant for a man action/locomotion cue.
    * Fire-and-forget; respects mute and does not interrupt dialogue.
@@ -439,7 +447,7 @@ export class GameAudio {
     url: string,
     opts: { gateId: string; gapMs: number; gain: number; kind: ManVoiceRequest['kind'] },
   ): boolean {
-    if (this.muted || this.pauseSuspendDepth > 0) return false;
+    if (this.muted || this.pauseSuspendDepth > 0 || this.dialogueSrc || this.dialogueVoiceHolds.size > 0) return false;
     const current = this.manVoiceRequest;
     // An action or reaction takes priority over incidental vocal sounds.
     if (current && (opts.kind === 'idle' || (opts.kind === 'movement' && current.kind !== 'idle'))) {
@@ -553,6 +561,7 @@ export class GameAudio {
     }
 
     this.stopDialogueClip();
+    this.stopManVoice();
     const src = ctxReady.createBufferSource();
     src.buffer = buffer;
     // Slight lift so VO sits above ambience.
