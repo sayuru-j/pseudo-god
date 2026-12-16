@@ -1,4 +1,5 @@
 import { gameAudio } from './audio';
+import { GOD_CHAT_PROMPTS } from './godChat';
 import type { ManStats } from './man';
 import { INVENTORY_SIZE } from './man';
 import { setStatMeter, statMeterMarkup } from './statMeter';
@@ -38,6 +39,8 @@ export interface UiCallbacks {
   onPingToggle?: () => void;
   /** Empty the man's inventory (god). */
   onEmptyInventory?: () => void;
+  /** God typed (or picked) a line to the man. */
+  onGodChat?: (text: string) => void;
   onSave?: () => void;
   onLoadFile?: (file: File) => void;
   /** Toggle clean Recording Mode (R). */
@@ -94,6 +97,11 @@ export class Ui {
   private strikeBtn: HTMLButtonElement | null = null;
   private pingBtn: HTMLButtonElement | null = null;
   private emptyBtn: HTMLButtonElement | null = null;
+  private godChatLog: HTMLElement | null = null;
+  private godChatInput: HTMLInputElement | null = null;
+  private godChatDock: HTMLElement | null = null;
+  private godChatOpen = false;
+  private godChatOpener: HTMLElement | null = null;
   readonly tooltipEl: HTMLElement;
   private readonly thoughtEl: HTMLElement;
   private toggleBtn: HTMLButtonElement;
@@ -169,7 +177,16 @@ export class Ui {
           <span data-recipes>0 / ${TOTAL_RECIPES}</span>
         </div>
         <section class="inventory inventory-frame" aria-labelledby="hud-inventory-heading">
-          <h2 id="hud-inventory-heading" class="inventory-heading">Inventory</h2>
+          <div class="inventory-heading-row">
+            <h2 id="hud-inventory-heading" class="inventory-heading">Inventory</h2>
+            ${
+              GOD_MODE
+                ? `<button type="button" class="play-inv-toggle god-chat-inv-btn" data-god-chat-open title="Speak to him" aria-label="Speak to him" aria-controls="god-chat-dock">
+              <img class="play-inv-icon" src="/ui/god_chat_icon.png" alt="" draggable="false" />
+            </button>`
+                : ''
+            }
+          </div>
           <ul data-inventory class="inv-slots" role="list"></ul>
         </section>
         <p class="action" data-action>idle</p>
@@ -280,6 +297,42 @@ export class Ui {
 
     parent.appendChild(this.root);
 
+    if (GOD_MODE) {
+      this.godChatDock = document.createElement('aside');
+      this.godChatDock.id = 'god-chat-dock';
+      this.godChatDock.hidden = true;
+      this.godChatDock.setAttribute('aria-labelledby', 'god-chat-title');
+      this.godChatDock.innerHTML = `
+        <div class="god-chat-body">
+          <header class="god-chat-dock-head">
+            <h2 id="god-chat-title" class="god-chat-dock-title">Speak to him</h2>
+            <button type="button" class="god-chat-dock-close" data-god-chat-close aria-label="Close chat">×</button>
+          </header>
+          <ul class="god-chat-log" data-god-chat-log aria-label="Conversation" aria-live="polite"></ul>
+          <div class="god-chat-prompts" role="group" aria-label="Quick lines">
+            ${GOD_CHAT_PROMPTS.map(
+              (p) =>
+                `<button type="button" class="god-chat-prompt" data-god-prompt="${p.replace(/"/g, '&quot;')}">${p}</button>`,
+            ).join('')}
+          </div>
+        </div>
+        <form class="god-chat-form" data-god-chat-form>
+          <input
+            type="text"
+            data-god-chat-input
+            maxlength="120"
+            autocomplete="off"
+            placeholder="Say something…"
+            aria-label="Message to the man"
+          />
+          <button type="submit" class="god-chat-send" aria-label="Send">
+            <img src="/ui/chat_panel/send_button.png" alt="" draggable="false" />
+          </button>
+        </form>
+      `;
+      parent.appendChild(this.godChatDock);
+    }
+
     this.thirstMeter = this.root.querySelector('[data-stat-meter="thirst"]')!;
     this.hungerMeter = this.root.querySelector('[data-stat-meter="hunger"]')!;
     this.energyMeter = this.root.querySelector('[data-stat-meter="energy"]')!;
@@ -298,6 +351,8 @@ export class Ui {
     this.strikeBtn = this.root.querySelector('[data-god-strike]');
     this.pingBtn = this.root.querySelector('[data-god-ping]');
     this.emptyBtn = this.root.querySelector('[data-god-empty]');
+    this.godChatLog = this.godChatDock?.querySelector('[data-god-chat-log]') ?? null;
+    this.godChatInput = this.godChatDock?.querySelector('[data-god-chat-input]') ?? null;
 
     this.renderInventorySlots([]);
     this.setSeed(seed);
@@ -360,6 +415,42 @@ export class Ui {
         callbacks.onEmptyInventory!();
       });
     }
+
+    const openChatBtns = [
+      ...this.root.querySelectorAll<HTMLButtonElement>('[data-god-chat-open]'),
+    ];
+    for (const btn of openChatBtns) {
+      btn.addEventListener('click', () => this.toggleGodChat());
+    }
+
+    const chatForm = this.godChatDock?.querySelector<HTMLFormElement>('[data-god-chat-form]');
+    if (chatForm && callbacks.onGodChat) {
+      chatForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const raw = this.godChatInput?.value ?? '';
+        const text = raw.trim();
+        if (!text) return;
+        if (this.godChatInput) this.godChatInput.value = '';
+        callbacks.onGodChat!(text);
+      });
+      this.godChatDock?.querySelectorAll<HTMLButtonElement>('[data-god-prompt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const text = btn.dataset.godPrompt?.trim();
+          if (!text) return;
+          callbacks.onGodChat!(text);
+        });
+      });
+    }
+    this.godChatDock
+      ?.querySelector('[data-god-chat-close]')
+      ?.addEventListener('click', () => this.setGodChatOpen(false));
+    this.godChatDock?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.setGodChatOpen(false);
+      }
+    });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
       this.speedBtns.push(btn);
@@ -740,6 +831,71 @@ export class Ui {
   setEmptyEnabled(on: boolean): void {
     if (!this.emptyBtn) return;
     this.emptyBtn.disabled = !on;
+  }
+
+  /** Append a line to the god ↔ man chat transcript. */
+  appendGodChat(role: 'god' | 'man', text: string): void {
+    const log = this.godChatLog;
+    if (!log) return;
+    const line = text.trim();
+    if (!line) return;
+    const li = document.createElement('li');
+    li.className = role === 'god' ? 'god-chat-god' : 'god-chat-man';
+    const avatar = document.createElement('img');
+    avatar.className = 'god-chat-avatar';
+    avatar.src = role === 'god' ? '/ui/chat_panel/god_avatar.png' : '/ui/chat_panel/man_avatar.png';
+    avatar.alt = '';
+    avatar.draggable = false;
+    const message = document.createElement('div');
+    message.className = 'god-chat-message';
+    const who = document.createElement('span');
+    who.className = 'god-chat-who';
+    who.textContent = role === 'god' ? 'God' : 'Man';
+    const body = document.createElement('span');
+    body.className = 'god-chat-text';
+    body.textContent = line;
+    message.append(who, body);
+    li.append(avatar, message);
+    log.appendChild(li);
+    while (log.children.length > 40) log.firstElementChild?.remove();
+    if (!this.godChatOpen) this.setGodChatOpen(true);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  clearGodChat(): void {
+    this.godChatLog?.replaceChildren();
+  }
+
+  isGodChatOpen(): boolean {
+    return this.godChatOpen;
+  }
+
+  toggleGodChat(): void {
+    this.setGodChatOpen(!this.godChatOpen);
+  }
+
+  /** Open/close the floating Speak-to-him dock (god mode). */
+  setGodChatOpen(on: boolean): void {
+    if (!this.godChatDock || this.godChatOpen === on) return;
+    const active = document.activeElement;
+    if (on) {
+      this.godChatOpener = active instanceof HTMLButtonElement && active.matches('[data-god-chat-open]')
+        ? active
+        : null;
+    }
+    this.godChatOpen = on;
+    this.godChatDock.hidden = !on;
+    this.godChatDock.classList.toggle('is-open', on);
+    document.querySelectorAll<HTMLButtonElement>('[data-god-chat-open]').forEach((btn) => {
+      btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+      btn.classList.toggle('is-open', on);
+    });
+    if (on) {
+      this.godChatInput?.focus({ preventScroll: true });
+    } else {
+      if (this.godChatDock.contains(active)) this.godChatOpener?.focus({ preventScroll: true });
+      this.godChatOpener = null;
+    }
   }
 
   /**

@@ -551,6 +551,8 @@ export class Renderer3D {
   private emptyPlayInvCount: HTMLSpanElement | null = null;
   private emptyPlayInvPanel: HTMLElement | null = null;
   private emptyPlayInvSlots: HTMLUListElement | null = null;
+  /** God-mode chat open (from inventory icon). */
+  private onGodChatOpen: (() => void) | null = null;
   private emptyPlayCornerEl: HTMLDivElement | null = null;
   private emptyPlayMuteBtn: HTMLButtonElement | null = null;
   private emptyPlaySettingsBtn: HTMLButtonElement | null = null;
@@ -959,6 +961,34 @@ export class Renderer3D {
 
   setEmptyPlayDiscoveryHandlers(handlers: EmptyPlayDiscoveryHandlers): void {
     this.emptyPlayDiscoveryHandlers = handlers;
+  }
+
+  /** Wire the play-inventory chat icon (god mode Speak-to-him dock). */
+  setGodChatOpenHandler(handler: (() => void) | null): void {
+    this.onGodChatOpen = handler;
+    this.ensurePlayInvChatButton();
+  }
+
+  private ensurePlayInvChatButton(): void {
+    if (!this.onGodChatOpen || !this.emptyPlayInvRoot) return;
+    const toolbar = this.emptyPlayInvRoot.querySelector('.play-inv-toolbar');
+    if (!toolbar || toolbar.querySelector('[data-god-chat-open]')) return;
+    const chatBtn = document.createElement('button');
+    chatBtn.type = 'button';
+    chatBtn.className = 'play-inv-toggle god-chat-inv-btn';
+    chatBtn.title = 'Speak to him';
+    chatBtn.setAttribute('aria-label', 'Speak to him');
+    chatBtn.setAttribute('aria-controls', 'god-chat-dock');
+    chatBtn.setAttribute('aria-expanded', 'false');
+    chatBtn.dataset.godChatOpen = '';
+    chatBtn.innerHTML =
+      '<img class="play-inv-icon" src="/ui/god_chat_icon.png" alt="" draggable="false" />';
+    chatBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onGodChatOpen?.();
+    });
+    toolbar.appendChild(chatBtn);
   }
 
   /** Swap in the Play island and hand movement control to the player. */
@@ -2125,6 +2155,9 @@ export class Renderer3D {
     const root = document.createElement('div');
     root.id = 'play-inventory';
 
+    const toolbar = document.createElement('div');
+    toolbar.className = 'play-inv-toolbar';
+
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'play-inv-toggle';
@@ -2141,6 +2174,7 @@ export class Renderer3D {
       this.emptyPlayInvOpen = !this.emptyPlayInvOpen;
       this.syncPlayInventoryVisibility();
     });
+    toolbar.appendChild(toggle);
 
     const panel = document.createElement('section');
     panel.id = 'play-inv-panel';
@@ -2170,14 +2204,14 @@ export class Renderer3D {
     slots.setAttribute('role', 'list');
     panel.append(header, slots);
 
-    root.append(toggle, panel);
+    root.append(toolbar, panel);
     parent.appendChild(root);
     this.emptyPlayInvRoot = root;
     this.emptyPlayInvToggle = toggle;
     this.emptyPlayInvCount = toggle.querySelector('.play-inv-count');
     this.emptyPlayInvPanel = panel;
     this.emptyPlayInvSlots = slots;
-
+    this.ensurePlayInvChatButton();
   }
 
   private ensureEmptyPlayCornerUi(): void {

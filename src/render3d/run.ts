@@ -39,6 +39,7 @@ import {
   type LoadedStory,
   type StoryMap,
 } from '../story/types';
+import { replyToGod } from '../godChat';
 import { GOD_MODE, Ui } from '../ui';
 import {
   readDebugGodFlag,
@@ -189,6 +190,8 @@ export async function runRenderer3D(
   );
   /** Opening VO: man sleeps and sim is frozen until lines finish. */
   let storyIntroHold = false;
+  /** God-chat reply held over the man's head (ms wall clock). */
+  let godChatThought: { text: string; until: number } | null = null;
 
   const beginStoryIntroHold = (): void => {
     storyIntroHold = true;
@@ -398,6 +401,8 @@ export async function runRenderer3D(
     writeSeed(sim.seed);
     ui.setSeed(sim.seed);
     ui.restoreLog(state.log);
+    ui.clearGodChat();
+    godChatThought = null;
     speed = Math.max(0, state.speed);
     view.syncStoryControls();
     ui.setSpeedExternal(speed, {
@@ -480,6 +485,30 @@ export async function runRenderer3D(
             );
           }
         : undefined,
+      onGodChat: GOD_MODE
+        ? (text) => {
+            const reply = replyToGod(text, {
+              thirst: sim.man.thirst,
+              hunger: sim.man.hunger,
+              energy: sim.man.energy,
+              alive: sim.man.alive,
+              action: sim.man.action,
+              isSick: sim.man.isSick,
+              isConfused: sim.brain.isConfused,
+              decisionDetail: sim.brain.lastDecision.detail,
+              inventoryCount: sim.man.inventory.length,
+            });
+            ui.appendGodChat('god', text);
+            if (reply) {
+              ui.appendGodChat('man', reply);
+              godChatThought = {
+                text: reply,
+                until: performance.now() + Math.min(9000, 2200 + reply.length * 55),
+              };
+            }
+            void gameAudio.unlock();
+          }
+        : undefined,
       onSave: () => exportSave(),
       onLoadFile: (file) => {
         void importSaveFile(file);
@@ -533,6 +562,9 @@ export async function runRenderer3D(
   // Restore persisted mute / volume into the HUD (GameAudio loads prefs at construct).
   ui.setVolume(gameAudio.userVolume);
   ui.setMuted(gameAudio.muted);
+  if (GOD_MODE) {
+    view.setGodChatOpenHandler(() => ui.toggleGodChat());
+  }
   view.setEmptyPlayDiscoveryHandlers({
     onReset: () => ui.clearLog(),
     onDiscovery: (type, gameHours) => ui.logDiscovery(formatGameClock(gameHours), { type }),
@@ -665,6 +697,8 @@ export async function runRenderer3D(
 
   const enterMenuBackdrop = (): void => {
     ui.clearDiscoveryToast();
+    ui.setGodChatOpen(false);
+    godChatThought = null;
     appMode = 'menu';
     paused = true;
     leaveEmptyPlay();
@@ -1285,6 +1319,8 @@ export async function runRenderer3D(
     ui.setSeed(sim.seed);
     if (opts?.persistUrl !== false) writeSeed(sim.seed);
     ui.clearLog();
+    ui.clearGodChat();
+    godChatThought = null;
     ui.logMessage(clockLabel(sim), `Renderer: three.js · seed ${sim.seed}`);
     for (const ev of events) noteEvent(ui, sim, ev, video);
     pushHud(ui, sim);
@@ -2106,13 +2142,19 @@ export async function runRenderer3D(
     video.tick(dt, stats.fps);
 
     // Sticky thought bubble: update every frame so pan/zoom keeps it on his head.
-    if (sim.brain.isConfused) {
-      const screen = view.getManThoughtScreen();
-      if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
-      else if (storyPlayActive) ui.setThought(null);
-      else ui.setThought('...where did it all go?');
+    const screen = view.getManThoughtScreen();
+    if (godChatThought && performance.now() < godChatThought.until) {
+      if (screen) ui.setThought(godChatThought.text, screen.x, screen.y);
+      else ui.setThought(godChatThought.text);
     } else {
-      ui.setThought(null);
+      if (godChatThought) godChatThought = null;
+      if (sim.brain.isConfused) {
+        if (screen) ui.setThought('...where did it all go?', screen.x, screen.y);
+        else if (storyPlayActive) ui.setThought(null);
+        else ui.setThought('...where did it all go?');
+      } else {
+        ui.setThought(null);
+      }
     }
 
     hudAcc += dt;

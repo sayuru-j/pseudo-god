@@ -364,14 +364,68 @@ body {
   text-shadow: 0 1px 2px #22170f;
 }
 
+.inventory-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.inventory-heading-row .inventory-heading {
+  margin-bottom: 0;
+}
+
+/* Shared bag / chat corner icons (play toolbar + HUD inventory). */
+.play-inv-toggle {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #e6edf3;
+  cursor: pointer;
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 45%));
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.play-inv-toggle:hover,
+.play-inv-toggle.is-open,
+.play-inv-toggle[aria-expanded='true'] {
+  transform: translateY(-1px);
+  filter: drop-shadow(0 3px 8px rgb(0 0 0 / 55%)) brightness(1.08);
+}
+
+.play-inv-icon {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 5px auto;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* HUD inventory: same icon button, scaled to the heading row. */
+.inventory-heading-row .god-chat-inv-btn.play-inv-toggle {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 40%));
+}
+
+.inventory-heading-row .god-chat-inv-btn .play-inv-icon {
+  width: 28px;
+  height: 28px;
+  margin: 4px auto;
+}
+
 .inventory {
   border-width: 12px;
   padding: 0 2px 2px;
   margin-top: 2px;
-}
-
-.inventory .inventory-heading {
-  margin-bottom: 5px;
 }
 
 .inv-slots,
@@ -604,6 +658,243 @@ body {
 .god-panel [data-god-empty]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+#god-chat-dock {
+  --chat-left: max(12px, env(safe-area-inset-left));
+  --chat-bottom: calc(5rem + env(safe-area-inset-bottom));
+  --chat-top: max(10px, env(safe-area-inset-top));
+  --chat-focus: #edcc86;
+  position: absolute;
+  z-index: 61;
+  left: var(--chat-left);
+  bottom: var(--chat-bottom);
+  width: min(24rem, calc(100% - var(--chat-left) - max(12px, env(safe-area-inset-right))));
+  height: min(37rem, calc(100dvh - var(--chat-bottom) - var(--chat-top)));
+  /* Crop the transparent canvas to the carved frame without clipping its corners. */
+  background: url('/ui/chat_panel/god_chat_panel.png') center / 135% 116% no-repeat;
+  filter: drop-shadow(0 10px 18px rgb(10 8 6 / 55%));
+  color: #f3e6d0;
+  font: 0.875rem/1.38 var(--font-display);
+  pointer-events: auto;
+}
+
+#app:is(.app-story-play, .app-empty-play) #god-chat-dock {
+  --chat-top: calc(7.25rem + env(safe-area-inset-top));
+}
+
+@media (max-height: 480px) {
+  #app:is(.app-story-play, .app-empty-play) #god-chat-dock {
+    --chat-top: max(10px, env(safe-area-inset-top));
+  }
+}
+
+#god-chat-dock[hidden] {
+  display: none;
+}
+
+#god-chat-dock.is-open {
+  animation: god-chat-enter 180ms ease-out both;
+}
+
+@keyframes god-chat-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #god-chat-dock.is-open { animation: none; }
+}
+
+.god-chat-body {
+  position: absolute;
+  inset: 10% 14% 18%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.god-chat-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 1px 4px 4px;
+  border-bottom: 1px solid rgb(237 204 134 / 28%);
+}
+
+.god-chat-dock-title {
+  margin: 0;
+  font: 700 1.38rem/1.15 var(--font-menu);
+  text-shadow: 0 1px 2px #1a120c;
+}
+
+.god-chat-dock-close {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0 0 2px;
+  border: 1px solid rgb(237 204 134 / 26%);
+  border-radius: 50%;
+  background: rgb(30 26 23 / 60%);
+  color: #f3e6d0;
+  font: 1.2rem/1 var(--font-display);
+  cursor: pointer;
+}
+
+.god-chat-dock-close:hover {
+  border-color: var(--chat-focus);
+}
+
+.god-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+  padding: 2px 4px 5px 1px;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #8c7654 transparent;
+}
+
+.god-chat-log li {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.god-chat-log .god-chat-god {
+  flex-direction: row-reverse;
+}
+
+.god-chat-avatar {
+  flex: 0 0 39px;
+  width: 39px;
+  height: 39px;
+  object-fit: contain;
+  margin-top: 13px;
+}
+
+.god-chat-message {
+  min-width: 0;
+  max-width: calc(100% - 42px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.god-chat-god .god-chat-message {
+  align-items: flex-end;
+}
+
+.god-chat-who {
+  margin-inline: 12px;
+  color: #f2d69b;
+  font: 700 0.79rem/1.3 var(--font-menu);
+}
+
+.god-chat-man .god-chat-who {
+  color: #f0dfca;
+}
+
+.god-chat-text {
+  max-width: 100%;
+  min-width: 54px;
+  border: solid transparent;
+  border-width: 12px 13px 11px 13px;
+  border-image: url('/ui/chat_panel/god_bubble.png') 185 222 150 222 fill;
+  background: #f1e9d7 padding-box;
+  padding: 0 2px;
+  color: #352d24;
+  overflow-wrap: anywhere;
+}
+
+.god-chat-man .god-chat-text {
+  border-left-width: 20px;
+  border-image: url('/ui/chat_panel/man_bubble.png') 155 155 245 225 fill;
+  background-color: #eed6ac;
+}
+
+.god-chat-form {
+  position: absolute;
+  inset: auto 13.5% 5.4%;
+  height: 9%;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.god-chat-form input {
+  flex: 1;
+  min-width: 0;
+  height: min(100%, 2.5rem);
+  border: 0;
+  border-radius: 5px;
+  background: url('/ui/chat_panel/chat_input_field.png') center / 104% 132% no-repeat;
+  color: #f3e6d0;
+  padding: 0 12px;
+  font: 1rem var(--font-display);
+}
+
+.god-chat-form input::placeholder {
+  color: #c4b5a0;
+}
+
+.god-chat-form .god-chat-send {
+  flex: 0 0 auto;
+  width: clamp(30px, 7dvh, 46px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.god-chat-send:is(:hover, :focus-visible) img {
+  filter: brightness(1.16);
+}
+
+.god-chat-send:active img {
+  transform: scale(0.94);
+}
+
+.god-chat-form .god-chat-send img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.god-chat-prompts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 5px;
+}
+
+.god-chat-prompt {
+  padding: 4px 7px;
+  border: 1px solid #78664d;
+  border-radius: 5px;
+  background: #2d2822;
+  color: #f0e1c8;
+  font: 0.72rem/1.2 var(--font-display);
+  text-align: left;
+  cursor: pointer;
+}
+
+.god-chat-prompt:hover {
+  background: #4d3f2f;
+  border-color: var(--chat-focus);
+}
+
+#god-chat-dock :is(button, input):focus-visible {
+  outline: 2px solid var(--chat-focus);
+  outline-offset: 2px;
 }
 
 .god-seed,
@@ -1017,6 +1308,7 @@ body {
 #app.app-menu #thought-bubble,
 #app.app-menu #vid-toolbar,
 #app.app-menu #vid-rec-badge,
+#app.app-menu #god-chat-dock,
 #app.app-story-play #hud,
 #app.app-story-play #minimap,
 #app.app-story-play #vid-toolbar[hidden],
@@ -1055,6 +1347,7 @@ body {
 #app.app-exit #play-stats,
 #app.app-exit #play-corner,
 #app.app-exit #play-inventory,
+#app.app-exit #god-chat-dock,
 #app.app-exit #play-action-bar,
 #app.app-exit #play-default-actions,
 #app.app-exit #play-sick-icon,
@@ -1071,6 +1364,7 @@ body {
 #app.app-settings #minimap,
 #app.app-settings #hover-label,
 #app.app-settings #thought-bubble,
+#app.app-settings #god-chat-dock,
 #app.app-settings #vid-toolbar,
 #app.app-settings #vid-rec-badge,
 #app.app-settings #play-clock,
@@ -1880,39 +2174,16 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   pointer-events: auto;
 }
 
+#play-inventory .play-inv-toolbar {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 /* Raise the entire inventory above gameplay overlays while the panel is open. */
 #play-inventory:has(> .play-inv-panel:not([hidden])) {
   z-index: 60;
-}
-
-#play-inventory .play-inv-toggle {
-  position: relative;
-  width: 58px;
-  height: 58px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: #e6edf3;
-  cursor: pointer;
-  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 45%));
-  transition: transform 0.12s ease, filter 0.12s ease;
-}
-
-#play-inventory .play-inv-toggle:hover,
-#play-inventory .play-inv-toggle.is-open {
-  transform: translateY(-1px);
-  filter: drop-shadow(0 3px 8px rgb(0 0 0 / 55%)) brightness(1.08);
-}
-
-#play-inventory .play-inv-icon {
-  display: block;
-  width: 48px;
-  height: 48px;
-  margin: 5px auto;
-  object-fit: contain;
-  pointer-events: none;
-  user-select: none;
 }
 
 #play-inventory .play-inv-count {
