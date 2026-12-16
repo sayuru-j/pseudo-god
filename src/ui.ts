@@ -1202,6 +1202,9 @@ export class Ui {
     if (gifts) {
       const sections = document.createElement('div');
       sections.className = 'story-chronicle';
+      sections.tabIndex = 0;
+      sections.setAttribute('role', 'region');
+      sections.setAttribute('aria-label', 'Chronicle entries');
       const given = document.createElement('section');
       given.className = 'chronicle-given';
       const givenTitle = document.createElement('h2');
@@ -1214,7 +1217,16 @@ export class Ui {
       discoveredTitle.textContent = 'Discovered';
       discovered.append(discoveredTitle, this.logEl);
       sections.append(given, discovered);
-      details.replaceChildren(title, sections);
+      const footer = document.createElement('div');
+      footer.className = 'chronicle-footer';
+      const latest = document.createElement('button');
+      latest.type = 'button';
+      latest.textContent = 'Latest entry';
+      latest.addEventListener('click', () => {
+        sections.scrollTop = sections.scrollHeight;
+      });
+      footer.appendChild(latest);
+      details.replaceChildren(title, sections, footer);
     } else {
       details.replaceChildren(title, this.logEl);
     }
@@ -1330,7 +1342,12 @@ export class Ui {
     const entry: LogEntry = { kind, clock, text };
     this.logEntries.unshift(entry);
     if (this.storyChronicle) {
+      const scroll = this.playLog?.open
+        ? this.playLog.querySelector<HTMLElement>('.story-chronicle')
+        : null;
+      const atEnd = scroll && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 12;
       this.logEl.appendChild(this.makeLogLi(entry));
+      if (atEnd) scroll.scrollTop = scroll.scrollHeight;
       return;
     }
     if (this.logEntries.length > 200) this.logEntries.length = 200;
@@ -1344,7 +1361,17 @@ export class Ui {
     const li = document.createElement('li');
     if (entry.kind === 'msg') li.className = 'msg';
     if (entry.kind === 'event') li.className = 'event';
-    li.textContent = `${entry.clock}: ${entry.text}`;
+    if (this.storyChronicle) {
+      li.classList.add('chronicle-entry');
+      const clock = document.createElement('span');
+      clock.className = 'chronicle-entry-clock';
+      clock.textContent = entry.clock;
+      const text = document.createElement('span');
+      text.textContent = entry.text;
+      li.append(clock, ' ', text);
+    } else {
+      li.textContent = `${entry.clock}: ${entry.text}`;
+    }
     if (this.storyChronicle && (entry.kind === 'discovery' ||
       (entry.kind === 'event' && getFindingIcon(entry.text) !== FINDING_PLACEHOLDER))) {
       li.classList.add('finding-chronicle-row');

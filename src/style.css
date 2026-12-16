@@ -1673,36 +1673,254 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
   gap: 6px;
 }
 
+#play-story-log .chronicle-entry.finding-chronicle-row {
+  display: grid;
+  grid-template-columns: 32px minmax(4.7rem, auto) minmax(0, 1fr);
+  align-items: center;
+}
+
+#play-sidebar:has(> #play-story-log.has-story-chronicle[open]) {
+  --chronicle-top: max(10px, env(safe-area-inset-top));
+  top: var(--chronicle-top);
+  max-width: calc(100vw - 24px);
+}
+
+#play-story-log.has-story-chronicle {
+  --chronicle-width: min(23rem, calc(100vw - 24px));
+  --chronicle-trim: clamp(13px, 4.6dvh, 35px);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #f0e4cd;
+  filter: drop-shadow(0 8px 15px rgb(0 0 0 / 45%));
+}
+
+#play-story-log.has-story-chronicle[open] {
+  width: var(--chronicle-width);
+  padding: var(--chronicle-trim) calc(var(--chronicle-width) * 0.145);
+  background: url('/ui/chronicle_panel/chronicle_panel.png') center / 114% 109% no-repeat;
+}
+
+#play-story-log.has-story-chronicle summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 clamp(14px, 4vw, 25px);
+  background: url('/ui/chronicle_panel/chronicle_header.png') center / 107% 144% no-repeat;
+  color: #ffe9c3;
+  font: 700 clamp(0.96rem, 3.8vw, 1.16rem)/1.15 var(--font-menu);
+  text-shadow: 0 1px 2px #15110b;
+  list-style: none;
+}
+
+#play-story-log.has-story-chronicle summary::-webkit-details-marker {
+  display: none;
+}
+
+#play-story-log.has-story-chronicle summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0 auto;
+  border: solid #d6b475;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+#play-story-log.has-story-chronicle[open] summary::after {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+
+#play-story-log.has-story-chronicle[open] summary {
+  padding-inline: clamp(24px, 8vw, 30px);
+}
+
+#play-story-log.has-story-chronicle summary:hover {
+  filter: brightness(1.12);
+}
+
+#play-story-log.has-story-chronicle .play-log-unread {
+  background: #473822;
+  color: #f5d597;
+  font: 700 0.64rem/1.4 var(--font-display);
+}
+
+#play-story-log :is(summary, .story-chronicle, .chronicle-footer button):focus-visible {
+  outline: 1px solid #e3bd75;
+  outline-offset: -2px;
+}
+
+#app:has(#play-story-log.has-story-chronicle[open]) #discovery-toast {
+  visibility: hidden;
+}
+
 #play-story-log .story-chronicle {
-  max-height: min(30rem, 64dvh);
-  margin-bottom: 8px;
+  max-height: min(29rem, calc(100dvh - var(--chronicle-top) - 2 * var(--chronicle-trim) - 8.25rem - env(safe-area-inset-bottom)));
+  margin-top: 5px;
+  padding: 4px 4px 4px 1px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #7c6a49 transparent;
 }
 
+@supports selector(::-webkit-scrollbar-thumb) {
+  #play-story-log .story-chronicle {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  #play-story-log .story-chronicle::-webkit-scrollbar {
+    width: 10px;
+  }
+
+  #play-story-log .story-chronicle::-webkit-scrollbar-thumb {
+    min-height: 30px;
+    background: url('/ui/chronicle_panel/scrollbar_thumb.png') center / 200% 111% no-repeat;
+  }
+}
+
 #play-story-log .story-chronicle ul {
+  margin: 0;
   max-height: none;
   overflow: visible;
 }
 
 #play-story-log .story-chronicle h2 {
   position: static;
-  margin: 8px 0 4px;
-  color: #e1e8ee;
-  font: 700 1rem/1.2 var(--font-menu);
+  margin: 0 0 7px;
+  color: #f0dfbd;
+  font: 700 1.12rem/1.2 var(--font-menu);
   letter-spacing: 0.03em;
 }
 
 #play-story-log .chronicle-given h2,
 #play-story-log .chronicle-given li {
-  color: #b5a687;
+  color: #d0bc95;
+}
+
+#play-story-log .chronicle-given h2 {
+  display: flex;
+  align-items: center;
+  min-height: 33px;
+  padding: 0 10px 0 37px;
+  background: url('/ui/chronicle_panel/concept_card.png') center / 105% 120% no-repeat;
 }
 
 .chronicle-given {
-  padding-bottom: 3px;
-  border-bottom: 1px solid rgb(181 166 135 / 25%);
+  margin-bottom: 4px;
+}
+
+.chronicle-given::after {
+  content: '';
+  display: block;
+  height: 13px;
+  margin: 3px 0 5px;
+  background: url('/ui/chronicle_panel/section_divider.png') center / 112% 210% no-repeat;
+}
+
+#play-story-log .chronicle-given .genesis-gift-icon {
+  width: 2.25rem;
+  border: 0;
+  background: url('/ui/chronicle_panel/gift_socket.png') center / 111% no-repeat;
+}
+
+#play-story-log .chronicle-given .genesis-gift-icon img {
+  inset: 22%;
+  width: 56%;
+  height: 56%;
+  border-radius: 50%;
+  background: transparent;
+}
+
+#play-story-log .chronicle-entry {
+  display: grid;
+  grid-template-columns: minmax(4.7rem, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 8px 8px 8px 13px;
+  border: 0;
+  border-radius: 5px;
+  background: url('/ui/chronicle_panel/entry_row.png') center / 104% 140% no-repeat;
+  color: #f2e8d6;
+  font: 0.8rem/1.35 var(--font-display);
+}
+
+#play-story-log .chronicle-entry.msg {
+  color: #c7c2b9;
+}
+
+#play-story-log .chronicle-entry.event {
+  color: #ebcd91;
+}
+
+.chronicle-entry-clock {
+  color: #dbcca9;
+  font: 0.62rem/1.35 var(--font-mono);
+  white-space: nowrap;
+}
+
+.chronicle-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.chronicle-footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #d9ba81;
+  font: 600 0.73rem/1.2 var(--font-display);
+  cursor: pointer;
+}
+
+.chronicle-footer button:hover {
+  color: #fff0ca;
+  filter: brightness(1.14);
+}
+
+.chronicle-footer button::after {
+  content: '';
+  width: 44px;
+  height: 23px;
+  background: url('/ui/chronicle_panel/latest_button.png') center / 158% 141% no-repeat;
+}
+
+@media (max-width: 600px) {
+  #play-sidebar:has(> #play-story-log.has-story-chronicle[open]) {
+    --chronicle-top: calc(max(8px, env(safe-area-inset-top)) + min(7rem, 17dvh));
+  }
+}
+
+@media (max-width: 480px) {
+  #play-sidebar:has(> #play-story-log.has-story-chronicle:not([open])) {
+    max-width: min(9.25rem, 43vw);
+  }
+
+  #play-story-log.has-story-chronicle:not([open]) summary {
+    gap: 4px;
+    padding-inline: 13px;
+    font-size: 0.9rem;
+  }
+
+  #play-story-log.has-story-chronicle .play-log-unread {
+    padding-inline: 3px;
+  }
+}
+
+@media (max-height: 440px) {
+  #play-sidebar:has(> #play-story-log.has-story-chronicle[open]) {
+    --chronicle-top: calc(max(8px, env(safe-area-inset-top)) + 3rem);
+  }
 }
 
 .genesis-gift {
@@ -1740,9 +1958,9 @@ body:has(#app.app-menu, #app.app-empty-play, #app.app-story-play, #app.app-exit,
 }
 
 #play-story-log .chronicle-given li {
-  margin-bottom: 7px;
+  margin-bottom: 5px;
   border: 0;
-  font-family: var(--font-display);
+  font: 0.8rem/1.3 var(--font-display);
 }
 
 #genesis-intro {
