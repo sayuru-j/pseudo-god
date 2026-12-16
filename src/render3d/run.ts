@@ -15,7 +15,7 @@ import {
 } from '../save';
 import { CinematicPanel } from '../cinematic/cinematicPanel';
 import { CinematicDialogue } from '../cinematic/cinematicDialogue';
-import { planCineDayRange, runOfflineCapture } from '../cinematic/offlineCapture';
+import { CINE_PART_FRAMES, downloadBlob, planCineDayRange, runOfflineCapture, writeCinePart } from '../cinematic/offlineCapture';
 import type { CineRecordOptions } from '../cinematic/types';
 import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
 import { queueGodPing } from '../godPing';
@@ -629,6 +629,7 @@ export async function runRenderer3D(
 
   const cancelCinematicCapture = (): void => {
     cineCancel = true;
+    cinePanel.dismissPartDownload();
     cinePanel.setStatus('Cancelling…');
   };
 
@@ -660,12 +661,28 @@ export async function runRenderer3D(
     const liveSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
     const captureSpeed = range ? opts.simSpeed ?? 240 : liveSpeed;
     let captureRemainder = manual || opts.mode === 'still' ? hourAcc : 0;
+    let savedParts = 0;
+    let outputFolder: FileSystemDirectoryHandle | undefined;
     cineBusy = true;
     cineCancel = false;
     cinePanel.setRecording(true);
     const wasPaused = paused;
     paused = true;
     try {
+      const plannedFrames = range?.frames ?? Math.round(opts.durationSec * opts.fps);
+      const picker = (window as Window & {
+        showDirectoryPicker?: (options: { mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+      }).showDirectoryPicker;
+      if (opts.mode !== 'still' && plannedFrames > CINE_PART_FRAMES[opts.resolution] && picker) {
+        cinePanel.setStatus('Choose a folder for the video parts…');
+        try {
+          outputFolder = await picker.call(window, { mode: 'readwrite' });
+        } catch (err) {
+          // Embedded pages can expose the API while forbidding the picker.
+          if (!(err instanceof DOMException && err.name === 'SecurityError')) throw err;
+        }
+      }
+      if (cineCancel) throw new DOMException('Cinematic capture cancelled', 'AbortError');
       if (range) {
         if (story) {
           const showOpening = range.startHours === story.startHours;
@@ -709,32 +726,45 @@ export async function runRenderer3D(
           view.setCaptureOverlaysVisible(true);
         },
         onProgress: (p) => {
+          const part = savedParts > 0 || p.totalFrames > CINE_PART_FRAMES[opts.resolution]
+            ? ` · part ${savedParts + 1}` : '';
           cinePanel.setProgress(
             p.ratio,
             p.seeking ? `Seeking · ${formatGameClock(p.gameHours + 1e-7)}`
-              : `${formatGameClock(p.gameHours + 1e-7)} — frame ${p.frame} / ${p.totalFrames}`,
+              : `${formatGameClock(p.gameHours + 1e-7)} — frame ${p.frame} / ${p.totalFrames}${part}`,
           );
         },
         isCancelled: () => cineCancel,
         publishSimEvent: publishCaptureEvent,
+        savePart: async (blob, filename, part) => {
+          if (outputFolder) {
+            cinePanel.setStatus(`Saving part ${part}…`);
+            await writeCinePart(outputFolder, blob, filename);
+          } else if (!await cinePanel.offerPartDownload(part, () => downloadBlob(blob, filename))) {
+            throw new DOMException('Cinematic capture cancelled', 'AbortError');
+          }
+        },
+        onPartSaved: (_filename, part) => { savedParts = part; },
       });
       const stop = range ? ` · Run at ${captureClock()}${sim.man.alive ? '' : ' (man died)'}` : '';
-      cinePanel.setProgress(1, `Saved ${result.filename} (${result.frames} frames)${stop}`);
+      const output = result.parts > 1 ? `${result.parts} numbered parts` : result.filename;
+      cinePanel.setProgress(1, `Saved ${output} (${result.frames} frames)${stop}`);
       ui.logEvent(
         clockLabel(sim),
         result.kind === 'still'
           ? `Still saved: ${result.filename}`
-          : `Cinematic saved: ${result.filename} (${result.frames} frames${result.codec ? `, ${result.codec}` : ''})`,
+          : `Cinematic saved: ${output} (${result.frames} frames${result.codec ? `, ${result.codec}` : ''})`,
       );
     } catch (err) {
       const cancelled =
         err instanceof DOMException && err.name === 'AbortError';
+      const kept = savedParts > 0 ? ` · ${savedParts} video ${savedParts === 1 ? 'part' : 'parts'} saved` : '';
       if (cancelled) {
-        cinePanel.setStatus(range ? `Cancelled · Run at ${captureClock()}` : 'Cancelled');
+        cinePanel.setStatus(`Cancelled${range ? ` · Run at ${captureClock()}` : ''}${kept}`);
         ui.logMessage(clockLabel(sim), 'Cinematic capture cancelled');
       } else {
         const msg = formatCineError(err);
-        cinePanel.setStatus(`Failed: ${msg}${range ? ` · Run at ${captureClock()}` : ''}`);
+        cinePanel.setStatus(`Failed: ${msg}${range ? ` · Run at ${captureClock()}` : ''}${kept}`);
         ui.logMessage(clockLabel(sim), `Cinematic capture failed: ${msg}`);
         console.error('[cinematic]', err);
       }

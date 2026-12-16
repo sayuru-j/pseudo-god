@@ -53,7 +53,9 @@ Each pack: `map.json` + `timeline.json` (pings, empties, strikes, timed beats).
 
 Press **R** in the menu or during play. **Still** exports the current view as a PNG. **Cinematic** exports a video at the chosen FPS and resolution. In **Play (Manual)**, a timed clip records the island and avatar you control. WASD and click-to-move remain available during the clip.
 
-In **Play (A.I.)**, choose a timed clip from the current view or an inclusive day range. **Day 1 through Day 2** begins at the story's opening time and stops at **Day 3 00:00**, or earlier if the man dies. Day ranges restart the current story or seed and replay the simulation and timeline up to the first requested day. At the default **240×** record speed, one video second advances four game hours. The recorder rejects ranges that exceed its frame budget.
+In **Play (A.I.)**, choose a timed clip from the current view or an inclusive day range. **Day 1 through Day 2** begins at the story's opening time and stops at **Day 3 00:00**, or earlier if the man dies. Day ranges restart the current story or seed and replay the simulation and timeline up to the first requested day. At the default **240×** record speed, one video second advances four game hours. Use **1×** for normal game speed.
+
+Long recordings write one numbered video part at a time. Each 1080p part holds up to 18,000 frames (10,000 at 2K or 6,000 at 4K). When prompted, choose an export folder. If folder selection is unavailable, use **Download part** each time a part finishes. Import the files into your editor in filename order. Cancel keeps parts that were already saved.
 
 Story dialogue pauses the recorded game clock while the authored animations play at normal speed. The video has no audio track. A timed clip that starts during dialogue replays the current animation beat. After a day-range export or cancellation, the game stays at the simulation time shown in the recorder and restores the camera.
 

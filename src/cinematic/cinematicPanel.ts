@@ -25,11 +25,13 @@ export class CinematicPanel {
   private readonly rangeHelpEl: HTMLElement;
   private readonly startBtn: HTMLButtonElement;
   private readonly cancelBtn: HTMLButtonElement;
+  private readonly downloadBtn: HTMLButtonElement;
   private readonly progressEl: HTMLProgressElement;
   private readonly statusEl: HTMLElement;
   private readonly callbacks: CinematicPanelCallbacks;
   private open = false;
   private recording = false;
+  private pendingDownload: ((save: boolean) => void) | null = null;
   private source: CineSource = 'menu';
 
   constructor(parent: HTMLElement, callbacks: CinematicPanelCallbacks) {
@@ -83,10 +85,11 @@ export class CinematicPanel {
           <input type="number" data-cine-speed min="1" max="3600" step="1" value="240" />
         </label>
       </div>
-      <p class="cine-source" data-cine-range-help>Restarts the run. One video second advances this many real seconds at 1×. Story animations play at normal pace without recorded audio.</p>
+      <p class="cine-source" data-cine-range-help>Restarts the run. One video second advances this many real seconds at 1×. Long exports save as numbered parts. Story animations play at normal pace without recorded audio.</p>
       <div class="cine-actions">
         <button type="button" data-cine-start>Start</button>
         <button type="button" data-cine-cancel disabled>Cancel</button>
+        <button type="button" data-cine-download-part hidden>Download part</button>
       </div>
       <progress data-cine-progress max="1" value="0"></progress>
       <p class="cine-status" data-cine-status>Ready</p>
@@ -105,6 +108,7 @@ export class CinematicPanel {
     this.rangeHelpEl = this.root.querySelector('[data-cine-range-help]')!;
     this.startBtn = this.root.querySelector('[data-cine-start]')!;
     this.cancelBtn = this.root.querySelector('[data-cine-cancel]')!;
+    this.downloadBtn = this.root.querySelector('[data-cine-download-part]')!;
     this.progressEl = this.root.querySelector('[data-cine-progress]')!;
     this.statusEl = this.root.querySelector('[data-cine-status]')!;
 
@@ -115,6 +119,7 @@ export class CinematicPanel {
     });
     this.startBtn.addEventListener('click', () => this.emitStart());
     this.cancelBtn.addEventListener('click', () => this.callbacks.onCancel());
+    this.downloadBtn.addEventListener('click', () => this.pendingDownload?.(true));
     this.syncModeFields();
   }
 
@@ -149,6 +154,7 @@ export class CinematicPanel {
       this.statusEl.textContent = 'Recording…';
       this.progressEl.value = 0;
     } else {
+      this.dismissPartDownload();
       this.root.classList.remove('cine-capturing');
     }
     this.syncModeFields();
@@ -161,6 +167,30 @@ export class CinematicPanel {
 
   setStatus(text: string): void {
     this.statusEl.textContent = text;
+  }
+
+  offerPartDownload(part: number, download: () => void): Promise<boolean> {
+    this.setStatus(`Part ${part} is ready. Download it to continue recording.`);
+    this.downloadBtn.textContent = `Download part ${part}`;
+    this.startBtn.hidden = true;
+    this.downloadBtn.hidden = false;
+    return new Promise((resolve, reject) => {
+      this.pendingDownload = (save) => {
+        this.pendingDownload = null;
+        this.downloadBtn.hidden = true;
+        this.startBtn.hidden = false;
+        try {
+          if (save) download();
+          resolve(save);
+        } catch (err) {
+          reject(err);
+        }
+      };
+    });
+  }
+
+  dismissPartDownload(): void {
+    this.pendingDownload?.(false);
   }
 
   private syncModeFields(): void {

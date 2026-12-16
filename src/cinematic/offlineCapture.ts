@@ -32,6 +32,8 @@ export interface OfflineCaptureHooks {
   onProgress?: (p: CineProgress) => void;
   isCancelled?: CineCancelCheck;
   publishSimEvent?: (event: SimStepEvent) => void;
+  savePart?: (blob: Blob, filename: string, part: number) => Promise<void>;
+  onPartSaved?: (filename: string, part: number) => void;
 }
 
 export interface CineDayRange {
@@ -42,14 +44,12 @@ export interface CineDayRange {
 
 const CLOCK_EPSILON = 1e-7;
 
-function checkFrameBudget(frames: number, resolution: CineRecordOptions['resolution']): void {
-  // WebCodecs' in-memory muxers buffer the entire export. Allow fewer frames
-  // at higher bitrates, using the encoder's resolution tiers.
-  const limit = { '1080p': 18_000, '2k': 10_000, '4k': 6_000 }[resolution];
-  if (frames > limit) {
-    throw new Error(`Range needs ${frames.toLocaleString()} frames. Use a higher record speed, shorter range, or lower FPS/resolution (limit ${limit.toLocaleString()} frames).`);
-  }
-}
+// Bound each in-memory muxer, with smaller parts at higher bitrates.
+export const CINE_PART_FRAMES: Record<CineRecordOptions['resolution'], number> = {
+  '1080p': 18_000,
+  '2k': 10_000,
+  '4k': 6_000,
+};
 
 export function planCineDayRange(opts: CineRecordOptions, initialHours: number): CineDayRange {
   const from = opts.fromDay ?? 1;
@@ -66,7 +66,7 @@ export function planCineDayRange(opts: CineRecordOptions, initialHours: number):
   const endHours = to * 24;
   if (startHours >= endHours) throw new Error('This day range ends before the run starts.');
   const frames = Math.ceil((endHours - startHours) * REAL_SECONDS_PER_GAME_HOUR * opts.fps / speed);
-  checkFrameBudget(frames, opts.resolution);
+  if (!Number.isSafeInteger(frames)) throw new Error('The day range is too large to count its frames.');
   return { startHours, endHours, frames };
 }
 
@@ -114,9 +114,9 @@ async function seekStart(hooks: OfflineCaptureHooks, range: CineDayRange): Promi
 
 export interface OfflineCaptureResult {
   kind: 'video' | 'still';
-  blob: Blob;
   filename: string;
   frames: number;
+  parts: number;
   codec?: string;
 }
 
@@ -129,17 +129,35 @@ function downloadBlob(blob: Blob, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+export async function writeCinePart(directory: FileSystemDirectoryHandle, blob: Blob, filename: string): Promise<void> {
+  try {
+    await directory.getFileHandle(filename);
+    throw new Error(`A file named ${filename} already exists in the export folder.`);
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'NotFoundError')) throw err;
+  }
+  const file = await directory.getFileHandle(filename, { create: true });
+  const writer = await file.createWritable();
+  try {
+    await writer.write(blob);
+    await writer.close();
+  } catch (err) {
+    await writer.abort().catch(() => {});
+    throw err;
+  }
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function buildFilename(opts: CineRecordOptions, source: CineSource, ext: string): string {
+function buildFileStem(opts: CineRecordOptions, source: CineSource): string {
   const d = new Date();
-  const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+  const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}_${String(d.getMilliseconds()).padStart(3, '0')}`;
   const range = opts.mode !== 'still' && opts.captureKind === 'dayRange'
     ? `_day${opts.fromDay ?? 1}-${opts.toDay ?? 2}` : '';
   const kind = opts.mode === 'still' ? 'still' : `${opts.fps}fps_cine`;
-  return `pseudo-god_${source}_seed${opts.seed}${range}_${opts.resolution}_${kind}_${stamp}.${ext}`;
+  return `pseudo-god_${source}_seed${opts.seed}${range}_${opts.resolution}_${kind}_${stamp}`;
 }
 
 /**
@@ -186,10 +204,10 @@ async function captureStill(
     );
   });
   checkCancelled(hooks);
-  const filename = buildFilename(opts, hooks.source, 'png');
+  const filename = `${buildFileStem(opts, hooks.source)}.png`;
   downloadBlob(blob, filename);
   hooks.onProgress?.({ frame: 1, totalFrames: 1, ratio: 1, gameHours: hooks.source === 'manual' ? view.getEmptyPlayGameHours() : sim.gameHours });
-  return { kind: 'still', blob, filename, frames: 1 };
+  return { kind: 'still', filename, frames: 1, parts: 1 };
 }
 
 async function captureCinematic(
@@ -202,6 +220,8 @@ async function captureCinematic(
   const manual = hooks.source === 'manual';
   const fps = opts.fps;
   const baseFrames = dayRange?.frames ?? Math.max(1, Math.round(opts.durationSec * fps));
+  const partLimit = CINE_PART_FRAMES[opts.resolution];
+  const stem = buildFileStem(opts, hooks.source);
   const dt = 1 / fps;
   const frameHours = realMsToGameHours(dt * 1000 * simSpeed);
   const beforeEnd = () => !dayRange || (sim.man.alive && sim.gameHours < dayRange.endHours - CLOCK_EPSILON);
@@ -212,9 +232,28 @@ async function captureCinematic(
   let encoded = 0;
   let beatFrames = 0;
   let advanceClock = false;
+  let partFrames = 0;
+  let parts = 0;
+  let filename = '';
+  let codec: string | undefined;
+
+  const savePart = async (numbered: boolean): Promise<void> => {
+    checkCancelled(hooks);
+    const file = await recorder.finish(hooks.isCancelled);
+    checkCancelled(hooks);
+    const part = parts + 1;
+    const suffix = numbered ? `_part-${String(part).padStart(4, '0')}` : '';
+    const name = `${stem}${suffix}.${file.extension}`;
+    if (numbered && hooks.savePart) await hooks.savePart(file.blob, name, part);
+    else downloadBlob(file.blob, name);
+    if (parts === 0) filename = name;
+    codec = file.codec;
+    parts = part;
+    partFrames = 0;
+    hooks.onPartSaved?.(name, part);
+  };
 
   try {
-    if (dayRange) checkFrameBudget(baseFrames + (dialogue?.pendingFrames ?? 0), opts.resolution);
     await recorder.start();
     while (true) {
       checkCancelled(hooks);
@@ -231,10 +270,16 @@ async function captureCinematic(
       }
       if ((!beforeEnd() && encoded > 0) || (!dayRange && encoded >= baseFrames)) break;
 
+      // Start a new encoder only when there is another frame to write. Clock,
+      // dialogue, camera and world state belong to the uninterrupted capture.
+      if (partFrames === partLimit) {
+        await savePart(true);
+        checkCancelled(hooks);
+        await recorder.start();
+      }
       const inBeat = dialogue?.step() ?? false;
       if (inBeat) beatFrames++;
       const totalFrames = dayRange ? baseFrames + beatFrames + (dialogue?.pendingFrames ?? 0) : baseFrames;
-      if (dayRange) checkFrameBudget(Math.max(encoded + 1, totalFrames), opts.resolution);
 
       if (manual) hooks.beforeManualFrame?.();
       // Manual sync reads the renderer-owned man and clock.
@@ -248,6 +293,7 @@ async function captureCinematic(
       checkCancelled(hooks);
       await recorder.encodeCanvas(frameCanvas, hooks.isCancelled);
       encoded++;
+      partFrames++;
       if (encoded % 4 === 1 || encoded === totalFrames) {
         const clock = manual ? view.getEmptyPlayGameHours() : gameHours;
         const planned = Math.max(encoded, totalFrames);
@@ -256,17 +302,13 @@ async function captureCinematic(
       }
     }
 
-    checkCancelled(hooks);
-    const encodedFile = await recorder.finish(hooks.isCancelled);
-    checkCancelled(hooks);
-    const filename = buildFilename(opts, hooks.source, encodedFile.extension);
-    downloadBlob(encodedFile.blob, filename);
+    await savePart(parts > 0 || baseFrames > partLimit);
     return {
       kind: 'video',
-      blob: encodedFile.blob,
       filename,
       frames: encoded,
-      codec: encodedFile.codec,
+      parts,
+      codec,
     };
   } finally {
     recorder.close();

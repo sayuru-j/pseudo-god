@@ -36,6 +36,7 @@ export class WebCodecsVideoRecorder {
   private extension: 'mp4' | 'webm' = 'mp4';
   private mime = 'video/mp4';
   private lastError: Error | null = null;
+  private config: VideoEncoderConfig | null = null;
 
   constructor(width: number, height: number, fps: number) {
     this.width = width;
@@ -48,9 +49,13 @@ export class WebCodecsVideoRecorder {
       throw new Error('WebCodecs VideoEncoder is not supported in this browser');
     }
 
+    this.frameIndex = 0;
     const bitrate = bitrateFor(this.width, this.height, this.fps);
-    const avc = await tryConfigureAvc(this.width, this.height, this.fps, bitrate);
+    const avc = this.config
+      ? (this.extension === 'mp4' ? this.config : null)
+      : await tryConfigureAvc(this.width, this.height, this.fps, bitrate);
     if (avc) {
+      this.config = avc;
       this.codecLabel = avc.codec;
       this.extension = 'mp4';
       this.mime = 'video/mp4';
@@ -84,10 +89,11 @@ export class WebCodecsVideoRecorder {
       return;
     }
 
-    const vp9 = await tryConfigureVp9(this.width, this.height, this.fps, bitrate);
+    const vp9 = this.config ?? await tryConfigureVp9(this.width, this.height, this.fps, bitrate);
     if (!vp9) {
       throw new Error('No WebCodecs video codec available (tried H.264 and VP9)');
     }
+    this.config = vp9;
     this.codecLabel = vp9.codec;
     this.extension = 'webm';
     this.mime = 'video/webm';
@@ -171,10 +177,13 @@ export class WebCodecsVideoRecorder {
       if (cancelPoll !== undefined) clearInterval(cancelPoll);
     }
     this.throwIfFailed();
-    this.encoder.close();
+    if (isCancelled?.()) throw new DOMException('Cinematic capture cancelled', 'AbortError');
+    encoder.close();
     this.encoder = null;
-    this.mux.muxer.finalize();
-    const buffer = this.mux.target.buffer;
+    const mux = this.mux;
+    this.mux = null;
+    mux.muxer.finalize();
+    const buffer = mux.target.buffer;
     if (!buffer) throw new Error('muxer produced no buffer');
     const blob = new Blob([buffer], { type: this.mime });
     return {
@@ -192,6 +201,7 @@ export class WebCodecsVideoRecorder {
       /* ignore */
     }
     this.encoder = null;
+    this.mux = null;
   }
 
   private throwIfFailed(): void {
