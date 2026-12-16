@@ -34,6 +34,15 @@ export interface SimCore {
   pendingGodPings: PendingGodPing[];
   /** God empty-inventory actions waiting for the next sim minute. */
   pendingGodEmpties: PendingGodEmpty[];
+  episode?: DirectedEpisode;
+}
+
+export interface DirectedEpisode {
+  warmth: number;
+  health: number;
+  quiet: boolean;
+  ended: boolean;
+  step(sim: SimCore): SimStepResult;
 }
 
 export interface SimStepEvent {
@@ -45,6 +54,7 @@ export interface SimStepEvent {
     | 'godPing'
     | 'godEmpty'
     | 'godStrike'
+    | 'episodeCue'
     | 'say';
   atHour?: number;
   message?: string;
@@ -190,6 +200,7 @@ export function applyGodStrike(
  * Returns events for optional UI wiring.
  */
 export function stepSimMinute(sim: SimCore): SimStepResult {
+  if (sim.episode) return sim.episode.step(sim);
   const events: SimStepEvent[] = [];
   let tilesDirty = false;
   const beforeAction = sim.man.action;

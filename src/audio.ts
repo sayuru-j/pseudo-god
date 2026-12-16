@@ -76,6 +76,7 @@ export interface AmbienceSyncState {
   gameHours: number;
   raining: boolean;
   storming: boolean;
+  quiet?: boolean;
   /** View-panel wind 0–1. */
   windStrength: number;
   /** 0–1 from campfire / burning-tree distance. */
@@ -617,11 +618,11 @@ export class GameAudio {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
     // Title screen uses its own bed — silence world layers.
-    if (this.menuActive) {
+    if (this.menuActive || state.quiet) {
       for (const id of Object.keys(AMB_FILES) as AmbLayerId[]) {
         this.setAmbTarget(id, 0, now, 0.5);
       }
-      this.oceanGain?.gain.setTargetAtTime(0.004, now, 0.5);
+      this.oceanGain?.gain.setTargetAtTime(state.quiet ? 0 : 0.004, now, 0.5);
       return;
     }
     const hours = ((state.gameHours % 24) + 24) % 24;
@@ -741,6 +742,18 @@ export class GameAudio {
       gateId: 'godPingSfx',
       gapMs: 500,
       gain: 0.75,
+    });
+  }
+
+  playEpisodeDawn(): void {
+    void this.playOneShotUrl('/sounds/ambience/episode_dawn_call.wav', {
+      gateId: 'episodeDawn', gapMs: 1000, gain: 0.65,
+    });
+  }
+
+  playEpisodeCough(): void {
+    void this.playOneShotUrl('/sounds/the_man/episode_cough.wav', {
+      gateId: 'episodeCough', gapMs: 1000, gain: 0.45,
     });
   }
 

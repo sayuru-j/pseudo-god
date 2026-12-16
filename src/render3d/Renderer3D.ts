@@ -433,6 +433,7 @@ export class Renderer3D {
 
   private readonly propRoot = new THREE.Group();
   private readonly manGroup = new THREE.Group();
+  private readonly storyTorch = new THREE.Group();
   private readonly manOutline: ManOutline;
   /** Story map editor start-tile marker (hidden outside the editor). */
   private readonly editorStartRoot = new THREE.Group();
@@ -489,7 +490,7 @@ export class Renderer3D {
   /** Deficit: 0 full → {@link EMPTY_PLAY_HUNGER_MAX} starving. */
   private emptyPlayHunger = 0;
   private emptyPlayStatsEl: HTMLDivElement | null = null;
-  private playStatMeters: Record<'energy' | 'thirst' | 'hunger' | 'sickness', HTMLElement> | null = null;
+  private playStatMeters: Record<'energy' | 'thirst' | 'hunger' | 'sickness' | 'warmth' | 'health', HTMLElement> | null = null;
   /** Sleep remain clock under the needs bars (hidden when awake). */
   private emptyPlaySleepRemainEl: HTMLDivElement | null = null;
   private emptyPlayDeathEl: HTMLDivElement | null = null;
@@ -719,6 +720,24 @@ export class Renderer3D {
     // Scale once at construction — ManController never rewrites it.
     this.manGroup.scale.setScalar(1.3);
     this.manCtrl = new ManController(this.manGroup);
+    this.storyTorch.visible = false;
+    this.storyTorch.position.set(-0.26, 0.91, 0.13);
+    const torchHandle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.018, 0.49, 7),
+      new THREE.MeshStandardMaterial({ color: 0x573522 }),
+    );
+    const torchFlame = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffb452 }),
+    );
+    torchFlame.scale.y = 1.9;
+    torchFlame.position.y = 0.28;
+    const torchLight = new THREE.PointLight(0xffa657, 12, 8, 2);
+    torchLight.position.y = 0.30;
+    this.storyTorch.add(torchHandle, torchFlame, torchLight);
+    this.manGroup.add(this.storyTorch);
+    this.ownedGeos.push(torchHandle.geometry, torchFlame.geometry);
+    this.manMaterials.push(torchHandle.material, torchFlame.material);
     this.manOutline = new ManOutline(this.manGroup, () => this.env.ctx.lighting.colorUniform.rgb);
     this.mountLowPolyPerson();
 
@@ -832,11 +851,19 @@ export class Renderer3D {
     this.ensurePlayHud();
   }
 
-  syncStoryPlayHud(man: Man, gameHours: number, deathMessage?: string): void {
+  syncStoryPlayHud(man: Man, gameHours: number, deathMessage?: string, episode?: { warmth: number; health: number }): void {
     if (!this.storyPlay) return;
     this.updatePlayClockUi(gameHours);
     const sickness = man.alive ? man.sickRemainingHours / RATES.sickDurationHours : 0;
     this.updatePlayStatsUi(man, 0, sickness);
+    const meters = this.playStatMeters;
+    if (meters) {
+      for (const stat of ['warmth', 'health'] as const) {
+        meters[stat].parentElement!.hidden = !episode;
+        if (episode) setStatMeter(meters[stat], episode[stat]);
+      }
+      meters.thirst.classList.toggle('story-thirst-critical', Boolean(episode && man.thirst >= 90));
+    }
     const inventoryKey = man.inventory.join(',');
     if (inventoryKey !== this.storyInventoryKey) {
       this.storyInventoryKey = inventoryKey;
@@ -844,6 +871,12 @@ export class Renderer3D {
     }
     if (deathMessage) this.ensureEmptyPlayDeathUi(deathMessage, this.storyPlay.onRestart);
     else if (this.emptyPlayDeathEl) this.removeEmptyPlayDeathUi();
+  }
+
+  setStoryBagOpen(open: boolean): void {
+    if (!this.storyPlay) return;
+    this.emptyPlayInvOpen = open;
+    this.syncPlayInventoryVisibility();
   }
 
   showStoryPoisonToast(): void {
@@ -886,10 +919,11 @@ export class Renderer3D {
    * Force a mixer clip (story intro, etc.). Pass null to return to sim-driven anim.
    * Unknown names are ignored. `loop: true` repeats for authored `animFor` beats.
    * `silent: true` skips man SFX for this forced clip (opening sleep only).
+   * `immediate: true` applies the pose even while the mixer clock is frozen.
    */
   setForcedManAnim(
     key: string | null,
-    opts?: { loop?: boolean; silent?: boolean },
+    opts?: { loop?: boolean; silent?: boolean; immediate?: boolean },
   ): void {
     if (key == null) {
       this.forcedAnimKey = null;
@@ -919,7 +953,12 @@ export class Renderer3D {
       action.clampWhenFinished = true;
     }
     // Same key again (next line) — restart so the loop beat is fresh.
-    if (this.animKey === anim) {
+    if (opts?.immediate && this.mixer) {
+      this.mixer.stopAllAction();
+      action.reset().setEffectiveWeight(1).play();
+      this.animKey = anim;
+      this.mixer.update(0);
+    } else if (this.animKey === anim) {
       action.reset().setEffectiveWeight(1).play();
     } else {
       // Force applyManAnim to crossfade on the next frame.
@@ -1349,6 +1388,8 @@ export class Renderer3D {
       ${statMeterMarkup('energy', 100)}
       ${statMeterMarkup('thirst')}
       ${statMeterMarkup('hunger')}
+      ${statMeterMarkup('warmth')}
+      ${statMeterMarkup('health', 100)}
       ${statMeterMarkup('sickness')}
       <div class="play-sleep-remain" aria-live="polite" hidden></div>
     `;
@@ -1359,6 +1400,8 @@ export class Renderer3D {
       energy: el.querySelector('[data-stat-meter="energy"]')!,
       thirst: el.querySelector('[data-stat-meter="thirst"]')!,
       hunger: el.querySelector('[data-stat-meter="hunger"]')!,
+      warmth: el.querySelector('[data-stat-meter="warmth"]')!,
+      health: el.querySelector('[data-stat-meter="health"]')!,
       sickness: el.querySelector('[data-stat-meter="sickness"]')!,
     };
     this.emptyPlaySleepRemainEl = el.querySelector('.play-sleep-remain');
@@ -3504,6 +3547,7 @@ export class Renderer3D {
   setWorld(world: World): void {
     this.updateManMovementVoice(null, 0);
     this.world = world;
+    this.storyTorch.visible = false;
     this.hasPrevFeet = false;
     this.displayReady = false;
     this.manCtrl.reset(world.seed);
@@ -3550,6 +3594,7 @@ export class Renderer3D {
       return;
     }
 
+    this.storyTorch.visible = world.episodeOneVisuals && man.hasItem('torch');
     const scared = this.updateScare(man, world);
     // ManController is the only writer of manGroup.position / rotation.
     const loco = this.manCtrl.beginFrame(

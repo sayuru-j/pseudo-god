@@ -39,6 +39,7 @@ import { DEFAULT_GENESIS } from '../story/genesis';
 import { GenesisIntro } from '../story/genesisIntro';
 import { loadStoryIndex } from '../story/storyIndex';
 import { StoryDirector } from '../story/storyDirector';
+import { EpisodeOne } from '../story/episodeOne';
 import {
   StoryLoadError,
   type LoadedStory,
@@ -191,10 +192,21 @@ export async function runRenderer3D(
   report(0.99, 'Starting…');
 
   // presentDialogue(text=null) starts pose only before wait_until_dialogue_says.
+  let episodeDialoguePose = false;
+  let waitingForEpisodeStand = false;
   const dialogue = new DialoguePlayer(
-    (text, anim, animForMs, animLoop) =>
-      view.presentDialogue(text, anim, animForMs, animLoop),
-    () => view.clearDialogue(),
+    (text, anim, animForMs, animLoop) => {
+      if (anim && sim?.episode) {
+        if (anim === 'wakeStand') waitingForEpisodeStand = false;
+        episodeDialoguePose = !(waitingForEpisodeStand && anim === 'wakeLook');
+      }
+      view.presentDialogue(text, anim, animForMs, animLoop);
+    },
+    () => {
+      view.clearDialogue();
+      if (episodeDialoguePose) view.setForcedManAnim(null);
+      episodeDialoguePose = false;
+    },
   );
   /** Opening VO: man sleeps and sim is frozen until lines finish. */
   let storyIntroHold = false;
@@ -780,10 +792,11 @@ export async function runRenderer3D(
             raining: !!extras.raining,
             storming: !!(extras.storming || extras.thundering),
             windStrength: viewSettings.windStrength,
+            quiet: sim.episode?.quiet,
           });
           syncGameThought();
           if (storyPlayActive) {
-            view.syncStoryPlayHud(sim.man, gameHours, sim.man.alive ? undefined : deathLine(sim.man.deathCause));
+            view.syncStoryPlayHud(sim.man, gameHours, sim.man.alive ? undefined : deathLine(sim.man.deathCause), sim.episode);
           } else if (!manual) {
             pushHud(ui, sim);
           }
@@ -1575,9 +1588,15 @@ export async function runRenderer3D(
     hourAcc = 0;
     setStrikeMode(false);
     if (!publishOpening) applyTimeLock();
-    const events = revealStartCore(sim);
+    if (story.name === 'episode-1' && !editorReturnDoc) {
+      sim.episode = new EpisodeOne(sim);
+      sim.world.revealAround(sim.man.pos);
+    }
+    const events = sim.episode ? [] : revealStartCore(sim);
     const opening = introduce ? null : director.onStart(sim);
     view.setWorld(sim.world);
+    waitingForEpisodeStand = Boolean(sim.episode);
+    if (sim.episode) view.setForcedManAnim('sleep', { silent: true, immediate: true });
     view.setFollow(true);
     prevPos = null;
     ui.setStoryTitle(activeStoryTitle);
@@ -1613,13 +1632,15 @@ export async function runRenderer3D(
         onExit: openPauseMenu,
         onRestart: restartPlay,
       });
-      view.syncStoryPlayHud(sim.man, sim.gameHours);
+      view.syncStoryPlayHud(sim.man, sim.gameHours, undefined, sim.episode);
     }
     lastAutosaveHour = Math.floor(sim.gameHours);
     if (introduce) {
       // Hold the world still until Genesis hands off to opening dialogue.
-      if (sim.man.alive) sim.man.action = 'sleep';
-      view.setForcedManAnim('sleep', { silent: true });
+      if (!sim.episode) {
+        if (sim.man.alive) sim.man.action = 'sleep';
+        view.setForcedManAnim('sleep', { silent: true });
+      }
       genesisIntro.play(
         appRoot,
         genesis,
@@ -1627,7 +1648,7 @@ export async function runRenderer3D(
         () => {
           startOpening();
           // Opening VO keeps the sleep hold; otherwise release into play.
-          if (!storyIntroHold) {
+          if (!storyIntroHold && !sim.episode) {
             view.setForcedManAnim(null);
             if (sim.man.alive && sim.man.action === 'sleep') {
               sim.man.action = 'idle';
@@ -1656,6 +1677,30 @@ export async function runRenderer3D(
       });
       return;
     }
+    if (ev.kind === 'episodeCue') {
+      if (ev.label === 'dawn' && live) {
+        gameAudio.playEpisodeDawn();
+        gameAudio.playManVoice('sleep');
+      } else if (ev.label === 'openBag' || ev.label === 'closeBag') {
+        view.setStoryBagOpen(ev.label === 'openBag');
+      } else if (ev.label === 'distantThunder' && live) {
+        gameAudio.playThunder(0.2, 0.25);
+      } else if (ev.label === 'cough' && live) {
+        gameAudio.playEpisodeCough();
+      } else if (ev.label === 'sit' || ev.label === 'wake') {
+        episodeDialoguePose = false;
+        view.setForcedManAnim(ev.label === 'sit' ? 'wakeLook' : 'wakeStand', { loop: false, silent: true });
+      } else if (ev.label === 'releasePose') {
+        episodeDialoguePose = false;
+        view.setForcedManAnim(null);
+      } else if (ev.label === 'horizon') {
+        if (live && dialogue.busy) dialogue.cancel();
+        ui.clearDiscoveryToast();
+        view.setForcedManAnim(null);
+        view.setCameraFraming({ theta: Math.PI - 0.22, phi: Math.PI * 0.42, baseRatio: 0.79 });
+      }
+      return;
+    }
     if (ev.kind === 'godPing') {
       if (ev.label === 'notice' || ev.label === 'observe') {
         if (live) gameAudio.playPingReaction(ev.label);
@@ -1677,6 +1722,7 @@ export async function runRenderer3D(
     }
     if ((ev.kind === 'lightning' || ev.kind === 'godStrike') && ev.x !== undefined && ev.y !== undefined) {
       view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
+      if (sim.episode && ev.kind === 'lightning' && live) gameAudio.playThunder(0.08, 0.88);
     }
   };
 
@@ -2367,6 +2413,7 @@ export async function runRenderer3D(
       !paused &&
       !pauseMenu.isOpen() &&
       !storyIntroHold &&
+      !sim.episode?.ended &&
       !genesisHold;
     let storyPoisoned = false;
     if (simRunning && speed > 0 && sim.man.alive) {
@@ -2375,6 +2422,7 @@ export async function runRenderer3D(
       while (
         hourAcc >= GAME_MINUTE_HOURS &&
         steps < MAX_STEPS_PER_FRAME &&
+        !sim.episode?.ended &&
         sim.man.alive
       ) {
         hourAcc -= GAME_MINUTE_HOURS;
@@ -2428,7 +2476,7 @@ export async function runRenderer3D(
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
     // Esc / Genesis: freeze visuals (mixer / loco / day particles).
     const viewDt = pauseMenu.isOpen() || genesisHold ? 0 : dt;
-    const displayHours = sim.gameHours + hourAcc;
+    const displayHours = sim.gameHours + (sim.episode?.ended ? 0 : hourAcc);
     view.sync(
       sim.man,
       viewDt,
@@ -2449,6 +2497,7 @@ export async function runRenderer3D(
       raining,
       storming: storming || thundering,
       windStrength: viewSettings.windStrength,
+      quiet: sim.episode?.quiet,
     });
     if (storyPoisoned) view.showStoryPoisonToast();
     view.render();
@@ -2464,7 +2513,7 @@ export async function runRenderer3D(
       hudAcc = 0;
       if (storyPlayActive) {
         const deathMessage = sim.man.alive ? undefined : deathLine(sim.man.deathCause);
-        view.syncStoryPlayHud(sim.man, sim.gameHours, deathMessage);
+        view.syncStoryPlayHud(sim.man, sim.gameHours, deathMessage, sim.episode);
       } else {
         pushHud(ui, sim);
       }
@@ -2549,6 +2598,7 @@ function syncAmbienceFromWorld(
     raining: boolean;
     storming: boolean;
     windStrength: number;
+    quiet?: boolean;
   },
 ): void {
   const fire = world.nearestFire({
@@ -2588,7 +2638,7 @@ function noteEvent(
     ? clockLabel(sim)
     : formatGameClock(ev.atHour + GAME_MINUTE_HOURS / 2);
   if (ev.kind === 'lightning') {
-    ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
+    if (!sim.episode) ui.logEvent(clock, ev.message ?? 'Lightning struck a tree.');
     video?.noteEvent('lightning', clock, true);
     return;
   }

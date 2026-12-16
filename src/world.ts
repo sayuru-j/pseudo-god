@@ -234,6 +234,7 @@ export interface CustomWorldMap {
 }
 
 export class World {
+  episodeOneVisuals = false;
   readonly size: number;
   readonly tiles: TileType[][];
   readonly isCustomMap: boolean;

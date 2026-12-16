@@ -552,6 +552,29 @@ body {
   --stat-fill: url("./assets/stats/fill_sickness.webp");
 }
 
+.stat-track[data-stat-meter="warmth"] {
+  --stat-fill: url("./assets/stats/fill_energy.webp");
+}
+
+.stat-track[data-stat-meter="health"] {
+  --stat-fill: url("./assets/stats/fill_hunger.webp");
+}
+
+.story-thirst-critical::after {
+  background: #e24640;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .story-thirst-critical::after {
+    animation: story-thirst-warning 1s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes story-thirst-warning {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+
 .action {
   margin: 4px 0 0;
   font-size: 0.78rem;

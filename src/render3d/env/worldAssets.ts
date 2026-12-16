@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { color, texture, uv } from 'three/tsl'
+import { color, mix, smoothstep, texture, uv, vec3 } from 'three/tsl'
 import type { EnvContext } from './context'
 import { MeshDefaultMaterial } from './meshDefaultMaterial'
 import type { TreeModel } from './models'
@@ -109,7 +109,7 @@ export async function loadWorldAssets(
 export function worldAssetMaterial(
   ctx: EnvContext,
   asset: FittedWorldMesh,
-  options: { emissive?: string; side?: THREE.Side } = {},
+  options: { emissive?: string; side?: THREE.Side; darkBerries?: boolean } = {},
 ): MeshDefaultMaterial {
   const map = asset.map
   if (map) {
@@ -117,9 +117,13 @@ export function worldAssetMaterial(
     map.flipY = false
     map.needsUpdate = true
   }
-  const colorNode = map
+  let colorNode = map
     ? (texture(map, uv()).rgb as unknown as THREE.Node<'vec3'>)
     : (color(asset.tint || 0xffffff) as unknown as THREE.Node<'vec3'>)
+  if (options.darkBerries) {
+    const blue = smoothstep(0.035, 0.18, colorNode.b.sub(colorNode.g.max(colorNode.r)))
+    colorNode = mix(colorNode, vec3(0.16, 0.025, 0.23), blue)
+  }
   return new MeshDefaultMaterial(ctx, {
     colorNode,
     side: options.side ?? THREE.DoubleSide,

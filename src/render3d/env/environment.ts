@@ -660,7 +660,7 @@ export class Environment {
           }
           signature = Math.imul(signature ^ (type === 'burningTree' ? 2 : 1), 0x01000193) >>> 0
         } else if (this.useWorldBerryMeshes && wa) {
-          // TILE_LABELS: poisonBerry = red bush, berry = (blue) berry bush.
+          // Episode 1 reverses the default prop colours for its two berry scenes.
           const full = world.hasBerries[y]![x] === true
           berrySig = Math.imul(berrySig ^ (full ? 5 : 9) ^ (x * 17 + y), 0x01000193) >>> 0
           const px = x + 0.5 + (rng() - 0.5) * 0.2
@@ -669,8 +669,9 @@ export class Environment {
           object.rotation.y = Math.PI * 2 * rng()
           object.scale.setScalar(0.92 + rng() * 0.2)
           object.updateMatrixWorld()
+          const red = world.episodeOneVisuals ? type === 'berry' : type === 'poisonBerry'
           const key: BerryKey =
-            type === 'poisonBerry'
+            red
               ? full
                 ? 'redFull'
                 : 'redEmpty'
@@ -709,7 +710,7 @@ export class Environment {
 
     if (this.useWorldBerryMeshes && wa) {
       bushes.rebuild([], seed)
-      this.rebuildBerryMeshes(wa, berryBuckets)
+      this.rebuildBerryMeshes(wa, berryBuckets, world.episodeOneVisuals)
     } else {
       this.clearBerryMeshes()
       bushes.rebuild(bushRefs, seed)
@@ -723,6 +724,7 @@ export class Environment {
   private rebuildBerryMeshes(
     wa: WorldAssets,
     buckets: Record<'blueFull' | 'blueEmpty' | 'redFull' | 'redEmpty', THREE.Object3D[]>,
+    darkPoisonBerries: boolean,
   ): void {
     this.clearBerryMeshes()
     // Prefer exact variant; fall back across empty/full of the same colour.
@@ -747,7 +749,7 @@ export class Environment {
     const dummy = new THREE.Object3D()
     for (const { asset, refs } of pairs) {
       if (!asset || !refs.length) continue
-      const mat = worldAssetMaterial(this.ctx, asset)
+      const mat = worldAssetMaterial(this.ctx, asset, { darkBerries: darkPoisonBerries && refs === buckets.blueFull })
       this.berryMaterials.push(mat)
       const mesh = new THREE.InstancedMesh(asset.geometry, mat, refs.length)
       mesh.castShadow = true
