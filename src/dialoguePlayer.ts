@@ -36,14 +36,14 @@ export type DialogueClear = () => void;
 export type DialogueIdle = () => void;
 
 /** Default rest between lines when `pauseAfterMs` is omitted. */
-const DEFAULT_GAP_MS = 1600;
+export const DEFAULT_GAP_MS = 1600;
 /** Pause before the first line of a new queue (story open). */
-const START_DELAY_MS = 2200;
+export const START_DELAY_MS = 2200;
 /** If audio never ends, advance after this (ms). */
 const AUDIO_FALLBACK_MS = 14_000;
 
 /** No-audio lines: roughly reading pace + minimum hold. */
-function holdMsForText(text: string): number {
+export function holdMsForText(text: string): number {
   return Math.min(8000, Math.max(2200, 400 + text.length * 55));
 }
 
@@ -71,6 +71,7 @@ function finiteMs(value: number | undefined): number | undefined {
 
 export class DialoguePlayer {
   private readonly queue: DialogueLine[] = [];
+  private current: DialogueLine | null = null;
   private playing = false;
   private generation = 0;
   /** Next pump should wait {@link START_DELAY_MS} before the first line. */
@@ -129,6 +130,7 @@ export class DialoguePlayer {
   cancel(): void {
     this.generation += 1;
     this.queue.length = 0;
+    this.current = null;
     this.clearAllTimers();
     this.frozen = false;
     const waiters = this.freezeWaiters.splice(0);
@@ -137,6 +139,13 @@ export class DialoguePlayer {
     this.playing = false;
     this.pendingStartDelay = true;
     this.clear();
+  }
+
+  /** Replay an in-flight line from its visual cue, then run the queued beats. */
+  takeForCapture(): DialogueLine[] {
+    const lines = this.current ? [this.current, ...this.queue] : [...this.queue];
+    this.cancel();
+    return lines;
   }
 
   /** Volume/mute live on the Web Audio master — nothing extra to sync. */
@@ -153,6 +162,7 @@ export class DialoguePlayer {
     }
     const gen = this.generation;
     this.playing = true;
+    this.current = next;
 
     if (this.pendingStartDelay) {
       this.pendingStartDelay = false;
@@ -197,6 +207,7 @@ export class DialoguePlayer {
       if (gen === this.generation) {
         gameAudio.stopDialogueClip();
         this.playing = false;
+        this.current = null;
       }
     }
 

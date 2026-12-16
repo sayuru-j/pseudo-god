@@ -1,5 +1,6 @@
 import { ArrayBufferTarget, Muxer as Mp4Muxer } from 'mp4-muxer';
 import { ArrayBufferTarget as WebmTarget, Muxer as WebmMuxer } from 'webm-muxer';
+import type { CineCancelCheck } from './types';
 
 export type EncodedVideo = {
   blob: Blob;
@@ -121,7 +122,7 @@ export class WebCodecsVideoRecorder {
   /**
    * Encode pixels from a 2D canvas snapshot (not the live WebGPU canvas).
    */
-  async encodeCanvas(canvas: HTMLCanvasElement): Promise<void> {
+  async encodeCanvas(canvas: HTMLCanvasElement, isCancelled?: CineCancelCheck): Promise<void> {
     if (!this.encoder) throw new Error('encoder not started');
     this.throwIfFailed();
     if (canvas.width !== this.width || canvas.height !== this.height) {
@@ -132,7 +133,8 @@ export class WebCodecsVideoRecorder {
 
     // Backpressure before creating the next VideoFrame.
     while (this.encoder.encodeQueueSize > 2) {
-      await waitEncoderDequeue(this.encoder);
+      await waitEncoderDequeue(this.encoder, isCancelled);
+      if (isCancelled?.()) throw new DOMException('Cinematic capture cancelled', 'AbortError');
       this.throwIfFailed();
     }
 
@@ -156,10 +158,18 @@ export class WebCodecsVideoRecorder {
     this.throwIfFailed();
   }
 
-  async finish(): Promise<EncodedVideo> {
+  async finish(isCancelled?: CineCancelCheck): Promise<EncodedVideo> {
     if (!this.encoder || !this.mux) throw new Error('encoder not started');
     this.throwIfFailed();
-    await this.encoder.flush();
+    const encoder = this.encoder;
+    const cancelPoll = isCancelled && setInterval(() => {
+      if (isCancelled()) this.close();
+    }, 40);
+    try {
+      await encoder.flush();
+    } finally {
+      if (cancelPoll !== undefined) clearInterval(cancelPoll);
+    }
     this.throwIfFailed();
     this.encoder.close();
     this.encoder = null;
@@ -210,12 +220,14 @@ function toError(e: unknown, fallback: string): Error {
   return new Error(fallback);
 }
 
-function waitEncoderDequeue(encoder: VideoEncoder): Promise<void> {
+function waitEncoderDequeue(encoder: VideoEncoder, isCancelled?: CineCancelCheck): Promise<void> {
   return new Promise((resolve) => {
     const done = (): void => {
       encoder.removeEventListener('dequeue', done);
+      if (timer !== undefined) clearTimeout(timer);
       resolve();
     };
+    const timer = isCancelled && setTimeout(done, 40);
     encoder.addEventListener('dequeue', done);
   });
 }

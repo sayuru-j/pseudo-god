@@ -1,17 +1,29 @@
-import { GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
+import { GAME_MINUTE_HOURS, REAL_SECONDS_PER_GAME_HOUR, realMsToGameHours } from '../iso';
 import { stepSimMinute, type SimCore, type SimStepEvent } from '../simCore';
 import type { Renderer3D } from '../render3d/Renderer3D';
+import type { EnvSyncExtras } from '../render3d/env/environment';
+import type { StoryDirector } from '../story/storyDirector';
+import type { CinematicDialogue } from './cinematicDialogue';
 import {
   CINE_RESOLUTIONS,
   type CineProgress,
   type CineRecordOptions,
   type CineCancelCheck,
+  type CineSource,
 } from './types';
 import { WebCodecsVideoRecorder } from './webCodecsEncoder';
 
 export interface OfflineCaptureHooks {
   view: Renderer3D;
   sim: SimCore;
+  source: CineSource;
+  storyDirector?: StoryDirector | null;
+  dialogue?: CinematicDialogue;
+  dayRange?: CineDayRange;
+  clockRemainder?: number;
+  onClockRemainder?: (hours: number) => void;
+  beforeManualFrame?: () => void;
+  getExtras: (gameHours: number) => EnvSyncExtras;
   /** Wall sim speed multiplier during capture (usually 1). */
   simSpeed?: number;
   /** Hide HUD / debug that could paint into the canvas. */
@@ -19,8 +31,85 @@ export interface OfflineCaptureHooks {
   endCleanOutput: () => void;
   onProgress?: (p: CineProgress) => void;
   isCancelled?: CineCancelCheck;
-  /** Drain floats / note events so sim stays clean (optional). */
-  afterSimStep?: (events: SimStepEvent[]) => void;
+  publishSimEvent?: (event: SimStepEvent) => void;
+}
+
+export interface CineDayRange {
+  startHours: number;
+  endHours: number;
+  frames: number;
+}
+
+const CLOCK_EPSILON = 1e-7;
+
+function checkFrameBudget(frames: number, resolution: CineRecordOptions['resolution']): void {
+  // WebCodecs' in-memory muxers buffer the entire export. Allow fewer frames
+  // at higher bitrates, using the encoder's resolution tiers.
+  const limit = { '1080p': 18_000, '2k': 10_000, '4k': 6_000 }[resolution];
+  if (frames > limit) {
+    throw new Error(`Range needs ${frames.toLocaleString()} frames. Use a higher record speed, shorter range, or lower FPS/resolution (limit ${limit.toLocaleString()} frames).`);
+  }
+}
+
+export function planCineDayRange(opts: CineRecordOptions, initialHours: number): CineDayRange {
+  const from = opts.fromDay ?? 1;
+  const to = opts.toDay ?? 2;
+  const speed = opts.simSpeed ?? 240;
+  if (!Number.isSafeInteger(to * 1440) || !Number.isInteger(from) || !Number.isInteger(to) ||
+      from < 1 || to < from) {
+    throw new Error('Enter whole days with 1 ≤ From day ≤ To day.');
+  }
+  if (!Number.isFinite(speed) || speed < 1 || speed > 3600) {
+    throw new Error('Record speed must be between 1× and 3600×.');
+  }
+  const startHours = Math.max((from - 1) * 24, initialHours);
+  const endHours = to * 24;
+  if (startHours >= endHours) throw new Error('This day range ends before the run starts.');
+  const frames = Math.ceil((endHours - startHours) * REAL_SECONDS_PER_GAME_HOUR * opts.fps / speed);
+  checkFrameBudget(frames, opts.resolution);
+  return { startHours, endHours, frames };
+}
+
+function checkCancelled(hooks: OfflineCaptureHooks): void {
+  if (hooks.isCancelled?.()) throw new DOMException('Cinematic capture cancelled', 'AbortError');
+}
+
+function yieldCapture(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function advanceMinute(hooks: OfflineCaptureHooks, publish: boolean): boolean {
+  const result = stepSimMinute(hooks.sim);
+  const story = hooks.storyDirector?.afterSimMinute(hooks.sim);
+  if (publish) {
+    for (const event of result.events) hooks.publishSimEvent?.(event);
+    for (const event of story?.events ?? []) hooks.publishSimEvent?.(event);
+  }
+  hooks.sim.brain.takePendingFloats();
+  return result.tilesDirty || !!story?.tilesDirty;
+}
+
+async function seekStart(hooks: OfflineCaptureHooks, range: CineDayRange): Promise<void> {
+  const { sim, view } = hooks;
+  let dirty = false;
+  let steps = 0;
+  try {
+    while (sim.man.alive && sim.gameHours < range.startHours - CLOCK_EPSILON) {
+      if (steps++ % 60 === 0) {
+        hooks.onProgress?.({ frame: 0, totalFrames: range.frames, ratio: 0, gameHours: sim.gameHours, seeking: true });
+        await yieldCapture();
+        checkCancelled(hooks);
+      }
+      dirty = advanceMinute(hooks, false) || dirty;
+    }
+    if (!sim.man.alive) throw new Error('The man died before the requested day range began.');
+  } finally {
+    if (dirty) {
+      const camera = view.captureCameraState();
+      view.setWorld(sim.world);
+      view.restoreCameraState(camera);
+    }
+  }
 }
 
 export interface OfflineCaptureResult {
@@ -44,17 +133,13 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function buildFilename(
-  seed: number,
-  kind: 'cine' | 'still',
-  ext: string,
-  res: string,
-  fps?: number,
-): string {
+function buildFilename(opts: CineRecordOptions, source: CineSource, ext: string): string {
   const d = new Date();
   const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
-  if (kind === 'still') return `pseudo-god_seed${seed}_${res}_still_${stamp}.${ext}`;
-  return `pseudo-god_seed${seed}_${res}_${fps}fps_cine_${stamp}.${ext}`;
+  const range = opts.mode !== 'still' && opts.captureKind === 'dayRange'
+    ? `_day${opts.fromDay ?? 1}-${opts.toDay ?? 2}` : '';
+  const kind = opts.mode === 'still' ? 'still' : `${opts.fps}fps_cine`;
+  return `pseudo-god_${source}_seed${opts.seed}${range}_${opts.resolution}_${kind}_${stamp}.${ext}`;
 }
 
 /**
@@ -70,14 +155,16 @@ export async function runOfflineCapture(
   const view = hooks.view;
 
   const camState = view.captureCameraState();
-  hooks.beginCleanOutput();
-  view.beginCaptureSize(res.width, res.height);
-
   try {
+    hooks.beginCleanOutput();
     if (opts.mode === 'still') {
-      return await captureStill(opts, hooks, res.width, res.height, camState);
+      view.beginCaptureSize(res.width, res.height);
+      return await captureStill(opts, hooks);
     }
-    return await captureCinematic(opts, hooks, res, simSpeed, camState);
+    if (hooks.dayRange) await seekStart(hooks, hooks.dayRange);
+    checkCancelled(hooks);
+    view.beginCaptureSize(res.width, res.height);
+    return await captureCinematic(opts, hooks, res, simSpeed);
   } finally {
     view.endCaptureSize();
     view.restoreCameraState(camState);
@@ -88,15 +175,9 @@ export async function runOfflineCapture(
 async function captureStill(
   opts: CineRecordOptions,
   hooks: OfflineCaptureHooks,
-  _w: number,
-  _h: number,
-  _camState: ReturnType<Renderer3D['captureCameraState']>,
 ): Promise<OfflineCaptureResult> {
   const { view, sim } = hooks;
-  // Keep the current camera; one clean frame.
-  view.setFollow(view.isFollowing());
-  const man = sim.man;
-  view.sync(man, 1 / 60, false, { x: 0, y: 0 }, undefined, 0);
+  checkCancelled(hooks);
   const frame = await view.captureFrameCanvas();
   const blob = await new Promise<Blob>((resolve, reject) => {
     frame.toBlob(
@@ -104,9 +185,10 @@ async function captureStill(
       'image/png',
     );
   });
-  const filename = buildFilename(opts.seed, 'still', 'png', opts.resolution);
+  checkCancelled(hooks);
+  const filename = buildFilename(opts, hooks.source, 'png');
   downloadBlob(blob, filename);
-  hooks.onProgress?.({ frame: 1, totalFrames: 1, ratio: 1 });
+  hooks.onProgress?.({ frame: 1, totalFrames: 1, ratio: 1, gameHours: hooks.source === 'manual' ? view.getEmptyPlayGameHours() : sim.gameHours });
   return { kind: 'still', blob, filename, frames: 1 };
 }
 
@@ -115,96 +197,69 @@ async function captureCinematic(
   hooks: OfflineCaptureHooks,
   res: { width: number; height: number; label: string },
   simSpeed: number,
-  _camState: ReturnType<Renderer3D['captureCameraState']>,
 ): Promise<OfflineCaptureResult> {
-  const { view, sim } = hooks;
+  const { view, sim, dayRange, dialogue } = hooks;
+  const manual = hooks.source === 'manual';
   const fps = opts.fps;
-  const totalFrames = Math.max(1, Math.round(opts.durationSec * fps));
+  const baseFrames = dayRange?.frames ?? Math.max(1, Math.round(opts.durationSec * fps));
   const dt = 1 / fps;
-  // Use the live camera as-is (follow + current angles); no director cuts.
-  view.setOrbit(false);
+  const frameHours = realMsToGameHours(dt * 1000 * simSpeed);
+  const beforeEnd = () => !dayRange || (sim.man.alive && sim.gameHours < dayRange.endHours - CLOCK_EPSILON);
 
   const recorder = new WebCodecsVideoRecorder(res.width, res.height, fps);
-  await recorder.start();
-
-  let hourAcc = 0;
-  let prevPos: { x: number; y: number } | null = {
-    x: sim.man.renderPos().x,
-    y: sim.man.renderPos().y,
-  };
+  let hourAcc = hooks.clockRemainder ?? 0;
+  let tilesDirty = false;
   let encoded = 0;
+  let beatFrames = 0;
+  let advanceClock = false;
 
   try {
-    for (let i = 0; i < totalFrames; i++) {
-      if (hooks.isCancelled?.()) {
-        recorder.close();
-        throw new DOMException('Cinematic capture cancelled', 'AbortError');
-      }
-
-      // Fixed-timestep sim (same clock math as the live loop).
-      hourAcc += realMsToGameHours(dt * 1000 * simSpeed);
+    if (dayRange) checkFrameBudget(baseFrames + (dialogue?.pendingFrames ?? 0), opts.resolution);
+    await recorder.start();
+    while (true) {
+      checkCancelled(hooks);
+      if (advanceClock) hourAcc += frameHours;
       let steps = 0;
-      let tilesDirty = false;
-      while (hourAcc >= GAME_MINUTE_HOURS && steps < 120 && sim.man.alive) {
-        hourAcc -= GAME_MINUTE_HOURS;
-        steps += 1;
-        const result = stepSimMinute(sim);
-        if (result.tilesDirty) tilesDirty = true;
-        for (const ev of result.events) {
-          if (ev.kind === 'lightning' && ev.x !== undefined && ev.y !== undefined) {
-            view.strikeLightning(ev.x + 0.5, ev.y + 0.5);
-          }
+      while (!manual && hourAcc + CLOCK_EPSILON >= GAME_MINUTE_HOURS && sim.man.alive &&
+          beforeEnd() && !dialogue?.pendingFrames) {
+        hourAcc = Math.max(0, hourAcc - GAME_MINUTE_HOURS);
+        tilesDirty = advanceMinute(hooks, true) || tilesDirty;
+        if (++steps % 120 === 0) {
+          await yieldCapture();
+          checkCancelled(hooks);
         }
-        hooks.afterSimStep?.(result.events);
       }
+      if ((!beforeEnd() && encoded > 0) || (!dayRange && encoded >= baseFrames)) break;
 
-      const cur = sim.man.renderPos();
-      const vel =
-        prevPos && dt > 1e-6
-          ? { x: (cur.x - prevPos.x) / dt, y: (cur.y - prevPos.y) / dt }
-          : { x: 0, y: 0 };
-      prevPos = { x: cur.x, y: cur.y };
+      const inBeat = dialogue?.step() ?? false;
+      if (inBeat) beatFrames++;
+      const totalFrames = dayRange ? baseFrames + beatFrames + (dialogue?.pendingFrames ?? 0) : baseFrames;
+      if (dayRange) checkFrameBudget(Math.max(encoded + 1, totalFrames), opts.resolution);
 
-      const simStorm = sim.weather.isStorming(sim.gameHours);
-      view.sync(
-        sim.man,
-        dt,
-        tilesDirty,
-        vel,
-        {
-          // Same interpolated clock as the live loop (tick + hourAcc).
-          gameHours: sim.gameHours + hourAcc,
-          raining: simStorm,
-          storming: simStorm,
-          snowing: false,
-        },
-        simSpeed,
-      );
-      // 2D scratch copy (opaque RGB). Encoding the live WebGPU canvas /
-      // createImageBitmap(webgpu) yields blank→green frames.
+      if (manual) hooks.beforeManualFrame?.();
+      // Manual sync reads the renderer-owned man and clock.
+      const gameHours = manual ? view.getEmptyPlayGameHours()
+        : sim.gameHours + (inBeat || !sim.man.alive ? 0 : hourAcc);
+      view.sync(sim.man, dt, tilesDirty, undefined, hooks.getExtras(gameHours), inBeat || manual ? 1 : simSpeed);
+      tilesDirty = false;
+      advanceClock = !manual && !inBeat && sim.man.alive;
+
       const frameCanvas = await view.captureFrameCanvas();
-      await recorder.encodeCanvas(frameCanvas);
-      encoded += 1;
-
-      if (i % 4 === 0 || i === totalFrames - 1) {
-        hooks.onProgress?.({
-          frame: i + 1,
-          totalFrames,
-          ratio: (i + 1) / totalFrames,
-        });
-        // Yield so Cancel clicks and progress paints.
-        await new Promise<void>((r) => setTimeout(r, 0));
+      checkCancelled(hooks);
+      await recorder.encodeCanvas(frameCanvas, hooks.isCancelled);
+      encoded++;
+      if (encoded % 4 === 1 || encoded === totalFrames) {
+        const clock = manual ? view.getEmptyPlayGameHours() : gameHours;
+        const planned = Math.max(encoded, totalFrames);
+        hooks.onProgress?.({ frame: encoded, totalFrames: planned, ratio: encoded / planned, gameHours: clock });
+        await yieldCapture();
       }
     }
 
-    const encodedFile = await recorder.finish();
-    const filename = buildFilename(
-      opts.seed,
-      'cine',
-      encodedFile.extension,
-      opts.resolution,
-      fps,
-    );
+    checkCancelled(hooks);
+    const encodedFile = await recorder.finish(hooks.isCancelled);
+    checkCancelled(hooks);
+    const filename = buildFilename(opts, hooks.source, encodedFile.extension);
     downloadBlob(encodedFile.blob, filename);
     return {
       kind: 'video',
@@ -213,9 +268,10 @@ async function captureCinematic(
       frames: encoded,
       codec: encodedFile.codec,
     };
-  } catch (err) {
+  } finally {
     recorder.close();
-    throw err;
+    if (!manual) hooks.onClockRemainder?.(beforeEnd() && sim.man.alive ? hourAcc : 0);
+    if (tilesDirty) view.sync(sim.man, 0, true, undefined, hooks.getExtras(sim.gameHours), 0);
   }
 }
 

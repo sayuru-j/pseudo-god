@@ -1,5 +1,5 @@
 import { gameAudio } from '../audio';
-import { DialoguePlayer } from '../dialoguePlayer';
+import { DialoguePlayer, type DialogueLine } from '../dialoguePlayer';
 import { unlockDialogueSpeech } from '../speech';
 import { formatGameClock, GAME_MINUTE_HOURS, realMsToGameHours } from '../iso';
 import { PhotoCapture } from '../photoCapture';
@@ -14,7 +14,8 @@ import {
   type GameState,
 } from '../save';
 import { CinematicPanel } from '../cinematic/cinematicPanel';
-import { runOfflineCapture } from '../cinematic/offlineCapture';
+import { CinematicDialogue } from '../cinematic/cinematicDialogue';
+import { planCineDayRange, runOfflineCapture } from '../cinematic/offlineCapture';
 import type { CineRecordOptions } from '../cinematic/types';
 import { canQueueGodEmpty, queueGodEmpty } from '../godEmpty';
 import { queueGodPing } from '../godPing';
@@ -25,6 +26,7 @@ import {
   clockLabel,
   createSimCore,
   revealStartCore,
+  START_GAME_HOURS,
   stepSimMinute,
   type SimCore,
 } from '../simCore';
@@ -618,23 +620,84 @@ export async function runRenderer3D(
     onLog: (msg) => ui.logEvent(clockLabel(sim), msg),
   });
 
+  const syncManualMoveInput = (): void => {
+    const x = Number(emptyPlayKeys.d) - Number(emptyPlayKeys.a);
+    const z = Number(emptyPlayKeys.w) - Number(emptyPlayKeys.s);
+    const length = Math.hypot(x, z) || 1;
+    view.setEmptyPlayMoveInput(x / length, z / length, emptyPlayKeys.shift);
+  };
+
+  const cancelCinematicCapture = (): void => {
+    cineCancel = true;
+    cinePanel.setStatus('Cancelling…');
+  };
+
   const startCinematicCapture = async (opts: CineRecordOptions): Promise<void> => {
     if (cineBusy) return;
     if (video.isRecording) {
-      ui.logMessage(clockLabel(sim), 'Stop live video capture first');
+      cinePanel.setStatus('Stop live video capture first');
       return;
     }
+    const manual = emptyPlayActive || view.isEmptyPlay();
+    const source = appMode === 'menu' ? 'menu' : manual ? 'manual' : 'ai';
+    const useRange = !manual && appMode === 'play' && opts.mode !== 'still' && opts.captureKind === 'dayRange';
+    let range: ReturnType<typeof planCineDayRange> | undefined;
+    if (useRange) {
+      try {
+        range = planCineDayRange(opts, activeStory?.startHours ?? START_GAME_HOURS);
+      } catch (err) {
+        cinePanel.setStatus(formatCineError(err));
+        return;
+      }
+    }
+    const story = activeStory;
+    const offlineDialogue = !manual && opts.mode !== 'still' && story
+      ? new CinematicDialogue(view, opts.fps) : undefined;
+    const publishCaptureEvent = (ev: SimStepEvent): void =>
+      publishSimEvent(ev, (line) => offlineDialogue?.enqueue(line), false);
+    const captureClock = () => formatGameClock((manual ? view.getEmptyPlayGameHours() : sim.gameHours) + 1e-7);
+    const camera = view.captureCameraState();
+    const liveSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    const captureSpeed = range ? opts.simSpeed ?? 240 : liveSpeed;
+    let captureRemainder = manual || opts.mode === 'still' ? hourAcc : 0;
     cineBusy = true;
     cineCancel = false;
     cinePanel.setRecording(true);
     const wasPaused = paused;
     paused = true;
     try {
+      if (range) {
+        if (story) {
+          const showOpening = range.startHours === story.startHours;
+          loadFromStory(story, activeStoryTitle ?? undefined, showOpening ? publishCaptureEvent : () => {});
+          if (offlineDialogue?.pendingFrames) view.setForcedManAnim('sleep', { silent: true });
+        } else {
+          load(sim.seed, { persistUrl: false, ignoreTimeLock: true });
+        }
+        view.restoreCameraState(camera);
+      } else if (offlineDialogue && dialogue.busy) {
+        const wasIntro = storyIntroHold;
+        for (const line of dialogue.takeForCapture()) offlineDialogue.enqueue(line);
+        endStoryIntroHold();
+        if (wasIntro && offlineDialogue.pendingFrames) view.setForcedManAnim('sleep', { silent: true });
+      }
       const result = await runOfflineCapture(opts, {
         view,
         sim,
-        // Match the HUD speed (1× / 2× / 4× …); pause (0) records at 1×.
-        simSpeed: speed > 0 ? speed : 1,
+        source,
+        dayRange: range,
+        storyDirector: storyDirector,
+        dialogue: offlineDialogue,
+        clockRemainder: range || manual ? 0 : hourAcc,
+        onClockRemainder: (hours) => { captureRemainder = hours; },
+        simSpeed: captureSpeed,
+        beforeManualFrame: syncManualMoveInput,
+        getExtras: (gameHours) => ({
+          gameHours,
+          ...resolveWeatherFlags(sim.weather.isStorming(sim.gameHours), viewSettings.weather, godWeather),
+          snowing: false,
+          forceDayCycle: !!range,
+        }),
         beginCleanOutput: () => {
           appRoot.classList.add('cine-capturing');
           view.setCaptureOverlaysVisible(false);
@@ -648,22 +711,15 @@ export async function runRenderer3D(
         onProgress: (p) => {
           cinePanel.setProgress(
             p.ratio,
-            `Frame ${p.frame} / ${p.totalFrames}`,
+            p.seeking ? `Seeking · ${formatGameClock(p.gameHours + 1e-7)}`
+              : `${formatGameClock(p.gameHours + 1e-7)} — frame ${p.frame} / ${p.totalFrames}`,
           );
         },
         isCancelled: () => cineCancel,
-        afterSimStep: (events) => {
-          for (const ev of events) noteEvent(ui, sim, ev, video);
-          const floats = sim.brain.takePendingFloats();
-          for (const f of floats) {
-            if (f.text.startsWith('...')) {
-              // Thought bubble is hidden during capture; still drain the queue.
-              void f;
-            }
-          }
-        },
+        publishSimEvent: publishCaptureEvent,
       });
-      cinePanel.setProgress(1, `Saved ${result.filename} (${result.frames} frames)`);
+      const stop = range ? ` · Run at ${captureClock()}${sim.man.alive ? '' : ' (man died)'}` : '';
+      cinePanel.setProgress(1, `Saved ${result.filename} (${result.frames} frames)${stop}`);
       ui.logEvent(
         clockLabel(sim),
         result.kind === 'still'
@@ -674,15 +730,18 @@ export async function runRenderer3D(
       const cancelled =
         err instanceof DOMException && err.name === 'AbortError';
       if (cancelled) {
-        cinePanel.setStatus('Cancelled');
+        cinePanel.setStatus(range ? `Cancelled · Run at ${captureClock()}` : 'Cancelled');
         ui.logMessage(clockLabel(sim), 'Cinematic capture cancelled');
       } else {
         const msg = formatCineError(err);
-        cinePanel.setStatus(`Failed: ${msg}`);
+        cinePanel.setStatus(`Failed: ${msg}${range ? ` · Run at ${captureClock()}` : ''}`);
         ui.logMessage(clockLabel(sim), `Cinematic capture failed: ${msg}`);
         console.error('[cinematic]', err);
       }
     } finally {
+      offlineDialogue?.clear();
+      view.restoreCameraState(camera);
+      hourAcc = captureRemainder;
       cineBusy = false;
       paused = wasPaused;
       cinePanel.setRecording(false);
@@ -692,14 +751,12 @@ export async function runRenderer3D(
   };
 
   cinePanel = new CinematicPanel(appRoot, {
-    getSeed: () => sim.seed,
+    getSeed: () => view.getWorldSeed() ?? sim.seed,
+    getSource: () => appMode === 'menu' ? 'menu' : emptyPlayActive || view.isEmptyPlay() ? 'manual' : 'ai',
     onStart: (opts) => {
       void startCinematicCapture(opts);
     },
-    onCancel: () => {
-      cineCancel = true;
-      cinePanel.setStatus('Cancelling…');
-    },
+    onCancel: cancelCinematicCapture,
   });
 
   const leaveEmptyPlay = (): void => {
@@ -1316,7 +1373,7 @@ export async function runRenderer3D(
     appRoot.classList.remove('app-story-play');
   };
 
-  const load = (seed: number, opts?: { persistUrl?: boolean }): void => {
+  const load = (seed: number, opts?: { persistUrl?: boolean; ignoreTimeLock?: boolean }): void => {
     leaveStoryPlay();
     activeStory = null;
     activeStoryTitle = null;
@@ -1325,7 +1382,7 @@ export async function runRenderer3D(
     diedLogged = false;
     hourAcc = 0;
     setStrikeMode(false);
-    applyTimeLock();
+    if (!opts?.ignoreTimeLock) applyTimeLock();
     const events = revealStartCore(sim);
     view.setWorld(sim.world);
     view.setFollow(true);
@@ -1341,7 +1398,11 @@ export async function runRenderer3D(
     lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
-  const loadFromStory = (story: LoadedStory, title?: string): void => {
+  const loadFromStory = (
+    story: LoadedStory,
+    title?: string,
+    publishOpening?: (event: SimStepEvent) => void,
+  ): void => {
     storyIntroHold = false;
     dialogue.cancel();
     activeStory = story;
@@ -1369,7 +1430,7 @@ export async function runRenderer3D(
     diedLogged = false;
     hourAcc = 0;
     setStrikeMode(false);
-    applyTimeLock();
+    if (!publishOpening) applyTimeLock();
     const events = revealStartCore(sim);
     const opening = storyDirector.onStart(sim);
     view.setWorld(sim.world);
@@ -1384,8 +1445,11 @@ export async function runRenderer3D(
       `Story “${activeStoryTitle}” · ${story.name}`,
     );
     for (const ev of events) noteEvent(ui, sim, ev, video);
-    for (const ev of opening.events) publishSimEvent(ev);
-    if (dialogue.busy) beginStoryIntroHold();
+    for (const ev of opening.events) {
+      if (publishOpening) publishOpening(ev);
+      else publishSimEvent(ev);
+    }
+    if (!publishOpening && dialogue.busy) beginStoryIntroHold();
     if (editorReturnDoc) {
       pushHud(ui, sim);
     } else {
@@ -1405,10 +1469,14 @@ export async function runRenderer3D(
     lastAutosaveHour = Math.floor(sim.gameHours);
   };
 
-  const publishSimEvent = (ev: SimStepEvent): void => {
-    noteEvent(ui, sim, ev, video);
+  const publishSimEvent = (
+    ev: SimStepEvent,
+    enqueueDialogue: (line: DialogueLine) => void = (line) => dialogue.enqueue(line),
+    live = true,
+  ): void => {
+    noteEvent(ui, sim, ev, live ? video : undefined);
     if (ev.kind === 'say' && ev.text) {
-      dialogue.enqueue({
+      enqueueDialogue({
         text: ev.text,
         audio: ev.audio,
         anim: ev.anim,
@@ -1421,7 +1489,7 @@ export async function runRenderer3D(
     }
     if (ev.kind === 'godPing') {
       if (ev.label === 'notice' || ev.label === 'observe') {
-        gameAudio.playPingReaction(ev.label);
+        if (live) gameAudio.playPingReaction(ev.label);
         if (ev.label === 'observe') {
           view.setForcedManAnim('alertLook', { loop: true });
         }
@@ -1433,7 +1501,7 @@ export async function runRenderer3D(
         return;
       }
       // Spring just appeared in the world.
-      if (ev.x !== undefined && ev.y !== undefined) {
+      if (live && ev.x !== undefined && ev.y !== undefined) {
         gameAudio.playGodPingSfx();
       }
       return;
@@ -1833,6 +1901,10 @@ export async function runRenderer3D(
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (cineBusy) {
+        cancelCinematicCapture();
+        return;
+      }
       if (photo.isOpen) {
         photo.close();
         return;
@@ -1930,6 +2002,7 @@ export async function runRenderer3D(
         return;
       }
     }
+    if (cineBusy) return;
 
     const fromKey = speedFromKey(e.key);
     if (fromKey !== null) {
@@ -2193,20 +2266,7 @@ export async function runRenderer3D(
         gameAudio.playThunder(0.3 + Math.random() * 0.45, storming ? 0.48 : 0.28);
       }
     }
-    if (emptyPlayActive) {
-      let ix = 0;
-      let iz = 0;
-      if (emptyPlayKeys.w) iz += 1;
-      if (emptyPlayKeys.s) iz -= 1;
-      if (emptyPlayKeys.d) ix += 1;
-      if (emptyPlayKeys.a) ix -= 1;
-      if (ix !== 0 || iz !== 0) {
-        const len = Math.hypot(ix, iz);
-        ix /= len;
-        iz /= len;
-      }
-      view.setEmptyPlayMoveInput(ix, iz, emptyPlayKeys.shift);
-    }
+    if (emptyPlayActive) syncManualMoveInput();
 
     // Lighting uses tick + hourAcc so the sun (and shadows) glide between minutes.
     // Esc panel: freeze visuals (mixer / loco / day particles) like Manual Play.

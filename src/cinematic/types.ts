@@ -1,4 +1,6 @@
 export type CineMode = 'cinematic' | 'still';
+export type CineSource = 'manual' | 'ai' | 'menu';
+export type CineCaptureKind = 'timed' | 'dayRange';
 
 export type CineFps = 60 | 120 | 144;
 
@@ -22,6 +24,10 @@ export interface CineRecordOptions {
   resolution: CineResolution;
   /** Duration in seconds (cinematic only). */
   durationSec: number;
+  captureKind?: CineCaptureKind;
+  fromDay?: number;
+  toDay?: number;
+  simSpeed?: number;
   /** World seed — also seeds the shot picker. */
   seed: number;
 }
@@ -31,6 +37,8 @@ export interface CineProgress {
   totalFrames: number;
   /** 0..1 */
   ratio: number;
+  gameHours: number;
+  seeking?: boolean;
 }
 
 export type CineCancelCheck = () => boolean;

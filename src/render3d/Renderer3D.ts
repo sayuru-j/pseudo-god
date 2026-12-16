@@ -2866,6 +2866,14 @@ export class Renderer3D {
     return this.emptyPlay;
   }
 
+  getEmptyPlayGameHours(): number {
+    return this.emptyPlayGameHours;
+  }
+
+  getWorldSeed(): number | undefined {
+    return this.world?.seed;
+  }
+
   /** Freeze Empty Play time while the Esc exit panel is open. */
   setEmptyPlayTimePaused(on: boolean): void {
     this.emptyPlayTimePaused = on;

@@ -1,7 +1,8 @@
-import type { CineFps, CineMode, CineRecordOptions, CineResolution } from './types';
+import type { CineFps, CineMode, CineRecordOptions, CineResolution, CineSource } from './types';
 
 export interface CinematicPanelCallbacks {
   getSeed: () => number;
+  getSource: () => CineSource;
   onStart: (opts: CineRecordOptions) => void;
   onCancel: () => void;
 }
@@ -16,6 +17,12 @@ export class CinematicPanel {
   private readonly fpsEl: HTMLSelectElement;
   private readonly resEl: HTMLSelectElement;
   private readonly durEl: HTMLInputElement;
+  private readonly kindEl: HTMLSelectElement;
+  private readonly fromEl: HTMLInputElement;
+  private readonly toEl: HTMLInputElement;
+  private readonly speedEl: HTMLInputElement;
+  private readonly sourceEl: HTMLElement;
+  private readonly rangeHelpEl: HTMLElement;
   private readonly startBtn: HTMLButtonElement;
   private readonly cancelBtn: HTMLButtonElement;
   private readonly progressEl: HTMLProgressElement;
@@ -23,6 +30,7 @@ export class CinematicPanel {
   private readonly callbacks: CinematicPanelCallbacks;
   private open = false;
   private recording = false;
+  private source: CineSource = 'menu';
 
   constructor(parent: HTMLElement, callbacks: CinematicPanelCallbacks) {
     this.callbacks = callbacks;
@@ -34,6 +42,7 @@ export class CinematicPanel {
         <strong>Cinematic Recorder</strong>
         <button type="button" data-cine-close title="Close (R)">✕</button>
       </header>
+      <p class="cine-source" data-cine-source></p>
       <div class="cine-grid">
         <label>Mode
           <select data-cine-mode>
@@ -58,7 +67,23 @@ export class CinematicPanel {
         <label>Duration (s)
           <input type="number" data-cine-dur min="1" max="120" step="1" value="10" />
         </label>
+        <label>Capture
+          <select data-cine-kind>
+            <option value="timed">Timed · from now</option>
+            <option value="dayRange">Day range</option>
+          </select>
+        </label>
+        <label>From day
+          <input type="number" data-cine-from-day min="1" step="1" value="1" />
+        </label>
+        <label>To day
+          <input type="number" data-cine-to-day min="1" step="1" value="2" />
+        </label>
+        <label>Record speed (×)
+          <input type="number" data-cine-speed min="1" max="3600" step="1" value="240" />
+        </label>
       </div>
+      <p class="cine-source" data-cine-range-help>Restarts the run. One video second advances this many real seconds at 1×. Story animations play at normal pace without recorded audio.</p>
       <div class="cine-actions">
         <button type="button" data-cine-start>Start</button>
         <button type="button" data-cine-cancel disabled>Cancel</button>
@@ -72,12 +97,19 @@ export class CinematicPanel {
     this.fpsEl = this.root.querySelector('[data-cine-fps]')!;
     this.resEl = this.root.querySelector('[data-cine-res]')!;
     this.durEl = this.root.querySelector('[data-cine-dur]')!;
+    this.kindEl = this.root.querySelector('[data-cine-kind]')!;
+    this.fromEl = this.root.querySelector('[data-cine-from-day]')!;
+    this.toEl = this.root.querySelector('[data-cine-to-day]')!;
+    this.speedEl = this.root.querySelector('[data-cine-speed]')!;
+    this.sourceEl = this.root.querySelector('[data-cine-source]')!;
+    this.rangeHelpEl = this.root.querySelector('[data-cine-range-help]')!;
     this.startBtn = this.root.querySelector('[data-cine-start]')!;
     this.cancelBtn = this.root.querySelector('[data-cine-cancel]')!;
     this.progressEl = this.root.querySelector('[data-cine-progress]')!;
     this.statusEl = this.root.querySelector('[data-cine-status]')!;
 
     this.modeEl.addEventListener('change', () => this.syncModeFields());
+    this.kindEl.addEventListener('change', () => this.syncModeFields());
     this.root.querySelector('[data-cine-close]')!.addEventListener('click', () => {
       if (!this.recording) this.setOpen(false);
     });
@@ -98,6 +130,7 @@ export class CinematicPanel {
     if (this.recording && !on) return;
     this.open = on;
     this.root.hidden = !on;
+    if (on) this.syncModeFields();
   }
 
   toggle(): void {
@@ -113,14 +146,12 @@ export class CinematicPanel {
     if (on) {
       this.setOpen(true);
       this.root.classList.add('cine-capturing');
-      this.fpsEl.disabled = true;
-      this.durEl.disabled = true;
       this.statusEl.textContent = 'Recording…';
       this.progressEl.value = 0;
     } else {
       this.root.classList.remove('cine-capturing');
-      this.syncModeFields();
     }
+    this.syncModeFields();
   }
 
   setProgress(ratio: number, label?: string): void {
@@ -133,9 +164,28 @@ export class CinematicPanel {
   }
 
   private syncModeFields(): void {
+    const source = this.callbacks.getSource();
+    if (source !== this.source) {
+      this.source = source;
+      this.kindEl.value = source === 'ai' ? 'dayRange' : 'timed';
+    }
+    this.sourceEl.textContent = source === 'manual' ? 'Source · Play (Manual)'
+      : source === 'ai' ? 'Source · Play (A.I.)' : 'Source · Menu scene';
     const still = this.modeEl.value === 'still';
+    const canPickRange = source === 'ai' && !still;
+    const range = canPickRange && this.kindEl.value === 'dayRange';
+    for (const [el, enabled] of [
+      [this.kindEl, canPickRange],
+      [this.fromEl, range],
+      [this.toEl, range],
+      [this.speedEl, range],
+      [this.durEl, !range && !still],
+    ] as const) {
+      el.closest('label')!.hidden = !enabled;
+      el.disabled = !enabled || this.recording;
+    }
+    this.rangeHelpEl.hidden = !range;
     this.fpsEl.disabled = still || this.recording;
-    this.durEl.disabled = still || this.recording;
   }
 
   private emitStart(): void {
@@ -143,12 +193,19 @@ export class CinematicPanel {
     const fps = Number(this.fpsEl.value) as CineFps;
     const resolution = this.resEl.value as CineResolution;
     const durationSec = Math.max(1, Math.min(120, Number(this.durEl.value) || 10));
+    const range = this.source === 'ai' && mode !== 'still' && this.kindEl.value === 'dayRange';
     this.callbacks.onStart({
       mode,
       fps,
       resolution,
       durationSec: mode === 'still' ? 0 : durationSec,
       seed: this.callbacks.getSeed(),
+      captureKind: range ? 'dayRange' : 'timed',
+      ...(range ? {
+        fromDay: this.fromEl.valueAsNumber,
+        toDay: this.toEl.valueAsNumber,
+        simSpeed: this.speedEl.valueAsNumber,
+      } : {}),
     });
   }
 }
