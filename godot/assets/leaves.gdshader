@@ -1,24 +1,31 @@
 shader_type spatial;
-render_mode cull_disabled, diffuse_burley, specular_disabled;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
 
-uniform sampler2D foliage_mask : filter_linear_mipmap, repeat_disable;
-uniform vec4 leaf_color : source_color = vec4(0.45, 0.52, 0.28, 1.0);
+uniform vec4 leaf_color : source_color;
+uniform vec3 target;
+uniform bool cutaway = false;
 uniform float wind = 0.5;
 uniform float wind_time = 0.0;
-varying vec3 island_point;
+varying vec3 crown_normal;
 
 void vertex() {
 	vec3 origin = MODEL_MATRIX[3].xyz;
-	VERTEX.x += sin(2.65 * wind_time + origin.x * 1.84 + origin.z * 0.71) * 0.07 * wind;
-	island_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// Pull crowns out of the sightline between the camera and the player.
+	if (cutaway) {
+		vec3 ray = CAMERA_POSITION_WORLD - target;
+		float t = clamp(dot(origin - target, ray) / max(dot(ray, ray), 0.001), 0.0, 1.0);
+		float clearance = distance(origin, target + ray * t);
+		VERTEX *= smoothstep(0.88, 2.6, clearance);
+	}
+	float phase = origin.x * 1.84 + origin.z * 0.71;
+	float sway = sin(2.15 * wind_time + phase);
+	VERTEX.x += (sway + 0.24 * sin(4.3 * wind_time + phase + VERTEX.z * 7.0)) * 0.085 * wind;
+	crown_normal = mat3(VIEW_MATRIX * MODEL_MATRIX) * NORMAL;
+	COLOR.rgb *= mix(vec3(0.86, 0.68, 0.62), vec3(1.06, 1.08, 1.01), fract(phase * 26.09));
 }
 
 void fragment() {
-	float mask = texture(foliage_mask, UV).r;
-	if (mask < 0.14) {
-		discard;
-	}
-	float variation = 0.9 + 0.15 * sin(island_point.x * 5.7 + island_point.z * 4.2);
-	ALBEDO = leaf_color.rgb * (0.75 + 0.32 * mask) * variation;
+	NORMAL = normalize(crown_normal);
+	ALBEDO = leaf_color.rgb * COLOR.rgb;
 	ROUGHNESS = 1.0;
 }

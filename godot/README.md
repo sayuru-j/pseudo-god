@@ -18,7 +18,9 @@ godot --path godot
 | A.I. Story | Episode 1 plays its authored itinerary, Genesis introduction, chronicle, dialogue, and character animation. The story catalog lives in `assets/stories/index.json`. |
 | Map Editor | Paint terrain, flood fill, erase, place the start, and undo or redo strokes. Import and export browser-format `map.json` and `timeline.json`. Use the timeline's JSON editor for scheduled events, triggers, dialogue, and animation parameters. Validate a map and timeline before running a playtest. |
 
-Wheel or pinch zooms. Middle drag pans. **F** follows the man again. **B** opens the pack, **C** opens the chronicle, **Space** pauses the clock, and **Esc** opens the pause menu. **1–5** change the A.I. speed. Graphics, audio, weather previews, and the sight and collision overlays are available from the HUD.
+Wheel or pinch zooms. Middle drag pans. Hold **Shift** and drag with the middle button to orbit or tilt the camera. **F** follows the man again. **B** opens the pack, **C** opens the chronicle, **Space** pauses the clock, and **Esc** opens the pause menu. **1–5** change the A.I. speed. Graphics, audio, weather previews, and the sight and collision overlays are available from the HUD.
+
+The Weather panel previews dawn, daylight, sunset, and moonlight. Choose **Live lighting** to follow the simulation clock again. Use **Options** to adjust the foliage density, shadows, fog, bloom, depth of field, and wind. The editor and wide map views keep the terrain in focus.
 
 Continue reads the local autosave. The pause menu exports save JSON, and the title menu imports both Godot saves and browser Adventure checkpoints. Godot stores settings and autosaves in the platform's Godot `user://` directory.
 
@@ -34,7 +36,7 @@ godot --path godot -- --story=episode-1 --noIntro
 godot --path godot -- --seed=69 --fast
 ```
 
-Other launch flags include `--rec`, `--debugSight`, `--debugLoco`, and `--debugCollision`. Use `--noAutosave` when testing with the normal user-data directory. The Windows Desktop and Linux Desktop presets use the standard Godot 4.8 export templates. Export to an existing directory and keep the executable, PCK, and simulation library together.
+Use `--time=18:30` to preview sunset lighting independently of gameplay. Other launch flags include `--debugPing`, `--debugGod`, `--rec`, `--debugSight`, `--debugLoco`, and `--debugCollision`. Use `--noAutosave` when testing with the normal user-data directory. The Windows Desktop and Linux Desktop presets use the standard Godot 4.8 export templates. Export to an existing directory and keep the executable, PCK, and simulation library together.
 
 ## Development
 

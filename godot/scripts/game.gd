@@ -11,7 +11,7 @@ const STORY_ROOT := "res://assets/stories/"
 const SPEEDS := [1.0, 2.0, 10.0, 50.0, 200.0]
 const WEATHER := ["auto", "clear", "cloudy", "rain", "thunder", "storm"]
 const DEFAULT_SETTINGS := {
-	"mute": false, "quality": 2, "shadows": true, "fog": true, "bloom": false,
+	"mute": false, "quality": 2, "shadows": true, "fog": true, "bloom": true, "depth_of_field": true,
 	"wind": 0.5, "weather": "auto", "sight": false, "collision": false, "details": false,
 }
 
@@ -56,6 +56,8 @@ var _story_title := ""
 var _menu_seed := 69
 var _pan_active := false
 var _system_status: Label
+var _item_label: Label
+var _item_label_time := 0.0
 
 
 func _ready() -> void:
@@ -81,6 +83,13 @@ func _ready() -> void:
 	root_ui.add_child(_system_status)
 	_system_status.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_system_status.position.y -= 76
+	_item_label = ui.label("", 21)
+	_item_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_item_label.add_theme_color_override("font_shadow_color", Color.BLACK)
+	_item_label.add_theme_constant_override("shadow_offset_y", 2)
+	root_ui.add_child(_item_label)
+	_item_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_item_label.hide()
 	var stored: Variant = read_json(SETTINGS)
 	if stored is Dictionary:
 		settings.merge(stored, true)
@@ -101,6 +110,12 @@ func _ready() -> void:
 
 
 func _boot() -> void:
+	if flags.has("time"):
+		var parts := str(flags.time).split(":")
+		var hour := parts[0].to_float()
+		if parts.size() == 2:
+			hour += parts[1].to_float() / 60.0
+		island.light_hour = fposmod(hour, 24.0)
 	if flags.has("story"):
 		open_story(str(flags.story), not flags.has("noIntro"))
 	elif flags.has("play"):
@@ -176,9 +191,11 @@ func show_title(load_backdrop := false) -> void:
 		if not preview.has("error"):
 			state = preview.state
 			island.set_grid(preview.grid, true)
-			island.focus += Vector3(2.5, 0, 3.0)
-			island.zoom = 28.0
-			island.pitch = deg_to_rad(31.0)
+			island.focus += Vector3(6, -0.5, 6)
+			island.zoom = 21.0
+			island.heading = deg_to_rad(38)
+			island.pitch = deg_to_rad(27.0)
+			island._update_camera(0, true)
 	else:
 		island.zoom = maxf(island.zoom, 25.0)
 	_title_menu()
@@ -213,7 +230,8 @@ func start_session(options: Dictionary, keep_view := false, introduce := false) 
 	island.mark_tile(Vector2i(-1, -1))
 	if not keep_view:
 		island.zoom = 12.0 if mode == "story" else 14.0
-		island.pitch = deg_to_rad(39)
+		island.heading = deg_to_rad(-121.0 if mode == "manual" else 39.0)
+		island.pitch = deg_to_rad(25.0 if mode == "manual" else 32.0)
 	state = response.state
 	island.set_grid(response.grid, not keep_view)
 	editor.hide()
@@ -246,6 +264,10 @@ func _stories() -> Array:
 
 
 func _process(dt: float) -> void:
+	if _item_label_time > 0:
+		_item_label_time -= dt
+		if _item_label_time <= 0:
+			_item_label.hide()
 	if _message_time > 0:
 		_message_time -= dt
 		if _message_time <= 0:
@@ -322,6 +344,8 @@ func apply_reply(reply: Dictionary, allow_dialogue := true) -> void:
 	if not reply.has("state"):
 		return
 	state = reply.state
+	if reply.has("thought") and allow_dialogue and _dialogue.is_empty():
+		hud.show_toast(str(reply.thought.text), float(reply.thought.life), true)
 	if reply.has("grid"):
 		island.set_grid(reply.grid)
 	for event in reply.get("events", []):
@@ -330,6 +354,8 @@ func apply_reply(reply: Dictionary, allow_dialogue := true) -> void:
 
 
 func _present_event(event: Dictionary, add_to_log := true) -> void:
+	if (flags.has("debugPing") and event.kind == "godPing") or (flags.has("debugGod") and str(event.kind).begins_with("god")):
+		print("[", state.clock, "] ", JSON.stringify(event))
 	var text := str(event.get("message", event.get("text", "")))
 	var event_clock := _clock_at(float(event.get("atHour", state.hours)))
 	if not text.is_empty() and add_to_log:
@@ -559,7 +585,7 @@ func show_options() -> void:
 	quality.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	graphics.add_child(quality)
 	content.add_child(graphics)
-	for pair in [["mute", "Mute audio"], ["shadows", "Shadows"], ["fog", "Distance fog"], ["bloom", "Bloom"], ["details", "Simulation details"], ["sight", "Sight overlay"], ["collision", "Collision overlay"]]:
+	for pair in [["mute", "Mute audio"], ["shadows", "Shadows"], ["fog", "Distance fog"], ["bloom", "Bloom"], ["depth_of_field", "Depth of field"], ["details", "Simulation details"], ["sight", "Sight overlay"], ["collision", "Collision overlay"]]:
 		var key: String = pair[0]
 		var check := CheckButton.new()
 		check.text = pair[1]
@@ -694,6 +720,13 @@ func _text_is_focused() -> bool:
 	return focus is LineEdit or focus is TextEdit
 
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB:
+		if mode == "manual" and screen.is_empty() and not _text_is_focused():
+			island.follow = true
+			get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if _shortcut(event):
@@ -704,7 +737,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		_mouse_button(event)
 	elif event is InputEventMouseMotion:
-		if _pan_active or (mode == "editor" and Input.is_physical_key_pressed(KEY_SPACE) and event.button_mask & MOUSE_BUTTON_MASK_LEFT):
+		if (_pan_active and event.shift_pressed) or (mode != "manual" and event.button_mask & MOUSE_BUTTON_MASK_RIGHT):
+			island.turn(event.relative)
+		elif _pan_active or (mode == "editor" and Input.is_physical_key_pressed(KEY_SPACE) and event.button_mask & MOUSE_BUTTON_MASK_LEFT):
 			island.pan(event.relative)
 		elif mode == "editor" and editor.painting:
 			editor.paint_at(_nearest_tile(event.position))
@@ -720,10 +755,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag and _touches.size() == 2 and _touches.has(event.index):
 		var other: Vector2 = _touches[1 - event.index] if _touches.has(1 - event.index) else event.position
 		var before := other.distance_to(_touches[event.index])
-		island.zoom = clampf(island.zoom * maxf(0.7, before / maxf(1, other.distance_to(event.position))), 4, 170)
+		island.zoom = clampf(island.zoom * maxf(0.7, before / maxf(1, other.distance_to(event.position))), 4, 35 if mode == "manual" else 170)
 		_touches[event.index] = event.position
 	elif event is InputEventMagnifyGesture:
-		island.zoom = clampf(island.zoom / event.factor, 4, 170)
+		island.zoom = clampf(island.zoom / event.factor, 4, 35 if mode == "manual" else 170)
 
 
 func _shortcut(event: InputEventKey) -> bool:
@@ -775,7 +810,7 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 			editor.end_stroke()
 		return
 	if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-		island.zoom = clampf(island.zoom * (0.89 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.12), 4.0, 170.0)
+		island.zoom = clampf(island.zoom * (0.89 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.12), 4.0, 35.0 if mode == "manual" else 170.0)
 	elif event.button_index == MOUSE_BUTTON_RIGHT and mode == "manual":
 		_set_destination(event.position, event.double_click)
 	elif event.button_index == MOUSE_BUTTON_LEFT:
@@ -793,7 +828,11 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 			god_tool = ""
 		else:
 			var tile_name: String = Editor.TILE_NAMES[island.tile_code(tile.x, tile.y) % 12]
-			notice("%s   (%d, %d)" % [tile_name, tile.x, tile.y], 2.0)
+			_item_label.text = "%s   (%d, %d)" % [tile_name, tile.x, tile.y]
+			_item_label.reset_size()
+			_item_label.position = Vector2(root_ui.size.x - _item_label.size.x - 20, 20)
+			_item_label.show()
+			_item_label_time = 2.0
 
 
 func _nearest_tile(screen_position: Vector2) -> Vector2i:

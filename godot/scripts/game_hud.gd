@@ -403,6 +403,18 @@ func _build_powers() -> void:
 
 func _build_weather() -> void:
 	_dock_title("Weather")
+	var hours := [-1.0, 6.5, 11.0, 18.0, 23.0]
+	var current: int = hours.find(game.island.light_hour)
+	var labels := ["Live lighting", "Dawn", "Daylight", "Sunset", "Moonlight"]
+	if current == -1:
+		current = hours.size()
+		hours.append(game.island.light_hour)
+		labels.append("Custom lighting")
+	var lighting: OptionButton = ui.option(labels, current, func(index: int):
+		game.island.light_hour = hours[index])
+	lighting.tooltip_text = "Preview lighting without changing the survival clock."
+	_dock_content.add_child(lighting)
+	_dock_content.add_child(HSeparator.new())
 	for weather in game.WEATHER:
 		var button: Button = ui.button(str(weather).capitalize(), func():
 			game.change_setting("weather", weather)

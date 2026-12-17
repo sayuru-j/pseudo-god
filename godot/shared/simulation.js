@@ -6420,19 +6420,21 @@
 	}
 	function step(count, stopForDialogue) {
 		let stepped = 0;
+		let thought;
 		while (stepped < count && sim.man.alive && !sim.episode?.ended) {
 			const advance = stepSimMinute(sim);
 			const story = director?.afterSimMinute(sim);
 			tilesDirty ||= advance.tilesDirty || !!story?.tilesDirty;
 			addEvents(advance.events);
 			if (story) addEvents(story.events);
-			sim.brain.takePendingFloats();
+			for (const message of sim.brain.takePendingFloats()) if (message.text.startsWith("...")) thought = message;
 			stepped++;
 			if (stopForDialogue && events.some((event) => event.kind === "say")) break;
 		}
 		return {
 			...result(),
-			stepped
+			stepped,
+			thought
 		};
 	}
 	function grid(world, geometry) {
@@ -6698,7 +6700,7 @@
 			const moving = this.hold <= 0 && length > 1e-4;
 			this.sprinting = moving && input.sprint && !man.isSick;
 			if (moving) {
-				const speed = this.sprinting ? 1.74825 : .7 * (man.isSick ? RATES.sickWalkFactor : 1);
+				const speed = this.sprinting ? 1.9425 : .7 * (man.isSick ? RATES.sickWalkFactor : 1);
 				const edge = (value) => Math.max(.55, Math.min(world.size - 1.55, value));
 				const nx = edge(x + dx / length * speed * dt);
 				const ny = edge(y + dy / length * speed * dt);
