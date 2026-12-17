@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://b7i8wejvwq2nu"
+path="res://.godot/imported/man idle - mmm.mp3-c2d1ffec020f16ffa2fb32be1afa294b.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/man idle - mmm.mp3"
+dest_files=["res://.godot/imported/man idle - mmm.mp3-c2d1ffec020f16ffa2fb32be1afa294b.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

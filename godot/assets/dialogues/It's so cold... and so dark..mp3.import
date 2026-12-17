@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://bg5gl8ky0p5lg"
+path="res://.godot/imported/It's so cold... and so dark..mp3-049e67c4de8bda308835b8234a688612.mp3str"
+
+[deps]
+
+source_file="res://assets/dialogues/It's so cold... and so dark..mp3"
+dest_files=["res://.godot/imported/It's so cold... and so dark..mp3-049e67c4de8bda308835b8234a688612.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

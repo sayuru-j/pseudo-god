@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://n0opm6srp00d"
+path="res://.godot/imported/I gave him a mind a body and a voice. Nothing else.mp3-463f821c0530a8646ca3fa607e6774e4.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/pseudo_god/I gave him a mind a body and a voice. Nothing else.mp3"
+dest_files=["res://.godot/imported/I gave him a mind a body and a voice. Nothing else.mp3-463f821c0530a8646ca3fa607e6774e4.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "island_simulation_init"
+compatibility_minimum = "4.8"
+reloadable = false
+
+[libraries]
+
+windows.x86_64 = "res://native/bin/island_simulation.windows.x86_64.dll"
+linux.x86_64 = "res://native/bin/island_simulation.linux.x86_64.so"

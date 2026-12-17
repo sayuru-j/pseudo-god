@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://dp8c07dh1dwis"
+path="res://.godot/imported/the man -  Did you... hear that.mp3-1203d7d54c74642dfbfc3c939a79a264.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/ping-reactions/the man -  Did you... hear that.mp3"
+dest_files=["res://.godot/imported/the man -  Did you... hear that.mp3-1203d7d54c74642dfbfc3c939a79a264.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

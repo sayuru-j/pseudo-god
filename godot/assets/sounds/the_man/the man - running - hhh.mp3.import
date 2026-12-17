@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://dcu0j6x5os5v"
+path="res://.godot/imported/the man - running - hhh.mp3-addaa194b9afc7d834f9dd038f52b43c.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/the man - running - hhh.mp3"
+dest_files=["res://.godot/imported/the man - running - hhh.mp3-addaa194b9afc7d834f9dd038f52b43c.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

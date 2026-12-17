@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://dn3npl5e270ye"
+path="res://.godot/imported/the man - walking - hfff.mp3-1e5d2f64d3d7bb2e65eb69c05e4a405d.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/the man - walking - hfff.mp3"
+dest_files=["res://.godot/imported/the man - walking - hfff.mp3-1e5d2f64d3d7bb2e65eb69c05e4a405d.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

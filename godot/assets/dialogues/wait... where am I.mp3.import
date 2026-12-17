@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://c7wvctjywggik"
+path="res://.godot/imported/wait... where am I.mp3-a4fa54c7650b2b2d9b93639cd70e004a.mp3str"
+
+[deps]
+
+source_file="res://assets/dialogues/wait... where am I.mp3"
+dest_files=["res://.godot/imported/wait... where am I.mp3-a4fa54c7650b2b2d9b93639cd70e004a.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

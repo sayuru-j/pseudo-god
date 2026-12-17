@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://cjsb5ghae1777"
+path="res://.godot/imported/...Is anyone there.mp3-86c0e6f5463a0b0e749d72289217a275.mp3str"
+
+[deps]
+
+source_file="res://assets/dialogues/...Is anyone there.mp3"
+dest_files=["res://.godot/imported/...Is anyone there.mp3-86c0e6f5463a0b0e749d72289217a275.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

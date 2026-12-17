@@ -172,6 +172,7 @@ function placeRivers(
   );
   let totalLen = 0;
   let placed = 0;
+  const coastDistance = tileDistances(height, size, (value) => value <= seaLevel);
 
   for (let r = 0; r < riverTarget; r++) {
     let bestLen = 0;
@@ -180,7 +181,7 @@ function placeRivers(
       const trial = tiles.map((row) => row.slice());
       // Clear only trial's inland freshwater that isn't already on the live map
       // by carving on a copy that starts from current tiles (existing rivers stay).
-      const len = carveRiver(trial, height, size, seaLevel, rng, scale);
+      const len = carveRiver(trial, height, size, seaLevel, rng, coastDistance, scale);
       if (len > bestLen) {
         bestLen = len;
         bestTrial = trial;
@@ -538,6 +539,7 @@ function carveRiver(
   size: number,
   seaLevel: number,
   rng: () => number,
+  coastDistance: Float64Array,
   scale = size / BASE_MAP_SIZE,
 ): number {
   const key = (px: number, py: number) => py * size + px;
@@ -558,7 +560,7 @@ function carveRiver(
       const distCentre = Math.abs(x - cx) + Math.abs(y - cy);
       if (distCentre < minCentre || distCentre > maxCentre) continue;
       // Prefer higher ground a bit inland.
-      const coastDist = minDistToOceanHeight(height, x, y, size, seaLevel);
+      const coastDist = coastDistance[key(x, y)]!;
       if (coastDist < minCoast) continue;
       const score = height[y]![x]! + coastDist * 0.01 + rng() * 0.02;
       if (score > bestH) {
@@ -662,24 +664,6 @@ function carveRiver(
   }
 
   return river.size;
-}
-
-function minDistToOceanHeight(
-  height: number[][],
-  x: number,
-  y: number,
-  size: number,
-  seaLevel: number,
-): number {
-  let best = Infinity;
-  for (let ty = 0; ty < size; ty++) {
-    for (let tx = 0; tx < size; tx++) {
-      if (height[ty]![tx]! > seaLevel) continue;
-      const d = Math.abs(x - tx) + Math.abs(y - ty);
-      if (d < best) best = d;
-    }
-  }
-  return best;
 }
 
 /**
@@ -997,24 +981,6 @@ function hasNeighbourType(
   return false;
 }
 
-function minDistToType(
-  tiles: TileType[][],
-  x: number,
-  y: number,
-  size: number,
-  type: TileType,
-): number {
-  let best = Infinity;
-  for (let ty = 0; ty < size; ty++) {
-    for (let tx = 0; tx < size; tx++) {
-      if (tiles[ty]![tx] !== type) continue;
-      const d = Math.abs(x - tx) + Math.abs(y - ty);
-      if (d < best) best = d;
-    }
-  }
-  return best;
-}
-
 function clearAroundSpawn(tiles: TileType[][], spawn: GridPos, size: number): void {
   for (let dy = -SPAWN_CLEARANCE; dy <= SPAWN_CLEARANCE; dy++) {
     for (let dx = -SPAWN_CLEARANCE; dx <= SPAWN_CLEARANCE; dx++) {
@@ -1031,26 +997,41 @@ function clearAroundSpawn(tiles: TileType[][], spawn: GridPos, size: number): vo
   tiles[spawn.y]![spawn.x] = 'grass';
 }
 
-function minDistToFreshwater(
-  tiles: TileType[][],
-  x: number,
-  y: number,
+/** Manhattan distance to the nearest matching tile, with no movement blockers. */
+function tileDistances<T>(
+  tiles: T[][],
   size: number,
-): number {
-  let best = Infinity;
-  for (let ty = 0; ty < size; ty++) {
-    for (let tx = 0; tx < size; tx++) {
-      if (tiles[ty]![tx] !== 'freshwater') continue;
-      const d = Math.abs(x - tx) + Math.abs(y - ty);
-      if (d < best) best = d;
+  matches: (tile: T) => boolean,
+): Float64Array {
+  const distances = new Float64Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const index = y * size + x;
+      distances[index] = matches(tiles[y]![x]!) ? 0 : Math.min(
+        x > 0 ? distances[index - 1]! + 1 : Infinity,
+        y > 0 ? distances[index - size]! + 1 : Infinity,
+      );
     }
   }
-  return best;
+  for (let y = size - 1; y >= 0; y--) {
+    for (let x = size - 1; x >= 0; x--) {
+      const index = y * size + x;
+      distances[index] = Math.min(
+        distances[index]!,
+        x + 1 < size ? distances[index + 1]! + 1 : Infinity,
+        y + 1 < size ? distances[index + size]! + 1 : Infinity,
+      );
+    }
+  }
+  return distances;
 }
 
 function findSpawn(tiles: TileType[][], size: number): GridPos {
   const cx = Math.floor(size / 2);
   const cy = Math.floor(size / 2);
+  const waterDistance = tileDistances(tiles, size, isWaterTile);
+  const stoneDistance = tileDistances(tiles, size, (tile) => tile === 'stone');
+  const freshDistance = tileDistances(tiles, size, (tile) => tile === 'freshwater');
 
   type Cand = { x: number; y: number; fresh: number; center: number };
   const cands: Cand[] = [];
@@ -1058,9 +1039,10 @@ function findSpawn(tiles: TileType[][], size: number): GridPos {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      if (minDistToWater(tiles, x, y, size) < SPAWN_CLEARANCE) continue;
-      if (minDistToType(tiles, x, y, size, 'stone') < SPAWN_CLEARANCE) continue;
-      const fresh = minDistToFreshwater(tiles, x, y, size);
+      const index = y * size + x;
+      if (waterDistance[index]! < SPAWN_CLEARANCE) continue;
+      if (stoneDistance[index]! < SPAWN_CLEARANCE) continue;
+      const fresh = freshDistance[index]!;
       if (!Number.isFinite(fresh)) continue;
       cands.push({
         x,
@@ -1092,7 +1074,7 @@ function findSpawn(tiles: TileType[][], size: number): GridPos {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       if (tiles[y]![x] !== 'grass') continue;
-      const d = minDistToWater(tiles, x, y, size);
+      const d = waterDistance[y * size + x]!;
       if (d > farD) {
         farD = d;
         far = { x, y };

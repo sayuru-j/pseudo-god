@@ -1,4 +1,4 @@
-import type { GridPos } from './iso';
+import { ORTHO, type GridPos } from './iso';
 import {
   createRng,
   generateIsland,
@@ -251,6 +251,7 @@ export class World {
   readonly rocks: readonly RockPlacement[];
   /** Extra blocked tiles under rock footprints (not tree/stone tile types). */
   private readonly rockBlocked: boolean[][];
+  private pathPriorities?: Float64Array;
   /** Current LOS-visible tiles (cached until the man changes tile / radius). */
   private readonly visibleList: GridPos[] = [];
   private readonly visibleSet = new Set<number>();
@@ -942,14 +943,17 @@ export class World {
       const y = (k / this.size) | 0;
       return Math.abs(x - dest.x) + Math.abs(y - dest.y);
     };
+    // A tile's priority only changes when its route cost improves. Avoid
+    // recalculating the same priorities during every scan of the open set.
+    const priorities = this.pathPriorities ??= new Float64Array(this.size * this.size);
+    priorities[startK] = heuristic(startK);
 
     let found = false;
     while (open.length > 0) {
       let bestI = 0;
       let bestF = Infinity;
       for (let i = 0; i < open.length; i++) {
-        const k = open[i]!;
-        const f = (gScore.get(k) ?? Infinity) + heuristic(k);
+        const f = priorities[open[i]!]!;
         if (f < bestF) {
           bestF = f;
           bestI = i;
@@ -969,14 +973,16 @@ export class World {
 
       const cx = curK % this.size;
       const cy = (curK / this.size) | 0;
+      const currentCost = gScore.get(curK) ?? Infinity;
       for (const n of this.walkableNeighbours({ x: cx, y: cy })) {
         const nk = key(n.x, n.y);
         if (closed.has(nk)) continue;
         const stepCost = wobbly ? 1 + this.pathNoise(n.x, n.y) : 1;
-        const tentative = (gScore.get(curK) ?? Infinity) + stepCost;
+        const tentative = currentCost + stepCost;
         if (tentative >= (gScore.get(nk) ?? Infinity)) continue;
         cameFrom.set(nk, curK);
         gScore.set(nk, tentative);
+        priorities[nk] = tentative + heuristic(nk);
         if (!inOpen.has(nk)) {
           open.push(nk);
           inOpen.add(nk);
@@ -1015,12 +1021,7 @@ export class World {
    */
   walkableNeighbours(from: GridPos): GridPos[] {
     const options: GridPos[] = [];
-    for (const d of [
-      { x: 1, y: 0 },
-      { x: -1, y: 0 },
-      { x: 0, y: 1 },
-      { x: 0, y: -1 },
-    ]) {
+    for (const d of ORTHO) {
       const nx = from.x + d.x;
       const ny = from.y + d.y;
       if (this.isWalkable(nx, ny)) options.push({ x: nx, y: ny });

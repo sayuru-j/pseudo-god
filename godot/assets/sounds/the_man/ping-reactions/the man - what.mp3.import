@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://b7r0tp7ur5kwu"
+path="res://.godot/imported/the man - what.mp3-00dd5b4342ec43113cb42444449913b1.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/ping-reactions/the man - what.mp3"
+dest_files=["res://.godot/imported/the man - what.mp3-00dd5b4342ec43113cb42444449913b1.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

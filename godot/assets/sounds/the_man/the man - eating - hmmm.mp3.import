@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://b41npm83pjbd"
+path="res://.godot/imported/the man - eating - hmmm.mp3-d0bca65a72a5eadc95d56885dae442a1.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/the man - eating - hmmm.mp3"
+dest_files=["res://.godot/imported/the man - eating - hmmm.mp3-d0bca65a72a5eadc95d56885dae442a1.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

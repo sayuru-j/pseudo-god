@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://diew8fgdlq7mx"
+path="res://.godot/imported/the man - Wh-what was that.mp3-c9c620acabe9711bc85ead1bc34584c6.mp3str"
+
+[deps]
+
+source_file="res://assets/sounds/the_man/ping-reactions/the man - Wh-what was that.mp3"
+dest_files=["res://.godot/imported/the man - Wh-what was that.mp3-c9c620acabe9711bc85ead1bc34584c6.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

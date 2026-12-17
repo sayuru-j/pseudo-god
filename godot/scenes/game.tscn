@@ -1,0 +1,16 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/game.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/simulation_bridge.gd" id="2"]
+[ext_resource type="Script" path="res://scripts/island_view.gd" id="3"]
+
+[node name="Game" type="Node"]
+script = ExtResource("1")
+
+[node name="Simulation" type="Node" parent="."]
+script = ExtResource("2")
+
+[node name="Island" type="Node3D" parent="."]
+script = ExtResource("3")
+
+[node name="Interface" type="CanvasLayer" parent="."]
