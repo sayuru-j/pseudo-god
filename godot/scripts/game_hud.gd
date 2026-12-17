@@ -114,6 +114,11 @@ func start(mode: String, title: String) -> void:
 	var options: Button = ui.button("", game.show_options, "settings.png")
 	options.tooltip_text = "Options"
 	corners.add_child(options)
+	for button: Button in [_sky_button, _mute, options]:
+		button.custom_minimum_size = Vector2(48, 48)
+		button.add_theme_constant_override("icon_max_width", 44)
+		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+			button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
 	ui.dock(self, corners, PRESET_BOTTOM_RIGHT, 18, 18)
 
 	var actions: HBoxContainer = ui.row()
